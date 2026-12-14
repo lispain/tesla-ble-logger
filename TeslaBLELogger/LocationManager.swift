@@ -1,0 +1,33 @@
+import CoreLocation
+import Foundation
+
+/// 차량 위치가 없을 때 쓸 폰 GPS. 백그라운드 위치 모드와 함께 쓴다.
+final class LocationManager: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    private(set) var lastLocation: CLLocation?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 10
+        manager.pausesLocationUpdatesAutomatically = false
+        manager.allowsBackgroundLocationUpdates = true
+    }
+
+    func requestPermission() {
+        manager.requestAlwaysAuthorization()
+    }
+
+    func start() {
+        manager.startUpdatingLocation()
+    }
+
+    func stop() {
+        manager.stopUpdatingLocation()
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        lastLocation = locations.last
+    }
+}
