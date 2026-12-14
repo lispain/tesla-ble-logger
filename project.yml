@@ -19,6 +19,8 @@ targets:
       path: TeslaBLELogger/Info.plist
       properties:
         CFBundleDisplayName: Tesla Logger
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleIconName: AppIcon
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
@@ -37,8 +39,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lispain.teslablelogger
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.1.3"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "0.1.4"
+        CURRENT_PROJECT_VERSION: "5"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 schemes:
   TeslaBLELogger:
