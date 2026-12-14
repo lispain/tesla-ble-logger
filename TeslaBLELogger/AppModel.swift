@@ -29,6 +29,7 @@ final class AppModel: ObservableObject {
             case .connecting: self.statusText = "차량 연결 중..."
             case .pairing: self.statusText = "페어링 요청 중... 차량 화면에서 카드키를 대고 승인하세요"
             case .connected: self.statusText = "연결됨, 기록 중"
+            case .paired: self.statusText = "키 등록 완료. 상태 탭에서 기록 시작을 누르세요"
             case .failed(let message): self.statusText = message
             }
         }
@@ -51,6 +52,12 @@ final class AppModel: ObservableObject {
             self.service.startLogging(vin: self.vin)
         }
         restoration.start()
+        vehicleName = UserDefaults.standard.string(forKey: "vehicleName") ?? vehicleName
+        batteryCapacityText = UserDefaults.standard.string(forKey: "batteryCapacity") ?? ""
+        recorder.vehicleName = vehicleName
+        if UserDefaults.standard.bool(forKey: "wasLogging"), !vin.isEmpty {
+            toggleLogging()
+        }
     }
 
     func requestPairing() {
@@ -68,9 +75,13 @@ final class AppModel: ObservableObject {
             }
             isRecordingTrip = false
             isLogging = false
+            UserDefaults.standard.set(false, forKey: "wasLogging")
         } else {
             guard !vin.isEmpty else { return }
             service.saveVIN(vin)
+            UserDefaults.standard.set(vehicleName, forKey: "vehicleName")
+            UserDefaults.standard.set(batteryCapacityText, forKey: "batteryCapacity")
+            UserDefaults.standard.set(true, forKey: "wasLogging")
             recorder.vehicleName = vehicleName
             recorder.batteryCapacityKwh = Double(batteryCapacityText) ?? 0
             locationManager.requestPermission()

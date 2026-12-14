@@ -41,7 +41,7 @@ final class TripRecorder {
             if isRecording {
                 if parkedSince == nil { parkedSince = sample.date }
                 if let parkedSince, sample.date.timeIntervalSince(parkedSince) >= 60 {
-                    return finishTrip(endSample: sample)
+                    return finishTrip(endSample: sample, endDate: parkedSince)
                 }
             } else {
                 lastParkedSample = sample
@@ -131,7 +131,7 @@ final class TripRecorder {
         }
     }
 
-    private func finishTrip(endSample: VehicleSample) -> TripLeg? {
+    private func finishTrip(endSample: VehicleSample, endDate: Date? = nil) -> TripLeg? {
         guard let start = tripStart else {
             isRecording = false
             return nil
@@ -141,7 +141,8 @@ final class TripRecorder {
         tripStart = nil
         lastParkedSample = endSample
 
-        let duration = endSample.date.timeIntervalSince(start.date)
+        let endAt = endDate ?? endSample.date
+        let duration = endAt.timeIntervalSince(start.date)
         var distanceKm = gpsDistanceKm
         if let startOdo = start.odometerKm, let endOdo = endSample.odometerKm,
            endOdo >= startOdo {
@@ -162,7 +163,7 @@ final class TripRecorder {
             id: UUID(),
             vehicleName: vehicleName,
             startAt: start.date,
-            endAt: endSample.date,
+            endAt: endAt,
             startLatitude: start.latitude,
             startLongitude: start.longitude,
             endLatitude: endSample.latitude,

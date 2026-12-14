@@ -15,7 +15,7 @@ final class BluetoothRestoration: NSObject, CBCentralManagerDelegate {
         central = CBCentralManager(
             delegate: self,
             queue: nil,
-            options: [CBCentralManagerOptionRestoreIdentifierKey: "com.example.teslablelogger.central"]
+            options: [CBCentralManagerOptionRestoreIdentifierKey: "com.lispain.teslablelogger.central"]
         )
     }
 

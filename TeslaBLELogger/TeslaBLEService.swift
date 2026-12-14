@@ -20,6 +20,7 @@ final class TeslaBLEService {
         case connecting
         case pairing
         case connected
+        case paired
         case failed(String)
     }
 
@@ -76,7 +77,7 @@ final class TeslaBLEService {
                 formFactor: .iosDevice
             )
             connection.close()
-            status = .idle
+            status = .paired
         } catch {
             status = .failed("페어링 요청 실패: \(error.localizedDescription)")
         }
@@ -116,15 +117,29 @@ final class TeslaBLEService {
                 try await vehicle.connect()
                 // 데이터 조회는 인포테인먼트 세션이 필요하다. VCSEC은 실패해도 진행한다.
                 try? await vehicle.startVCSECSession()
+                // 인포테인먼트가 자고 있으면 세션이 시간 초과된다. 먼저 깨운다.
+                try? await vehicle.wakeVehicle()
+                try await Task.sleep(nanoseconds: 3_000_000_000)
                 try await vehicle.startInfotainmentSession()
                 status = .connected
 
+                var failures = 0
                 while shouldStayConnected, !Task.isCancelled {
-                    let data = try await vehicle.getVehicleData()
-                    onSample?(Self.sample(from: data))
-                    // 주행 중에는 촘촘히, 주차 중에는 느슨하게 읽는다.
-                    let gear = Self.gear(from: data)
-                    try await Task.sleep(nanoseconds: gear.isDriving ? 2_000_000_000 : 5_000_000_000)
+                    do {
+                        let data = try await Self.lightVehicleData(vehicle)
+                        failures = 0
+                        status = .connected
+                        onSample?(Self.sample(from: data))
+                        // 주행 중에는 촘촘히, 주차 중에는 느슨하게 읽는다.
+                        let gear = Self.gear(from: data)
+                        try await Task.sleep(nanoseconds: gear.isDriving ? 2_000_000_000 : 5_000_000_000)
+                    } catch {
+                        failures += 1
+                        if failures >= 5 { throw error }
+                        status = .failed("데이터 조회 재시도 중 (\(failures)/5): \(error.localizedDescription)")
+                        try? await vehicle.wakeVehicle()
+                        try await Task.sleep(nanoseconds: 5_000_000_000)
+                    }
                 }
             } catch {
                 if shouldStayConnected {
@@ -136,6 +151,22 @@ final class TeslaBLEService {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
         }
+    }
+
+    /// 필요한 항목만 요청한다. 전체 데이터 요청은 응답이 커서 시간 초과될 수 있다.
+    private static func lightVehicleData(_ vehicle: TeslaVehicle) async throws -> CarServer_VehicleData {
+        var action = CarServer_VehicleAction()
+        var getData = CarServer_GetVehicleData()
+        getData.getChargeState = CarServer_GetChargeState()
+        getData.getDriveState = CarServer_GetDriveState()
+        getData.getLocationState = CarServer_GetLocationState()
+        action.getVehicleData = getData
+        let response = try await vehicle.sendVehicleAction(action)
+        guard case .vehicleData(let data) = response.responseMsg else {
+            throw NSError(domain: "TeslaBLELogger", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "차량 데이터 응답 형식이 다릅니다"])
+        }
+        return data
     }
 
     private static func gear(from data: CarServer_VehicleData) -> Gear {
