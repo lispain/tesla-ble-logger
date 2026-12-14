@@ -1,6 +1,6 @@
 name: TeslaBLELogger
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: com.lispain
   deploymentTarget:
     iOS: "16.0"
 packages:
@@ -33,7 +33,7 @@ targets:
           - location
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.teslablelogger
+        PRODUCT_BUNDLE_IDENTIFIER: com.lispain.teslablelogger
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.1.0"
