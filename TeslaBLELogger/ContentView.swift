@@ -115,6 +115,9 @@ struct PairingView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+                Section("앱 정보") {
+                    LabeledContent("버전", value: appVersion)
+                }
                 Section("키 관리") {
                     Button("저장된 키 삭제", role: .destructive) {
                         model.resetKey()
@@ -127,6 +130,12 @@ struct PairingView: View {
             .navigationTitle("페어링/설정")
         }
     }
+}
+
+private var appVersion: String {
+    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "-"
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "-"
+    return "\(version) (\(build))"
 }
 
 struct ShareSheet: UIViewControllerRepresentable {

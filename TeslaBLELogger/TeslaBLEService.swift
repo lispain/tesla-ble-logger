@@ -153,20 +153,10 @@ final class TeslaBLEService {
         }
     }
 
-    /// 필요한 항목만 요청한다. 전체 데이터 요청은 응답이 커서 시간 초과될 수 있다.
+    /// 라이브러리가 공개한 차량 데이터 조회 API를 사용한다.
+    /// 항목별 부분 조회 API는 공개 문서에서 확인되지 않아 사용하지 않는다.
     private static func lightVehicleData(_ vehicle: TeslaVehicle) async throws -> CarServer_VehicleData {
-        var action = CarServer_VehicleAction()
-        var getData = CarServer_GetVehicleData()
-        getData.getChargeState = CarServer_GetChargeState()
-        getData.getDriveState = CarServer_GetDriveState()
-        getData.getLocationState = CarServer_GetLocationState()
-        action.getVehicleData = getData
-        let response = try await vehicle.sendVehicleAction(action)
-        guard case .vehicleData(let data) = response.responseMsg else {
-            throw NSError(domain: "TeslaBLELogger", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "차량 데이터 응답 형식이 다릅니다"])
-        }
-        return data
+        try await vehicle.getVehicleData()
     }
 
     private static func gear(from data: CarServer_VehicleData) -> Gear {
