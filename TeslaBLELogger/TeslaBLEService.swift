@@ -21,6 +21,7 @@ final class TeslaBLEService {
         case pairing
         case connected
         case paired
+        case info(String)
         case failed(String)
     }
 
@@ -64,7 +65,7 @@ final class TeslaBLEService {
 
     /// 차량에 키 등록을 요청한다. 요청 후 차량 화면에서 카드키를 콘솔에 대고 승인해야 한다.
     /// 라이브러리 내부 타임아웃이 10초라 카드키를 미리 준비해 두는 게 좋다.
-    func requestPairing(vin: String) async {
+    func requestPairing(vin: String, asOwner: Bool = false) async {
         status = .pairing
         let key = loadOrCreateKey()
         do {
@@ -73,7 +74,7 @@ final class TeslaBLEService {
             let pairing = TeslaPairing(connector: connection)
             try await pairing.requestPairing(
                 publicKey: key.publicKey,
-                role: .driver,
+                role: asOwner ? .owner : .driver,
                 formFactor: .iosDevice
             )
             connection.close()
@@ -119,12 +120,17 @@ final class TeslaBLEService {
                 )
                 self.vehicle = vehicle
                 try await vehicle.connect()
-                // 데이터 조회는 인포테인먼트 세션이 필요하다. VCSEC은 실패해도 진행한다.
-                try? await vehicle.startVCSECSession()
-                // 인포테인먼트가 자고 있으면 세션이 시간 초과된다. 먼저 깨운다.
+                status = .info("1/5 블루투스 연결됨, 보안 세션 시작 중")
+                try await vehicle.startVCSECSession()
+                status = .info("2/5 보안 세션 됨, 차량 상태 확인 중")
+                _ = try await vehicle.vehicleStatus()
+                status = .info("3/5 차량 상태 응답 받음, 차량 깨우는 중")
                 try? await vehicle.wakeVehicle()
                 try await Task.sleep(nanoseconds: 3_000_000_000)
+                status = .info("4/5 인포테인먼트 세션 시작 중")
                 try await vehicle.startInfotainmentSession()
+                status = .info("5/5 세션 됨, 데이터 요청 중")
+                _ = try? await vehicle.ping()
                 status = .connected
 
                 var failures = 0

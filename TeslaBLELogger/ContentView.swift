@@ -107,6 +107,7 @@ struct PairingView: View {
                 Section("페어링") {
                     Text("1. 차량 근처에서 아래 버튼을 누르세요.\n2. 차량 화면에 키 추가 안내가 뜨면 카드키를 센터콘솔에 대고 승인하세요.\n3. 승인 후 상태 탭에서 기록을 시작하세요.")
                         .font(.footnote)
+                    Toggle("소유자 권한으로 등록", isOn: $model.pairAsOwner)
                     Button("차량에 키 등록 요청") {
                         model.requestPairing()
                     }

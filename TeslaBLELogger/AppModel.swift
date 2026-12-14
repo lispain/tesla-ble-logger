@@ -11,6 +11,7 @@ final class AppModel: ObservableObject {
     @Published var isRecordingTrip = false
     @Published var lastSample: VehicleSample?
     @Published var legs: [TripLeg] = []
+    @Published var pairAsOwner = false
 
     let service = TeslaBLEService()
     let recorder = TripRecorder()
@@ -30,6 +31,7 @@ final class AppModel: ObservableObject {
             case .pairing: self.statusText = "페어링 요청 중... 차량 화면에서 카드키를 대고 승인하세요"
             case .connected: self.statusText = "연결됨, 기록 중"
             case .paired: self.statusText = "키 등록 완료. 상태 탭에서 기록 시작을 누르세요"
+            case .info(let message): self.statusText = message
             case .failed(let message): self.statusText = message
             }
         }
@@ -63,7 +65,7 @@ final class AppModel: ObservableObject {
     func requestPairing() {
         guard !vin.isEmpty else { return }
         service.saveVIN(vin)
-        Task { await service.requestPairing(vin: vin) }
+        Task { await service.requestPairing(vin: vin, asOwner: pairAsOwner) }
     }
 
     func toggleLogging() {
