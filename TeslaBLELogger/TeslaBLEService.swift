@@ -109,9 +109,13 @@ final class TeslaBLEService {
                 self.connection = connection
                 try await connection.connect(timeout: 20)
 
+                var configuration = TeslaVehicleConfiguration.fourByteNonceBLE
+                configuration.commandTimeout = 30
+                configuration.sessionTimeout = 30
                 let vehicle = try TeslaVehicle(
                     connector: connection,
-                    privateKey: loadOrCreateKey()
+                    privateKey: loadOrCreateKey(),
+                    configuration: configuration
                 )
                 self.vehicle = vehicle
                 try await vehicle.connect()
