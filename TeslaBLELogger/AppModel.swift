@@ -16,7 +16,8 @@ final class AppModel: ObservableObject {
     let service = TeslaBLEService()
     let recorder = TripRecorder()
     let locationManager = LocationManager()
-    let restoration = BluetoothRestoration()
+    let logStore = LogStore()
+    @Published var logText: String = ""
 
     init() {
         vin = service.savedVIN ?? ""
@@ -49,11 +50,12 @@ final class AppModel: ObservableObject {
             }
             self.isRecordingTrip = self.recorder.isRecording
         }
-        restoration.onRestored = { [weak self] in
-            guard let self, self.isLogging, !self.vin.isEmpty else { return }
-            self.service.startLogging(vin: self.vin)
+        logText = logStore.text
+        service.onLog = { [weak self] message in
+            guard let self else { return }
+            self.logStore.add(message)
+            self.logText = self.logStore.text
         }
-        restoration.start()
         vehicleName = UserDefaults.standard.string(forKey: "vehicleName") ?? vehicleName
         batteryCapacityText = UserDefaults.standard.string(forKey: "batteryCapacity") ?? ""
         recorder.vehicleName = vehicleName
@@ -63,7 +65,7 @@ final class AppModel: ObservableObject {
     }
 
     func requestPairing() {
-        guard !vin.isEmpty else { return }
+        guard vin.count == 17 else { statusText = "VIN은 17자리여야 합니다"; return }
         service.saveVIN(vin)
         Task { await service.requestPairing(vin: vin, asOwner: pairAsOwner) }
     }
@@ -79,7 +81,7 @@ final class AppModel: ObservableObject {
             isLogging = false
             UserDefaults.standard.set(false, forKey: "wasLogging")
         } else {
-            guard !vin.isEmpty else { return }
+            guard vin.count == 17 else { statusText = "VIN은 17자리여야 합니다"; return }
             service.saveVIN(vin)
             UserDefaults.standard.set(vehicleName, forKey: "vehicleName")
             UserDefaults.standard.set(batteryCapacityText, forKey: "batteryCapacity")
@@ -93,7 +95,19 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func clearLog() {
+        logStore.clear()
+        logText = ""
+    }
+
+    func makeLogFile() -> URL? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tesla-logger-log.txt")
+        do { try logText.write(to: url, atomically: true, encoding: .utf8); return url }
+        catch { return nil }
+    }
+
     func resetKey() {
+        guard !isLogging else { statusText = "기록을 먼저 중지하세요"; return }
         service.resetKey()
         statusText = "키를 지웠습니다. 차량에서도 키를 삭제하고 다시 페어링하세요"
     }

@@ -30,6 +30,8 @@ final class TeslaBLEService {
     }
     var onStatusChange: ((Status) -> Void)?
     var onSample: ((VehicleSample) -> Void)?
+    var onLog: ((String) -> Void)?
+    private func log(_ message: String) { onLog?(message) }
 
     private var connection: BLEConnection?
     private var vehicle: TeslaVehicle?
@@ -78,8 +80,10 @@ final class TeslaBLEService {
                 formFactor: .iosDevice
             )
             connection.close()
+            log("키 등록 성공 (권한: \(asOwner ? "소유자" : "운전자"))")
             status = .paired
         } catch {
+            log("키 등록 실패: \(error.localizedDescription)")
             status = .failed("페어링 요청 실패: \(error.localizedDescription)")
         }
     }
@@ -97,6 +101,7 @@ final class TeslaBLEService {
         pollTask?.cancel()
         pollTask = nil
         vehicle?.disconnect()
+        connection?.close()
         vehicle = nil
         connection = nil
         status = .idle
@@ -110,7 +115,7 @@ final class TeslaBLEService {
                 self.connection = connection
                 try await connection.connect(timeout: 20)
 
-                var configuration = TeslaVehicleConfiguration.fourByteNonceBLE
+                var configuration = TeslaVehicleConfiguration.standard
                 configuration.commandTimeout = 30
                 configuration.sessionTimeout = 30
                 let vehicle = try TeslaVehicle(
@@ -120,23 +125,26 @@ final class TeslaBLEService {
                 )
                 self.vehicle = vehicle
                 try await vehicle.connect()
-                status = .info("1/5 블루투스 연결됨, 보안 세션 시작 중")
+                status = .info("1/5 블루투스 연결됨, 보안 세션 시작 중"); log("BLE 연결 성공, VCSEC 세션 시작")
                 try await vehicle.startVCSECSession()
-                status = .info("2/5 보안 세션 됨, 차량 상태 확인 중")
+                status = .info("2/5 보안 세션 됨, 차량 상태 확인 중"); log("VCSEC 세션 성공, 차량 상태 요청")
                 _ = try await vehicle.vehicleStatus()
-                status = .info("3/5 차량 상태 응답 받음, 차량 깨우는 중")
+                status = .info("3/5 차량 상태 응답 받음, 차량 깨우는 중"); log("차량 상태 응답 성공, wake 전송")
                 try? await vehicle.wakeVehicle()
                 try await Task.sleep(nanoseconds: 3_000_000_000)
-                status = .info("4/5 인포테인먼트 세션 시작 중")
+                status = .info("4/5 인포테인먼트 세션 시작 중"); log("인포테인먼트 세션 시작 (표준 nonce)")
                 try await vehicle.startInfotainmentSession()
                 status = .info("5/5 세션 됨, 데이터 요청 중")
-                _ = try? await vehicle.ping()
+                log("인포테인먼트 세션 성공")
+                do { _ = try await vehicle.ping(); log("ping 성공") }
+                catch { log("ping 실패: \(error.localizedDescription)") }
                 status = .connected
 
                 var failures = 0
                 while shouldStayConnected, !Task.isCancelled {
                     do {
-                        let data = try await Self.lightVehicleData(vehicle)
+                        let data = try await fetchDataWithFallbacks(vehicle, attempt: failures)
+                        if failures > 0 { log("데이터 조회 성공 (재시도 \(failures)회 후)") }
                         failures = 0
                         status = .connected
                         onSample?(Self.sample(from: data))
@@ -146,13 +154,14 @@ final class TeslaBLEService {
                     } catch {
                         failures += 1
                         if failures >= 5 { throw error }
+                        log("데이터 조회 실패 \(failures)/5: \(error.localizedDescription)")
                         status = .failed("데이터 조회 재시도 중 (\(failures)/5): \(error.localizedDescription)")
-                        try? await vehicle.wakeVehicle()
                         try await Task.sleep(nanoseconds: 5_000_000_000)
                     }
                 }
             } catch {
                 if shouldStayConnected {
+                    log("연결/조회 실패: \(error.localizedDescription)")
                     status = .failed("연결/조회 실패: \(error.localizedDescription). 10초 뒤 재시도")
                 }
                 vehicle?.disconnect()
@@ -163,10 +172,43 @@ final class TeslaBLEService {
         }
     }
 
-    /// 라이브러리가 공개한 차량 데이터 조회 API를 사용한다.
-    /// 항목별 부분 조회 API는 공개 문서에서 확인되지 않아 사용하지 않는다.
+    /// 실패할 때마다 방식을 바꿔가며 시도하고, 각 결과를 로그에 남긴다.
+    private func fetchDataWithFallbacks(_ vehicle: TeslaVehicle, attempt: Int) async throws -> CarServer_VehicleData {
+        switch attempt {
+        case 0:
+            log("데이터 요청: 부분 조회, 응답 암호화 켜짐")
+            return try await Self.lightVehicleData(vehicle)
+        case 1:
+            vehicle.flags = 0
+            log("데이터 요청: 부분 조회, 응답 암호화 끔")
+            return try await Self.lightVehicleData(vehicle)
+        case 2:
+            log("데이터 요청: 전체 조회, 응답 암호화 끔")
+            return try await vehicle.getVehicleData()
+        case 3:
+            log("인포테인먼트 세션 재시작 후 부분 조회")
+            try await vehicle.startInfotainmentSession()
+            return try await Self.lightVehicleData(vehicle)
+        default:
+            log("데이터 요청: 부분 조회 재시도")
+            return try await Self.lightVehicleData(vehicle)
+        }
+    }
+
+    /// 필요한 항목만 요청한다.
     private static func lightVehicleData(_ vehicle: TeslaVehicle) async throws -> CarServer_VehicleData {
-        try await vehicle.getVehicleData()
+        var action = CarServer_VehicleAction()
+        var getData = CarServer_GetVehicleData()
+        getData.getChargeState = CarServer_GetChargeState()
+        getData.getDriveState = CarServer_GetDriveState()
+        getData.getLocationState = CarServer_GetLocationState()
+        action.getVehicleData = getData
+        let response = try await vehicle.sendVehicleAction(action)
+        guard case .vehicleData(let data) = response.responseMsg else {
+            throw NSError(domain: "TeslaBLELogger", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "차량 데이터 응답 형식이 다릅니다"])
+        }
+        return data
     }
 
     private static func gear(from data: CarServer_VehicleData) -> Gear {

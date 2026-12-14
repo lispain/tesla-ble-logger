@@ -92,6 +92,7 @@ struct LegsView: View {
 
 struct PairingView: View {
     @EnvironmentObject var model: AppModel
+    @State private var logFile: IdentifiableURL?
 
     var body: some View {
         NavigationStack {
@@ -119,6 +120,18 @@ struct PairingView: View {
                 Section("앱 정보") {
                     LabeledContent("버전", value: appVersion)
                 }
+                Section("진단 로그") {
+                    if model.logText.isEmpty {
+                        Text("아직 로그가 없습니다").foregroundStyle(.secondary)
+                    } else {
+                        Text(model.logText)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                    }
+                    Button("로그 공유") { logFile = model.makeLogFile().map(IdentifiableURL.init) }
+                        .disabled(model.logText.isEmpty)
+                    Button("로그 지우기", role: .destructive) { model.clearLog() }
+                }
                 Section("키 관리") {
                     Button("저장된 키 삭제", role: .destructive) {
                         model.resetKey()
@@ -129,6 +142,7 @@ struct PairingView: View {
                 }
             }
             .navigationTitle("페어링/설정")
+            .sheet(item: $logFile) { file in ShareSheet(items: [file.url]) }
         }
     }
 }

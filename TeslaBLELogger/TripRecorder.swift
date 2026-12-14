@@ -49,6 +49,10 @@ final class TripRecorder {
             return nil
         }
 
+        if sample.gear == .unknown {
+            if isRecording { accumulate(sample) }
+            return nil
+        }
         guard sample.gear.isDriving else { return nil }
 
         if !isRecording {
