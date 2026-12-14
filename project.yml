@@ -19,6 +19,7 @@ targets:
       path: TeslaBLELogger/Info.plist
       properties:
         CFBundleDisplayName: Tesla Logger
+        CFBundleIconName: AppIcon
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
