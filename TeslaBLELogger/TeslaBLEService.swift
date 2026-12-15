@@ -128,8 +128,9 @@ final class TeslaBLEService {
                 status = .info("1/5 블루투스 연결됨, 보안 세션 시작 중"); log("BLE 연결 성공, VCSEC 세션 시작")
                 try await vehicle.startVCSECSession()
                 status = .info("2/5 보안 세션 됨, 차량 상태 확인 중"); log("VCSEC 세션 성공, 차량 상태 요청")
-                _ = try await vehicle.vehicleStatus()
-                status = .info("3/5 차량 상태 응답 받음, 차량 깨우는 중"); log("차량 상태 응답 성공, wake 전송")
+                do { _ = try await vehicle.vehicleStatus(); log("차량 상태 응답 성공") }
+                catch { log("차량 상태 응답 실패(계속 진행): \(error.localizedDescription)") }
+                status = .info("3/5 차량 깨우는 중"); log("wake 전송")
                 try? await vehicle.wakeVehicle()
                 try await Task.sleep(nanoseconds: 3_000_000_000)
                 status = .info("4/5 인포테인먼트 세션 시작 중"); log("인포테인먼트 세션 시작 (표준 nonce)")
