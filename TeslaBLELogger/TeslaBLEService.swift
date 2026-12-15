@@ -180,11 +180,11 @@ final class TeslaBLEService {
             log("데이터 요청: 부분 조회, 응답 암호화 켜짐")
             return try await Self.lightVehicleData(vehicle)
         case 1:
-            vehicle.flags = 0
-            log("데이터 요청: 부분 조회, 응답 암호화 끔")
+            vehicle.flags = 1
+            log("데이터 요청: 부분 조회, 응답 암호화 켜짐(재시도)")
             return try await Self.lightVehicleData(vehicle)
         case 2:
-            log("데이터 요청: 전체 조회, 응답 암호화 끔")
+            log("데이터 요청: 전체 조회, 응답 암호화 켜짐")
             return try await vehicle.getVehicleData()
         case 3:
             log("인포테인먼트 세션 재시작 후 부분 조회")

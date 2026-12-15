@@ -34,7 +34,7 @@ public enum TeslaClosure: Sendable, Equatable {
 }
 
 public final class TeslaVehicle {
-    public static let defaultFlags = UInt32(1 << UniversalMessage_Flags.flagEncryptResponse.rawValue)
+    public static let defaultFlags = UInt32(UniversalMessage_Flags.flagEncryptResponse.rawValue)
     
     public var flags: UInt32
     public let vin: String
