@@ -19,6 +19,13 @@ final class AppModel: ObservableObject {
             else { KeychainStore.save(Data(kakaoKey.utf8), account: "kakao-rest-key") }
         }
     }
+    /// 카카오내비 KNSDK 초기화용 네이티브 앱 키 (REST 키와 다름, 같은 카카오 앱에서 발급)
+    @Published var kakaoNativeKey: String = "" {
+        didSet {
+            if kakaoNativeKey.isEmpty { KeychainStore.delete(account: "kakao-native-key") }
+            else { KeychainStore.save(Data(kakaoNativeKey.utf8), account: "kakao-native-key") }
+        }
+    }
     @Published var isSendingDestination = false
     @Published var destinationStatus = ""
     @Published var sendRecords: [SendRecord] = []
@@ -31,6 +38,7 @@ final class AppModel: ObservableObject {
     @Published var companyLatitudeText: String = "37.481444" { didSet { saveSetting(companyLatitudeText, "companyLatitude") } }
     @Published var companyLongitudeText: String = "126.883874" { didSet { saveSetting(companyLongitudeText, "companyLongitude") } }
     @Published var activeRouteText = ""
+    @Published var preferredDestinationVariant: TeslaBLEService.DestinationVariant = .default
 
     private func saveSetting(_ value: String, _ key: String) {
         UserDefaults.standard.set(value, forKey: key)
@@ -54,6 +62,9 @@ final class AppModel: ObservableObject {
         vin = service.savedVIN ?? ""
         if let data = KeychainStore.load(account: "kakao-rest-key") {
             kakaoKey = String(data: data, encoding: .utf8) ?? ""
+        }
+        if let data = KeychainStore.load(account: "kakao-native-key") {
+            kakaoNativeKey = String(data: data, encoding: .utf8) ?? ""
         }
         legs = recorder.legs
         recorder.vehicleName = vehicleName
@@ -106,6 +117,19 @@ final class AppModel: ObservableObject {
         saveSetting(companyLatitudeText, "companyLatitude")
         saveSetting(companyLongitudeText, "companyLongitude")
         sendRecords = Self.loadSendRecords()
+        // 0.6.1에서 기본 형식이 이름만+좌표에서 이름+주소+좌표로 바뀌었다.
+        // 예전 기본값이 저장돼 있어도 새 기본값을 쓰도록 한 번만 승계한다.
+        // 이후 진단에서 사용자가 직접 저장한 형식은 그대로 유지한다.
+        if UserDefaults.standard.integer(forKey: "preferredDestinationVariantVersion") >= 2,
+           let raw = UserDefaults.standard.string(forKey: "preferredDestinationVariant"),
+           let variant = TeslaBLEService.DestinationVariant(rawValue: raw) {
+            preferredDestinationVariant = variant
+        } else {
+            preferredDestinationVariant = .default
+            UserDefaults.standard.set(preferredDestinationVariant.rawValue,
+                                      forKey: "preferredDestinationVariant")
+            UserDefaults.standard.set(2, forKey: "preferredDestinationVariantVersion")
+        }
         locationManager.onLocation = { [weak self] location in
             Task { @MainActor in self?.checkAutoSwitch(location: location) }
         }
@@ -244,7 +268,7 @@ final class AppModel: ObservableObject {
         Task {
             do {
                 try await service.sendDestination(
-                    vin: vin, place: stop.place, variant: .gpsDestination(order: 1))
+                    vin: vin, place: stop.place, variant: preferredDestinationVariant)
                 recordSend(stop: stop, index: index, total: total)
                 if index < total - 1 {
                     destinationStatus = routeAutoSwitch
@@ -356,6 +380,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func setPreferredDestinationVariant(_ variant: TeslaBLEService.DestinationVariant) {
+        preferredDestinationVariant = variant
+        UserDefaults.standard.set(variant.rawValue, forKey: "preferredDestinationVariant")
+        UserDefaults.standard.set(2, forKey: "preferredDestinationVariantVersion")
+        destinationStatus = "기본 전송 형식을 저장했어요: \(variant.label)"
+        service.onLog?("기본 목적지 전송 형식 저장: \(variant.label)")
+    }
+
     func sendDestination(_ place: DestinationPlace, variant: TeslaBLEService.DestinationVariant) {
         guard vin.count == 17 else { destinationStatus = "VIN은 17자리여야 합니다"; return }
         service.saveVIN(vin)
@@ -399,21 +431,4 @@ final class AppModel: ObservableObject {
         legs.sorted { $0.startAt > $1.startAt }
     }
 
-    /// CSV를 임시 파일로 만들어 공유 시트에 넘긴다.
-    func makeCSVFile() -> URL? {
-        let csv = CSVExporter.makeCSV(legs: legs)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let name = "tesdrive-activity-\(formatter.string(from: Date())).csv"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        // 엑셀에서 한글이 깨지지 않게 UTF-8 BOM을 붙인다.
-        var data = Data([0xEF, 0xBB, 0xBF])
-        data.append(Data(csv.utf8))
-        do {
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
-        }
-    }
 }

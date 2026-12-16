@@ -1,0 +1,171 @@
+import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - 카카오내비 KNSDK 안전운행 안내
+//
+// 카카오내비 길찾기 SDK(KNSDK-UI, SPM https://github.com/kakaomob/KNSDK-UI.git)의
+// 안전운행 모드를 쓴다. 목적지 없이 startWithTrip(nil)로 시작하면 현재 위치 기준
+// 단속카메라·구간단속·제한속도 정보가 safetyGuideDelegate로 전달된다.
+// 초기화에는 REST API 키가 아니라 같은 카카오 앱의 "네이티브 앱 키"가 필요하고,
+// 카카오디벨로퍼스에 iOS 번들 ID(com.lispain.teslablelogger) 등록이 필요하다.
+// 안내 세션 시작마다 /safety 사용량이 1건 차감되므로 시작/중지를 반복하지 않는다.
+
+#if canImport(KNSDK)
+import KNSDK
+
+@MainActor
+final class KakaoSafetyService: NSObject, ObservableObject,
+    KNGuidance_SafetyGuideDelegate, KNGuidance_LocationGuideDelegate,
+    KNGuidance_VoiceGuideDelegate {
+    @Published var alert: CameraAlert?
+    @Published var statusText = ""
+    private(set) var isRunning = false
+    private var initializedKey = ""
+    private var lastKatec: (x: Double, y: Double)?
+
+    /// 네이티브 앱 키가 있으면 SDK 초기화 후 안전운행 모드를 시작한다.
+    /// 이미 실행 중이면 아무것도 하지 않는다(세션 재시작 시 사용량 추가 차감 방지).
+    func startIfNeeded(nativeKey: String) {
+        let key = nativeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, !isRunning else { return }
+        isRunning = true
+        if initializedKey == key {
+            startSafetyGuide()
+            return
+        }
+        statusText = "카카오 단속 안내 연결 중..."
+        KNSDK.sharedInstance()?.initialize(
+            withAppKey: key,
+            clientVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.4"
+        ) { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                if let error {
+                    self.isRunning = false
+                    self.statusText = "카카오 단속 안내 인증 실패(\(error.code)). 네이티브 앱 키와 번들 ID 등록을 확인하세요."
+                    return
+                }
+                self.initializedKey = key
+                self.startSafetyGuide()
+            }
+        }
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        KNSDK.sharedInstance()?.sharedGuidance()?.stop()
+        isRunning = false
+        alert = nil
+        statusText = ""
+    }
+
+    private func startSafetyGuide() {
+        guard let guidance = KNSDK.sharedInstance()?.sharedGuidance() else {
+            isRunning = false
+            statusText = "카카오 단속 안내를 시작하지 못했습니다."
+            return
+        }
+        guidance.safetyGuideDelegate = self
+        guidance.locationGuideDelegate = self
+        guidance.voiceGuideDelegate = self
+        // 목적지 없는 안전운행 모드
+        guidance.start(withTrip: nil, priority: .recommand, avoidOptions: 0)
+        statusText = "카카오 단속 안내 중"
+    }
+
+    // MARK: KNGuidance_LocationGuideDelegate
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateLocation aLocationGuide: KNGuide_Location) {
+        let pos = aLocationGuide.gpsMatched.pos
+        Task { @MainActor in self.lastKatec = (pos.x, pos.y) }
+    }
+
+    // MARK: KNGuidance_SafetyGuideDelegate
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateSafetyGuide aSafetyGuide: KNGuide_Safety) {
+        let safeties = aSafetyGuide.safetiesOnGuide
+        Task { @MainActor in self.updateAlert(safeties: safeties) }
+    }
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateAroundSafeties aSafeties: [KNSafety]?) {}
+
+    // MARK: KNGuidance_VoiceGuideDelegate
+    // SDK 음성 안내를 켜서 카카오내비 멘트와 단속 경고음이 그대로 나온다.
+    // (shouldPlayVoiceGuide에서 true를 반환하면 SDK가 기본 음성을 재생한다.
+    //  단속 지점 과속 경고음 KNVoiceCode_Alram 포함)
+    // 그래서 카카오 안내 중에는 앱 자체 비프/TTS(AlertSound)를 울리지 않는다.
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, shouldPlayVoiceGuide aVoiceGuide: KNGuide_Voice,
+                              replaceSndData aNewData: AutoreleasingUnsafeMutablePointer<NSData?>?) -> Bool {
+        true
+    }
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, willPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {}
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, didFinishPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {}
+
+    // MARK: 변환
+
+    private func updateAlert(safeties: [KNSafety]) {
+        let cameras = safeties.compactMap { $0 as? KNSafety_Camera }.filter { !$0.passed }
+        guard let camera = cameras.first else {
+            if alert != nil { AlertSound.shared.cameraCleared() }
+            alert = nil
+            return
+        }
+        // KATEC 좌표는 미터 단위라 직선거리로 남은 거리를 근사한다.
+        var distance = 0.0
+        if let lastKatec {
+            let dx = camera.location.pos.x - lastKatec.x
+            let dy = camera.location.pos.y - lastKatec.y
+            distance = (dx * dx + dy * dy).squareRoot()
+        }
+        var sectionAvg: Int?
+        var sectionRemain: Int?
+        if let section = camera as? KNSafety_Section {
+            sectionAvg = section.sectionAvrSpeed > 0 ? Int(section.sectionAvrSpeed) : nil
+            sectionRemain = section.remainDist > 0 ? Int(section.remainDist) : nil
+            if sectionRemain != nil { distance = Double(sectionRemain!) }
+        }
+        alert = CameraAlert(
+            distanceM: distance,
+            limitKmh: camera.speedLimit > 0 ? Int(camera.speedLimit) : nil,
+            name: Self.name(for: camera.code),
+            isOverSpeed: camera.onViolation,
+            sectionAvgSpeedKmh: sectionAvg,
+            sectionRemainM: sectionRemain
+        )
+        // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.
+        // (카카오 키가 없어 OSM으로 대체될 때만 AlertSound가 동작한다)
+    }
+
+    private static func name(for code: KNSafetyCode) -> String {
+        switch code {
+        case .movableSpeedViolationCamera: return "이동식 과속단속 카메라"
+        case .speedViolationCamera, .speedViolationBackwardCamera,
+             .boxedSpeedViolationCamera: return "과속단속 카메라"
+        case .signalAndSpeedViolationCamera, .signalAndSpeedViolationBackwardCamera,
+             .laneAndSpeedViolationCamera: return "신호·과속단속 카메라"
+        case .speedViolationSectionInCamera, .speedViolationSectionInBackwardCamera,
+             .speedViolationSectionInOnlyCamera, .speedViolationSectionInOnlyBackwardCamera,
+             .landChangeViolationSectionInCamera: return "구간단속 시작"
+        case .speedViolationSectionOutCamera, .speedViolationSectionOutBackwardCamera,
+             .speedViolationSectionOutOnlyCamera, .speedViolationSectionOutOnlyBackwardCamera,
+             .landChangeViolationSectionOutCamera: return "구간단속 종료"
+        case .speedViolationSection, .speedViolationSectionHalf: return "구간단속 구간"
+        default: return "단속 카메라"
+        }
+    }
+}
+#else
+/// KNSDK를 못 불러온 빌드용 스텁. OSM 안내로 대체된다.
+@MainActor
+final class KakaoSafetyService: ObservableObject {
+    @Published var alert: CameraAlert?
+    @Published var statusText = ""
+    func startIfNeeded(nativeKey: String) {}
+    func stop() {}
+}
+#endif

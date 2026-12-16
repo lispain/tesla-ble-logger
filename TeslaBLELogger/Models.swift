@@ -29,6 +29,12 @@ struct VehicleSample {
     var speedKmh: Double?
     var odometerKm: Double?
     var batteryPercent: Int?
+    var rangeKm: Double?
+    var powerKw: Int?
+    var routeDestination: String?
+    var routeMinutesToArrival: Double?
+    var routeKmToArrival: Double?
+    var routeEnergyAtArrival: Double?
     var latitude: Double?
     var longitude: Double?
 }
@@ -62,61 +68,5 @@ struct TripLeg: Identifiable, Codable {
     var efficiencyKmPerKwh: Double? {
         guard let energyKwh, energyKwh > 0 else { return nil }
         return distanceKm / energyKwh
-    }
-}
-
-enum CSVExporter {
-    /// TesDrive 내보내기와 같은 열 구성.
-    static let header = "유형,차량,시작 일시,종료 일시,소요 시간(분),출발지,목적지,주차 위치,주행거리(km),사용 에너지(kWh),시작 배터리(%),종료 배터리(%),배터리 변화(%),전비(km/kWh),급가속,급감속,과속"
-
-    static func makeCSV(legs: [TripLeg]) -> String {
-        var lines = [header]
-        for leg in legs.sorted(by: { $0.startAt < $1.startAt }) {
-            let fields: [String] = [
-                "주행",
-                leg.vehicleName,
-                formatDate(leg.startAt),
-                formatDate(leg.endAt),
-                format(leg.durationMinutes, digits: 1),
-                coordinateString(latitude: leg.startLatitude, longitude: leg.startLongitude),
-                coordinateString(latitude: leg.endLatitude, longitude: leg.endLongitude),
-                "",
-                format(leg.distanceKm, digits: 3),
-                leg.energyKwh.map { format($0, digits: 3) } ?? "",
-                leg.startBattery.map(String.init) ?? "",
-                leg.endBattery.map(String.init) ?? "",
-                leg.batteryChange.map(String.init) ?? "",
-                leg.efficiencyKmPerKwh.map { format($0, digits: 2) } ?? "",
-                String(leg.rapidAccelCount),
-                String(leg.rapidDecelCount),
-                String(leg.speedingCount),
-            ]
-            lines.append(fields.map(escape).joined(separator: ","))
-        }
-        return lines.joined(separator: "\n") + "\n"
-    }
-
-    /// TesDrive처럼 좌표를 소수점 2자리로 잘라서 남긴다.
-    private static func coordinateString(latitude: Double?, longitude: Double?) -> String {
-        guard let latitude, let longitude else { return "" }
-        return String(format: "%.2f, %.2f", latitude, longitude)
-    }
-
-    private static func formatDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
-    }
-
-    private static func format(_ value: Double, digits: Int) -> String {
-        String(format: "%.\(digits)f", value)
-    }
-
-    private static func escape(_ field: String) -> String {
-        if field.contains(",") || field.contains("\"") || field.contains("\n") {
-            return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        }
-        return field
     }
 }

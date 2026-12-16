@@ -5,12 +5,12 @@ struct ContentView: View {
 
     var body: some View {
         TabView {
-            StatusView()
+            NavigationStack { DashboardView() }
                 .tabItem { Label("상태", systemImage: "car.fill") }
             DestinationView()
                 .tabItem { Label("목적지", systemImage: "location.fill") }
-            LegsView()
-                .tabItem { Label("구간", systemImage: "list.bullet") }
+            LogbookView()
+                .tabItem { Label("주행 기록", systemImage: "list.bullet") }
             PairingView()
                 .tabItem { Label("페어링/설정", systemImage: "key.fill") }
         }
@@ -48,46 +48,7 @@ struct StatusView: View {
                     }
                 }
             }
-            .navigationTitle("테슬라 주행 기록")
-        }
-    }
-}
-
-struct LegsView: View {
-    @EnvironmentObject var model: AppModel
-    @State private var csvFile: IdentifiableURL?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(model.legsDescending) { leg in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(leg.startAt, format: .dateTime.month().day().hour().minute())
-                            .font(.headline)
-                        Text(String(format: "%.1f km · %.0f분", leg.distanceKm, leg.durationMinutes))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        if let start = leg.startBattery, let end = leg.endBattery {
-                            Text("배터리 \(start)% → \(end)%")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .onDelete { model.deleteLegs(at: $0) }
-            }
-            .navigationTitle("기록된 구간")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("CSV 내보내기") {
-                        csvFile = model.makeCSVFile().map(IdentifiableURL.init)
-                    }
-                    .disabled(model.legs.isEmpty)
-                }
-            }
-            .sheet(item: $csvFile) { file in
-                ShareSheet(items: [file.url])
-            }
+            .navigationTitle("드라이브로그")
         }
     }
 }
@@ -122,17 +83,12 @@ struct PairingView: View {
                 Section("앱 정보") {
                     LabeledContent("버전", value: appVersion)
                 }
-                Section("진단 로그") {
-                    if model.logText.isEmpty {
-                        Text("아직 로그가 없습니다").foregroundStyle(.secondary)
-                    } else {
-                        Text(model.logText)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
+                Section {
+                    DisclosureGroup("고급") {
+                        Button("로그 공유") { logFile = model.makeLogFile().map(IdentifiableURL.init) }
+                            .disabled(model.logText.isEmpty)
+                        Button("로그 지우기", role: .destructive) { model.clearLog() }
                     }
-                    Button("로그 공유") { logFile = model.makeLogFile().map(IdentifiableURL.init) }
-                        .disabled(model.logText.isEmpty)
-                    Button("로그 지우기", role: .destructive) { model.clearLog() }
                 }
                 Section("키 관리") {
                     Button("저장된 키 삭제", role: .destructive) {

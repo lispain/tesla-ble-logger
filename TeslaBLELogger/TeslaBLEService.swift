@@ -191,29 +191,156 @@ final class TeslaBLEService {
         }
     }
 
-    enum DestinationVariant {
-        case gpsDestination(order: UInt64)
+    /// 목적지 전송 형식. TesDrive처럼 추가 터치 없이 바로 설정되고,
+    /// 집/회사 같은 사용자 지정 이름이 근처 건물명으로 바뀌지 않는 형식을 쓴다.
+    ///
+    /// 실차에서 확인된 문제: field 106에 이름만 넣으면 카드에는 이름이 뜨지만,
+    /// 경로를 시작하면 차량이 좌표를 다시 해석해 근처 건물명을 표시했다.
+    /// 그래서 기본값은 좌표와 함께 "이름\n주소"를 destination 문자열로 보낸다.
+    /// order는 현재 RemoteNavTripOrder_E 기준 REPLACE=0이며, 이 값이 기존 경로를
+    /// 교체해 자동 시작하는 값이다. 구형 기준의 1은 현재 PREPEND라 카드에서 멈출 수 있다.
+    enum DestinationVariant: Equatable {
+        case gpsDestinationNameAddress(order: UInt64)
+        case gpsDestinationNameAddressComma(order: UInt64)
+        case gpsDestinationAddress(order: UInt64)
+        case gpsDestination(order: UInt64)          // 이름만 (기존 형식)
+        case gpsDestinationNameAddressNoOrder
+        case addressNameAddress(order: UInt64)
+        case addressOnly(order: UInt64)
+        case addressName(order: UInt64)
         case gpsOnly(order: UInt64)
+
         var label: String {
             switch self {
-            case .gpsDestination(let order): return "장소명+좌표(field 106, order=\(order))"
-            case .gpsOnly(let order): return "좌표만(field 53, order=\(order))"
+            case .gpsDestinationNameAddress(let order):
+                return "이름+주소 줄바꿈+좌표(field 106, order=\(order))"
+            case .gpsDestinationNameAddressComma(let order):
+                return "이름, 주소+좌표(field 106, order=\(order))"
+            case .gpsDestinationAddress(let order):
+                return "주소+좌표(field 106, order=\(order))"
+            case .gpsDestination(let order):
+                return "이름만+좌표(field 106, order=\(order))"
+            case .gpsDestinationNameAddressNoOrder:
+                return "이름+주소 줄바꿈+좌표(field 106, order 생략)"
+            case .addressNameAddress(let order):
+                return "이름+주소 줄바꿈(field 21, order=\(order))"
+            case .addressOnly(let order):
+                return "주소만(field 21, order=\(order))"
+            case .addressName(let order):
+                return "이름만(field 21, order=\(order))"
+            case .gpsOnly(let order):
+                return "좌표만(field 53, order=\(order))"
             }
+        }
+
+        var rawValue: String {
+            switch self {
+            case .gpsDestinationNameAddress(let order): return "gpsDestinationNameAddress-\(order)"
+            case .gpsDestinationNameAddressComma(let order): return "gpsDestinationNameAddressComma-\(order)"
+            case .gpsDestinationAddress(let order): return "gpsDestinationAddress-\(order)"
+            case .gpsDestination(let order): return "gpsDestination-\(order)"
+            case .gpsDestinationNameAddressNoOrder: return "gpsDestinationNameAddress-none"
+            case .addressNameAddress(let order): return "addressNameAddress-\(order)"
+            case .addressOnly(let order): return "addressOnly-\(order)"
+            case .addressName(let order): return "addressName-\(order)"
+            case .gpsOnly(let order): return "gpsOnly-\(order)"
+            }
+        }
+
+        init?(rawValue: String) {
+            // 예전 주소 형식은 이름+주소를 한 줄로 보내던 형식이라 새 이름+주소 형식으로 승계한다.
+            if rawValue.hasPrefix("address-"),
+               let order = UInt64(rawValue.dropFirst("address-".count)) {
+                self = .addressNameAddress(order: order)
+                return
+            }
+            let parts = rawValue.split(separator: "-").map(String.init)
+            guard parts.count == 2 else { return nil }
+            if parts[0] == "gpsDestinationNameAddress", parts[1] == "none" {
+                self = .gpsDestinationNameAddressNoOrder
+                return
+            }
+            guard let order = UInt64(parts[1]) else { return nil }
+            switch parts[0] {
+            case "gpsDestinationNameAddress": self = .gpsDestinationNameAddress(order: order)
+            case "gpsDestinationNameAddressComma": self = .gpsDestinationNameAddressComma(order: order)
+            case "gpsDestinationAddress": self = .gpsDestinationAddress(order: order)
+            case "gpsDestination": self = .gpsDestination(order: order)
+            case "addressNameAddress": self = .addressNameAddress(order: order)
+            case "addressOnly": self = .addressOnly(order: order)
+            case "addressName": self = .addressName(order: order)
+            case "gpsOnly": self = .gpsOnly(order: order)
+            default: return nil
+            }
+        }
+
+        /// 기본값: 이름과 주소를 함께 실은 좌표 목적지, REPLACE(order=0).
+        static let `default`: DestinationVariant = .gpsDestinationNameAddress(order: 0)
+
+        /// 자동 시작과 이름 유지가 모두 되는지 실차에서 한 번씩 비교하는 순서.
+        static let diagnosticVariants: [DestinationVariant] = [
+            .gpsDestinationNameAddress(order: 0),
+            .gpsDestinationNameAddressComma(order: 0),
+            .addressNameAddress(order: 0),
+            .addressOnly(order: 0),
+            .gpsDestinationAddress(order: 0),
+            .gpsDestination(order: 0),
+            .gpsDestinationNameAddressNoOrder,
+            .gpsOnly(order: 0),
+            .gpsDestinationNameAddress(order: 1),
+        ]
+
+        func payload(for place: DestinationPlace) -> Data {
+            let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let address = (place.roadAddress.isEmpty ? place.lotAddress : place.roadAddress)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let nameAddress = Self.joined(name: name, address: address, separator: "\n")
+            let nameAddressComma = Self.joined(name: name, address: address, separator: ", ")
+
+            switch self {
+            case .gpsDestinationNameAddress(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: nameAddress, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationNameAddressComma(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: nameAddressComma, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationAddress(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: address.isEmpty ? name : address, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestination(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: name, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationNameAddressNoOrder:
+                return NavigationActionEncoder.gpsDestination(
+                    name: nameAddress, latitude: place.latitude,
+                    longitude: place.longitude, order: nil)
+            case .addressNameAddress(let order):
+                return NavigationActionEncoder.address(nameAddress, order: order)
+            case .addressOnly(let order):
+                return NavigationActionEncoder.address(address.isEmpty ? name : address, order: order)
+            case .addressName(let order):
+                return NavigationActionEncoder.address(name, order: order)
+            case .gpsOnly(let order):
+                return NavigationActionEncoder.gpsOnly(
+                    latitude: place.latitude, longitude: place.longitude, order: order)
+            }
+        }
+
+        private static func joined(name: String, address: String, separator: String) -> String {
+            if name.isEmpty { return address }
+            if address.isEmpty || address == name { return name }
+            return "\(name)\(separator)\(address)"
         }
     }
 
     /// TesDrive 방식 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
     /// 기록 중이면 기존 연결을 쓰고, 아니면 일회성으로 연결해 보낸다.
     func sendDestination(vin: String, place: DestinationPlace, variant: DestinationVariant) async throws {
-        let payload: Data
-        switch variant {
-        case .gpsDestination(let order):
-            payload = NavigationActionEncoder.gpsDestination(
-                name: place.name, latitude: place.latitude, longitude: place.longitude, order: order)
-        case .gpsOnly(let order):
-            payload = NavigationActionEncoder.gpsOnly(
-                latitude: place.latitude, longitude: place.longitude, order: order)
-        }
+        let payload = variant.payload(for: place)
         log("목적지 BLE 전송 시작: \(place.name), \(variant.label), payload \(payload.count)B")
         if let vehicle {
             vehicle.flags = TeslaVehicle.defaultFlags
@@ -253,7 +380,7 @@ final class TeslaBLEService {
         switch attempt {
         case 0:
             log("데이터 요청: 주행 상태만, 응답 암호화 켜짐(flags=2)")
-            return try await Self.vehicleData(vehicle, charge: false, drive: true, location: false)
+            return try await Self.vehicleData(vehicle, charge: true, drive: true, location: true)
         case 1:
             log("데이터 요청: 충전+주행+위치, 응답 암호화 켜짐(flags=2)")
             return try await Self.vehicleData(vehicle, charge: true, drive: true, location: true)
@@ -323,12 +450,22 @@ final class TeslaBLEService {
             longitude = Double(location.longitude)
         }
 
+        var rangeKm: Double?
+        if charge.optionalBatteryRange != nil, charge.batteryRange > 0 {
+            rangeKm = Double(charge.batteryRange) * 1.609344
+        }
         return VehicleSample(
             date: Date(),
             gear: gear(from: data),
             speedKmh: speedKmh,
             odometerKm: odometerKm,
             batteryPercent: battery,
+            rangeKm: rangeKm,
+            powerKw: drive.optionalPower != nil ? Int(drive.power) : nil,
+            routeDestination: drive.optionalActiveRouteDestination != nil && !drive.activeRouteDestination.isEmpty ? drive.activeRouteDestination : nil,
+            routeMinutesToArrival: drive.optionalActiveRouteMinutesToArrival != nil ? Double(drive.activeRouteMinutesToArrival) : nil,
+            routeKmToArrival: drive.optionalActiveRouteMilesToArrival != nil ? Double(drive.activeRouteMilesToArrival) * 1.609344 : nil,
+            routeEnergyAtArrival: drive.optionalActiveRouteEnergyAtArrival != nil ? Double(drive.activeRouteEnergyAtArrival) : nil,
             latitude: latitude,
             longitude: longitude
         )

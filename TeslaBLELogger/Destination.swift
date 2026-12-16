@@ -256,20 +256,31 @@ enum KakaoPlaceSearch {
 
 /// CarServer.Action protobuf를 직접 인코딩한다.
 /// vendored proto에는 내비게이션 필드가 없어서 wire format으로 만든다.
-/// - VehicleAction.navigationGpsDestinationRequest = field 106
-///   { 1: lat(double), 2: lon(double), 3: destination(string), 4: order(enum) }
+/// - VehicleAction.navigationRequest = field 21
+///   { 1: destination(string), 2: order(enum) }
 /// - VehicleAction.navigationGpsRequest = field 53
 ///   { 1: lat(double), 2: lon(double), 3: order(enum) }
-/// - order: 공식 nested enum 기준 REPLACE=1, PREPEND=2, APPEND=3.
-///   (Teslemetry 신형 정의는 REPLACE=0이라 진단용으로 0도 보낼 수 있게 둔다.)
+/// - VehicleAction.navigationGpsDestinationRequest = field 106
+///   { 1: lat(double), 2: lon(double), 3: destination(string), 4: order(enum) }
+/// - order: 현재 RemoteNavTripOrder_E 기준 REPLACE=0, PREPEND=1, APPEND=2.
+///   구형 nested enum(REPLACE=1)으로 보내면 현재 차량에서는 prepend로 해석돼
+///   카드에서 멈출 수 있다. destination에는 이름만 넣지 않고 이름+주소를 넣어
+///   차량이 좌표만 다시 해석해 근처 건물명으로 바꾸는 일을 줄인다.
 enum NavigationActionEncoder {
-    static func gpsDestination(name: String, latitude: Double, longitude: Double, order: UInt64) -> Data {
+    static func gpsDestination(name: String, latitude: Double, longitude: Double, order: UInt64?) -> Data {
         var inner = Data()
         inner.append(doubleField(1, latitude))
         inner.append(doubleField(2, longitude))
         inner.append(stringField(3, name))
-        inner.append(varintField(4, order))
+        if let order { inner.append(varintField(4, order)) }
         return action(vehicleActionField: 106, inner: inner)
+    }
+
+    static func address(_ text: String, order: UInt64) -> Data {
+        var inner = Data()
+        inner.append(stringField(1, text))
+        inner.append(varintField(2, order))
+        return action(vehicleActionField: 21, inner: inner)
     }
 
     static func gpsOnly(latitude: Double, longitude: Double, order: UInt64) -> Data {
@@ -746,7 +757,40 @@ struct DestinationView: View {
                 Text(model.destinationStatus)
                     .font(.footnote).foregroundStyle(Color.hubGray)
             }
+            if let finalStop {
+                DisclosureGroup("자동 시작·이름 유지 진단") {
+                VStack(spacing: 8) {
+                    Text("한 번씩만 눌러 추가 터치 없이 바로 설정되고, 집/회사 이름이 근처 건물명으로 바뀌지 않는지 확인하세요. 둘 다 되는 형식이 있으면 그 아래 버튼으로 기본값으로 저장하세요.")
+                        .font(.footnote).foregroundStyle(Color.hubGray)
+                    Text("현재 기본 형식: \(model.preferredDestinationVariant.label)")
+                        .font(.footnote.weight(.bold)).foregroundStyle(Color.hubGray)
+                    ForEach(Array(TeslaBLEService.DestinationVariant.diagnosticVariants.enumerated()), id: \.offset) { index, variant in
+                        diagnosticButton("진단 \(index + 1): \(variant.label)", place: finalStop.place,
+                                         variant: variant)
+                        Button("진단 \(index + 1)이 자동 시작+이름 유지됐어요 — 기본값으로 저장") {
+                            model.setPreferredDestinationVariant(variant)
+                        }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.hubAccent)
+                        .disabled(model.preferredDestinationVariant == variant)
+                    }
+                }
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.hubGray)
+            }
         }
+    }
+
+    private func diagnosticButton(_ title: String, place: DestinationPlace,
+                                  variant: TeslaBLEService.DestinationVariant) -> some View {
+        Button(title) { model.sendDestination(place, variant: variant) }
+            .font(.system(size: 16, weight: .semibold))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color.hubInner)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .buttonStyle(.plain)
+            .disabled(model.isSendingDestination)
     }
 
     private var activeRouteSection: some View {
@@ -863,6 +907,11 @@ struct DestinationView: View {
                                 .font(.footnote).foregroundStyle(Color.hubAccent)
                         }
                     }
+                    SecureField("카카오 네이티브 앱 키 (단속 안내용)", text: $model.kakaoNativeKey)
+                        .autocorrectionDisabled()
+                        .hubTextField()
+                    Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
+                        .font(.footnote).foregroundStyle(Color.hubGray)
                     PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
                                     latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
                     PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
