@@ -34,6 +34,8 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
+    @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
+    @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
 
     @State private var logFile: IdentifiableURL?
     @State private var showPairing = false
@@ -49,6 +51,7 @@ struct SettingsView: View {
                     DriveScreenHeader(title: "설정", subtitle: "연결과 안내 방식을 정해요")
                     vehicleSection
                     navigationSection
+                    restChargerSection
                     floatingSection
                     logbookSection
                     appSection
@@ -80,6 +83,18 @@ struct SettingsView: View {
                 DriveToggleRow(title: "구간 자동 기록",
                                subtitle: "기어 D/R에서 시작, P에서 저장",
                                isOn: bindingForLogging)
+                DriveHairline()
+                DriveToggleRow(title: "앱 열면 자동 연결",
+                               subtitle: "VIN이 등록돼 있으면 앱을 열 때 기록을 시작해요 (중지 버튼을 누른 직후엔 쉬어요)",
+                               isOn: $autoConnectOnLaunch)
+                if autoConnectOnLaunch {
+                    Text("앱을 열거나 포그라운드로 올라오면 VIN으로 알아서 연결해요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                }
+                Text("단축어 앱의 'URL 열기'에 drivelog://start를 넣으면 이 설정과 상관없이 앱을 열면서 바로 기록을 시작해요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
                 DriveHairline()
                 Button {
                     withAnimation(.easeInOut(duration: 0.2)) { showPairing.toggle() }
@@ -244,6 +259,34 @@ struct SettingsView: View {
                 .foregroundStyle(DriveTheme.textSecondary)
         }
         .padding(.top, 4)
+    }
+
+    // MARK: 휴게소 충전기
+
+    /// 경로상 휴게소의 NACS·DC콤보 기수를 보려면 공공데이터포털 인증키가 필요하다.
+    /// 키가 없으면 주행 화면에는 커넥터 종류 아이콘만 보인다.
+    private var restChargerSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "휴게소 충전기")
+            DriveCard(spacing: 12) {
+                DriveInfoRow(title: "공공데이터포털 인증키",
+                             subtitle: dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty
+                                ? "키를 넣으면 휴게소별 NACS·DC콤보 사용 가능 기수를 보여줘요"
+                                : "등록됨 · 고속도로 휴게소 충전기 조회") {
+                    Text(dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty ? "키 필요" : "연동됨")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty
+                                         ? DriveTheme.orange : DriveTheme.green)
+                }
+                SecureField("공공데이터포털 인증키 (data.go.kr)", text: $dataGoKrKey)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .driveField()
+                Text("한국환경공단_전기자동차 충전소 정보(data.go.kr 15076352) 활용 신청 뒤 받은 인증키를 넣으세요. 인코딩·디코딩 키 모두 쓸 수 있고, 키는 이 폰에만 저장됩니다.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+        }
     }
 
     // MARK: 플로팅 팝업

@@ -3,11 +3,22 @@ import SwiftUI
 @main
 struct TeslaBLELoggerApp: App {
     @StateObject private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(model)
+                // 단축어·자동화에서 drivelog://start 를 열면 기록을 시작한다.
+                .onOpenURL { url in
+                    model.handleOpenURL(url)
+                }
+                // 앱을 열거나 포그라운드로 올라올 때, 설정이 켜져 있으면 알아서 연결·기록을 시작한다.
+                .onChange(of: scenePhase) { phase in
+                    if phase == .active {
+                        model.autoStartLogging()
+                    }
+                }
         }
     }
 }

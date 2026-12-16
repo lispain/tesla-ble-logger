@@ -40,6 +40,11 @@ enum DriveSettingsKey {
     static let alertSound = "settings.alertSound"
     static let overSpeedPercent = "settings.overSpeedPercent"
     static let googleDriveAutoBackup = "settings.googleDriveAutoBackup"
+    /// 공공데이터포털 인증키 (휴게소 충전기 조회). 비어 있으면 커넥터 아이콘만 보여 준다.
+    static let dataGoKrKey = "settings.dataGoKrKey"
+    /// 앱을 열거나 포그라운드로 올라올 때 VIN이 있으면 알아서 연결·기록 시작.
+    /// 단축어(drivelog://start)는 이 설정과 상관없이 항상 시작한다.
+    static let autoConnectOnLaunch = "settings.autoConnectOnLaunch"
 }
 
 enum DriveSettings {
@@ -59,6 +64,14 @@ enum DriveSettings {
     /// 주행이 확정될 때 구글 드라이브로 CSV를 자동 백업할지. 기본값 true.
     static var googleDriveAutoBackup: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.googleDriveAutoBackup) as? Bool ?? true
+    }
+    /// 공공데이터포털 인증키. 없으면 빈 문자열.
+    static var dataGoKrKey: String {
+        UserDefaults.standard.string(forKey: DriveSettingsKey.dataGoKrKey) ?? ""
+    }
+    /// 앱을 열 때 자동으로 연결·기록을 시작할지. 기본값 true.
+    static var autoConnectOnLaunch: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.autoConnectOnLaunch) as? Bool ?? true
     }
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {

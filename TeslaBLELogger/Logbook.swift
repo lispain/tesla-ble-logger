@@ -1304,6 +1304,11 @@ struct LogbookView: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .driveField()
+                if driveClientId.trimmingCharacters(in: .whitespaces) == GoogleDriveSync.defaultClientId {
+                    Text("발급받은 클라이언트 ID가 채워져 있어요. 그대로 '구글 드라이브 연결'을 누르면 됩니다.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                }
                 DrivePrimaryButton(title: "구글 드라이브 연결",
                                    tint: DriveTheme.blue,
                                    enabled: !driveClientId.trimmingCharacters(in: .whitespaces).isEmpty) {

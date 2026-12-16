@@ -99,34 +99,52 @@ struct DashboardView: View {
     #endif
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
+    @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
+    /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
+    @State private var routePanelExpanded = false
 
     var body: some View {
         ZStack {
             DriveTheme.background.ignoresSafeArea()
-            ScrollView {
-                VStack(spacing: 16) {
-                    statusLine
-                    if cameraAlerts, let camera = kakaoSafety.alert ?? speedCamera.alert {
-                        cameraCard(camera)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        statusLine
+                        if cameraAlerts, let camera = kakaoSafety.alert ?? speedCamera.alert {
+                            cameraCard(camera)
+                        }
+                        destinationCard
+                        gauge(sample: model.lastSample)
+                        if let sample = model.lastSample {
+                            batteryRow(sample)
+                            tripSummaryCard(sample)
+                        } else {
+                            emptyCard
+                        }
+                        loggingButton
+                        footer
                     }
-                    destinationCard
-                    gauge(sample: model.lastSample)
-                    if let sample = model.lastSample {
-                        batteryRow(sample)
-                        tripSummaryCard(sample)
-                    } else {
-                        emptyCard
-                    }
-                    loggingButton
-                    footer
+                    .padding(.horizontal, 18)
+                    .padding(.top, 6)
+                    .padding(.bottom, 28)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 6)
-                .padding(.bottom, 28)
+                .onChange(of: routePanelExpanded) { expanded in
+                    guard expanded else { return }
+                    // 펼친 다음 프레임에 스크롤해야 목록 위로 부드럽게 내려간다.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo("routeDetail", anchor: .top)
+                        }
+                    }
+                }
             }
         }
         .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
+        .onChange(of: routeGuide.guide == nil) { isNil in
+            // 경로 안내가 끊기면 펼친 상세도 같이 접는다.
+            if isNil { routePanelExpanded = false }
+        }
         .onChange(of: model.lastSample?.date) { _ in
             guard let sample = model.lastSample else { return }
             if let lat = sample.latitude, let lon = sample.longitude {
@@ -138,7 +156,7 @@ struct DashboardView: View {
                 if let destination = latestDestination() {
                     routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
                                       destLat: destination.latitude, destLon: destination.longitude,
-                                      apiKey: model.kakaoKey)
+                                      apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
                 } else {
                     routeGuide.clear()
                 }
@@ -187,65 +205,226 @@ struct DashboardView: View {
 
     private func guideDestinationCard(_ guide: RouteGuide) -> some View {
         VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(Color.white.opacity(0.18))
-                    Image(systemName: guidanceIcon(guide.nextGuidance))
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundStyle(Color.white)
+            Button {
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    routePanelExpanded.toggle()
                 }
-                .frame(width: 46, height: 46)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(distanceText(guide.nextDistanceM))
-                        .font(.system(size: 26, weight: .heavy))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                    Text(guide.nextGuidance)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                        .lineLimit(1)
+                if routePanelExpanded {
+                    routeGuide.refreshRestStatus(dataGoKrKey: dataGoKrKey)
                 }
-                Spacer(minLength: 6)
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("목적지")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.white.opacity(0.7))
-                    Text(guide.destinationName)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.trailing)
-                }
-                .frame(maxWidth: 96, alignment: .trailing)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity)
-            .background(DriveTheme.blue)
+            } label: {
+                VStack(spacing: 0) {
+                    HStack(alignment: .center, spacing: 12) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .fill(Color.white.opacity(0.18))
+                            Image(systemName: guidanceIcon(guide.nextGuidance))
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(Color.white)
+                        }
+                        .frame(width: 46, height: 46)
 
-            HStack(spacing: 8) {
-                ForEach(0..<3, id: \.self) { _ in
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.22))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(distanceText(guide.nextDistanceM))
+                                .font(.system(size: 26, weight: .heavy))
+                                .foregroundStyle(Color.white)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                            Text(guide.nextGuidance)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.white.opacity(0.85))
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if !guide.secondGuidance.isEmpty {
+                            secondTurnBlock(guide)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity)
+                    .background(DriveTheme.blue)
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(Color.white.opacity(0.65))
+                            .rotationEffect(.degrees(routePanelExpanded ? 180 : 0))
+                        Text(guide.destinationName)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text(routePanelExpanded ? "접기" : "상세")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.55))
+                            .lineLimit(1)
+                        Spacer(minLength: 8)
+                        Text("\(arrivalText(guide.durationSec / 60)) 도착 · \(String(format: "%.1f km", guide.remainingM / 1000))")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .layoutPriority(1)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
+                    .background(DriveTheme.card)
+                    .contentShape(Rectangle())
                 }
-                Image(systemName: guidanceIcon(guide.nextGuidance))
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(DriveTheme.orange)
-                Spacer(minLength: 8)
-                Text("\(arrivalText(guide.durationSec / 60)) 도착 · \(String(format: "%.1f km", guide.remainingM / 1000))")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
-            .background(DriveTheme.card)
+            .buttonStyle(.plain)
+
+            if routePanelExpanded {
+                routeDetailPanel(guide)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    /// 파란 박스 오른쪽에 한 단계 작게 붙는 그다음 안내.
+    private func secondTurnBlock(_ guide: RouteGuide) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: guidanceIcon(guide.secondGuidance))
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(Color.white)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(distanceText(guide.secondDistanceM))
+                    .font(.system(size: 15, weight: .heavy))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                Text(guide.secondGuidance)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.8))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .frame(maxWidth: 148, alignment: .leading)
+        .background(Color.white.opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    // MARK: 경로 상세 (분기점 · 휴게소 · 충전기)
+
+    private func routeDetailPanel(_ guide: RouteGuide) -> some View {
+        let items = guide.timeline
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("경로 상세")
+                    .font(.system(size: 13, weight: .heavy))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                if !guide.restInfoNote.isEmpty {
+                    Text(guide.restInfoNote)
+                        .font(.system(size: 10))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 8)
+
+            if items.isEmpty {
+                Text("경로를 받아오면 분기점과 휴게소가 여기에 보여요")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        routeTimelineRow(item)
+                        if item.id != items.last?.id {
+                            Rectangle()
+                                .fill(DriveTheme.stroke)
+                                .frame(height: 1)
+                                .padding(.leading, 56)
+                        }
+                    }
+                }
+                .padding(.bottom, 4)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 3) {
+                        ChargerTypeBadge(connector: .nacs, count: nil)
+                        Text("NACS")
+                    }
+                    HStack(spacing: 3) {
+                        ChargerTypeBadge(connector: .combo, count: nil)
+                        Text("DC콤보")
+                    }
+                    Text("사용가능/전체")
+                    Spacer(minLength: 0)
+                }
+                if dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text("설정에서 공공데이터포털 키를 넣으면 휴게소별 실시간 충전 기수가 나와요")
+                }
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(DriveTheme.textTertiary)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DriveTheme.card)
+        .id("routeDetail")
+    }
+
+    private func routeTimelineRow(_ item: RouteTimelineItem) -> some View {
+        let isRestArea = item.kind == .restArea
+        return HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isRestArea ? DriveTheme.green.opacity(0.16) : Color.white.opacity(0.06))
+                Image(systemName: isRestArea ? "cup.and.saucer.fill"
+                                             : guidanceIcon(item.title + " " + item.subtitle))
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(isRestArea ? DriveTheme.green : DriveTheme.textSecondary)
+            }
+            .frame(width: 30, height: 30)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(item.title)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(distanceText(item.distanceM))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                if let area = item.restArea {
+                    RestAreaChargerBadges(chargers: area.chargers)
+                        .padding(.top, 1)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func routeDestinationCard(_ destination: String, sample: VehicleSample) -> some View {
@@ -311,20 +490,51 @@ struct DashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: 속도 게이지
+    // MARK: 속도 게이지 — TesDrive 스타일 파워·회생제동
+    //
+    // 12시 방향에서 출발해 가속은 시계방향 파란 호, 회생제동은 반시계방향 초록 호로 찬다.
+    // powerKw가 없으면(차량 미연결·미지원) 예전처럼 속도만으로 파란 호를 채운다.
+
+    /// 한쪽으로 차오르는 호의 최대 비율 (원의 30%). 기준을 더 키우면 살짝 넘어갈 수 있다.
+    private var gaugeSweep: Double { 0.30 }
 
     private func gauge(sample: VehicleSample?) -> some View {
         let speed = sample?.speedKmh ?? 0
         let over = sample.map(isOverLimit) ?? false
-        let progress = min(max(speed / 200, 0.004), 1)
+        let power = sample?.powerKw
+        let driveFraction: Double
+        let regenFraction: Double
+        if let power {
+            driveFraction = power > 0 ? min(Double(power) / 200.0, 1) : 0
+            regenFraction = power < 0 ? min(Double(-power) / 80.0, 1) : 0
+        } else {
+            driveFraction = min(max(speed / 200.0, 0), 1)
+            regenFraction = 0
+        }
         return ZStack {
             Circle()
                 .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 14, lineCap: .round))
-            Circle()
-                .trim(from: 0, to: progress)
-                .stroke(over ? DriveTheme.red : DriveTheme.blue,
-                        style: StrokeStyle(lineWidth: 14, lineCap: .round))
-                .rotationEffect(.degrees(90))
+            // 12시 기준 눈금
+            Capsule()
+                .fill(Color.white.opacity(0.30))
+                .frame(width: 2, height: 9)
+                .frame(maxHeight: .infinity, alignment: .top)
+            // 가속: 12시에서 시계방향 (과속이면 빨강)
+            if driveFraction > 0 {
+                Circle()
+                    .trim(from: 0, to: max(driveFraction * gaugeSweep, 0.012))
+                    .stroke(over ? DriveTheme.red : DriveTheme.blue,
+                            style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            // 회생제동: 12시에서 반시계방향 (좌우를 뒤집어 같은 기준점에서 반대로 차오른다)
+            if regenFraction > 0 {
+                Circle()
+                    .trim(from: 0, to: max(regenFraction * gaugeSweep, 0.012))
+                    .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .scaleEffect(x: -1, y: 1)
+            }
             VStack(spacing: 2) {
                 HStack(spacing: 20) {
                     ForEach(["P", "R", "N", "D"], id: \.self) { gear in
@@ -341,6 +551,10 @@ struct DashboardView: View {
                 Text("km/h")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(DriveTheme.textSecondary)
+                if let power, sample != nil {
+                    powerBadge(power, over: over)
+                        .padding(.top, 3)
+                }
             }
             .padding(.horizontal, 24)
             // 제한속도 표시는 단속 구간에 들어갔을 때만 속도 우측 하단에 붙인다.
@@ -361,6 +575,41 @@ struct DashboardView: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .padding(.horizontal, 10)
+    }
+
+    /// 속도 아래에 붙는 작은 파워 배지. 회생제동은 초록 -kW, 가속은 파랑 +kW.
+    private func powerBadge(_ power: Int, over: Bool) -> some View {
+        let color: Color
+        let label: String
+        let value: String
+        if power < 0 {
+            color = DriveTheme.green
+            label = "회생"
+            value = "\(power) kW"
+        } else if power > 0 {
+            color = over ? DriveTheme.red : DriveTheme.blue
+            label = "가속"
+            value = "+\(power) kW"
+        } else {
+            color = DriveTheme.textSecondary
+            label = "주행"
+            value = "0 kW"
+        }
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 5, height: 5)
+            Text(value)
+                .font(.system(size: 12, weight: .heavy))
+                .foregroundStyle(color)
+            Text(label)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(DriveTheme.textTertiary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.14))
+        .clipShape(Capsule())
     }
 
     // MARK: 배터리 · 주행가능

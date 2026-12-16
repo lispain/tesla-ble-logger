@@ -107,7 +107,7 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
     4. 데이터 액세스(Data Access)에서 범위 추가: https://www.googleapis.com/auth/drive.file 하나만 추가합니다. 이 범위는 비민감 범위라 별도 심사 없이 쓸 수 있습니다.
     5. 대상(Audience) 화면에서 본인 이메일을 테스트 사용자로 추가한 뒤, "앱 게시(Publish app)"를 눌러 상태를 "프로덕션(In production)"으로 바꿉니다. 테스트 상태로 두면 로그인 토큰이 7일마다 만료돼 매주 다시 연결해야 합니다.
     6. "사용자 인증 정보 > 사용자 인증 정보 만들기 > OAuth 클라이언트 ID"에서 애플리케이션 유형을 "iOS"로 고르고, 번들 ID에 com.lispain.teslablelogger를 입력해 만듭니다.
-    7. 발급된 클라이언트 ID(...apps.googleusercontent.com로 끝나는 값)를 복사해 이 앱 설정의 클라이언트 ID 칸에 붙여넣습니다.
+    7. 발급된 클라이언트 ID(...apps.googleusercontent.com로 끝나는 값)는 이 앱에 이미 들어 있어 설정 칸에 채워져 있습니다. 다른 프로젝트의 ID를 쓰려면 그 값으로 바꿔 넣으면 됩니다.
     8. "구글 드라이브 연결" 버튼을 눌러 본인 계정으로 로그인하고 동의를 마칩니다.
 
     주의:
@@ -125,6 +125,11 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
     static let logbookFolderName = "차계부"
 
     private static let clientIdDefaultsKey = "googleDriveClientId"
+    private static let clientIdSeededKey = "googleDriveClientIdSeeded"
+    /// 이 앱용으로 발급받은 iOS OAuth 클라이언트 ID.
+    /// 처음 실행할 때 설정 칸에 미리 채워 두고, 다른 ID를 쓰고 싶으면 그대로 고쳐 쓸 수 있다.
+    /// (iOS OAuth 클라이언트 ID는 공개 식별자라 비밀값이 아니다. 시크릿은 쓰지 않는다.)
+    static let defaultClientId = "806358761508-uu8c1l4v4fv9ep29p0r9re6913c927jl.apps.googleusercontent.com"
     private static let tokenKeychainAccount = "googleDriveTokens"
     private static let scope = "https://www.googleapis.com/auth/drive.file"
     private static let folderMimeType = "application/vnd.google-apps.folder"
@@ -135,7 +140,14 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
     private var authSession: ASWebAuthenticationSession?
 
     override init() {
-        let savedClientId = UserDefaults.standard.string(forKey: Self.clientIdDefaultsKey) ?? ""
+        // 처음 한 번은 발급받은 클라이언트 ID를 저장해 두고, 그 뒤로는 사용자가 고친 값을 그대로 쓴다.
+        let defaults = UserDefaults.standard
+        var savedClientId = defaults.string(forKey: Self.clientIdDefaultsKey) ?? ""
+        if savedClientId.isEmpty && !defaults.bool(forKey: Self.clientIdSeededKey) {
+            savedClientId = Self.defaultClientId
+            defaults.set(savedClientId, forKey: Self.clientIdDefaultsKey)
+            defaults.set(true, forKey: Self.clientIdSeededKey)
+        }
         let hasToken = Self.loadTokens() != nil
         let connected = hasToken && !savedClientId.isEmpty
         clientId = savedClientId

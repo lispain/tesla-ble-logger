@@ -122,13 +122,177 @@ final class SpeedCameraService: ObservableObject {
 // MARK: - 카카오 길찾기 경로 안내 (TesDrive 팝업 형태)
 //
 // 자동차 길찾기 REST API는 기존 카카오 REST 키로 쓸 수 있다.
-// guides에서 다음 안내 문구/지점을, summary에서 남은 거리/소요시간을 받는다.
+// roads(도로 좌표)를 이어 붙여 경로선을 만들고, guides(안내 지점)로 다음·그다음 안내와
+// 남은 분기점 목록을 만든다. 경로 주변 휴게소와 충전기는 HighwayRestService가 찾는다.
 // 차선 안내는 제휴 SDK(KNSDK) 전용이라 REST 응답에 없어 안내 문구+화살표로 대체한다.
 
+struct RoutePoint {
+    var lat: Double
+    var lon: Double
+}
+
+/// 카카오 길찾기 응답의 도로 좌표를 이어 붙인 경로선.
+/// 경로 시작부터의 거리(along)를 미리 계산해 두고, 현재 위치를 투영해 남은 거리를 구한다.
+struct RoutePolyline {
+    var points: [RoutePoint] = []
+    private(set) var cumulative: [Double] = []
+    private(set) var totalM: Double = 0
+
+    init(points: [RoutePoint] = []) {
+        self.points = points
+        rebuild()
+    }
+
+    /// 같은 자리를 반복하는 점은 건너뛰고 덧붙인다. 누적 거리는 rebuild()로 한 번에 계산한다.
+    mutating func append(_ point: RoutePoint) {
+        if let last = points.last,
+           GeoMath.distanceM(lat1: last.lat, lon1: last.lon, lat2: point.lat, lon2: point.lon) < 1.0 {
+            return
+        }
+        points.append(point)
+    }
+
+    mutating func rebuild() {
+        cumulative = []
+        var total = 0.0
+        for (index, point) in points.enumerated() {
+            if index > 0 {
+                let previous = points[index - 1]
+                total += GeoMath.distanceM(lat1: previous.lat, lon1: previous.lon,
+                                           lat2: point.lat, lon2: point.lon)
+            }
+            cumulative.append(total)
+        }
+        totalM = total
+    }
+
+    var isEmpty: Bool { points.count < 2 }
+
+    /// 점을 경로선에 투영해 (경로 시작부터의 거리, 경로선에서 떨어진 거리)를 구한다.
+    func project(lat: Double, lon: Double) -> (alongM: Double, offsetM: Double) {
+        guard !isEmpty, cumulative.count == points.count else {
+            return (0, .greatestFiniteMagnitude)
+        }
+        let metersPerDegLat = 111_320.0
+        let metersPerDegLon = 111_320.0 * cos(lat * .pi / 180)
+        var bestAlong = 0.0
+        var bestOffset = Double.greatestFiniteMagnitude
+        for index in 1..<points.count {
+            let a = points[index - 1]
+            let b = points[index]
+            let ax = (a.lon - lon) * metersPerDegLon, ay = (a.lat - lat) * metersPerDegLat
+            let bx = (b.lon - lon) * metersPerDegLon, by = (b.lat - lat) * metersPerDegLat
+            let dx = bx - ax, dy = by - ay
+            let lengthSquared = dx * dx + dy * dy
+            var t = 0.0
+            if lengthSquared > 0 {
+                t = max(0, min(1, -(ax * dx + ay * dy) / lengthSquared))
+            }
+            let px = ax + dx * t, py = ay + dy * t
+            let offset = (px * px + py * py).squareRoot()
+            if offset < bestOffset - 0.001 {
+                bestOffset = offset
+                let segment = cumulative[index] - cumulative[index - 1]
+                bestAlong = cumulative[index - 1] + segment * t
+            }
+        }
+        return (bestAlong, bestOffset)
+    }
+
+    /// 경로 시작부터 alongM 떨어진 지점의 좌표.
+    func point(at alongM: Double) -> RoutePoint {
+        guard let first = points.first, cumulative.count == points.count else {
+            return points.first ?? RoutePoint(lat: 0, lon: 0)
+        }
+        guard alongM > 0 else { return first }
+        guard alongM < totalM, points.count > 1 else { return points.last ?? first }
+        var low = 0
+        var high = cumulative.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if cumulative[mid] < alongM { low = mid + 1 } else { high = mid }
+        }
+        let upper = max(1, low)
+        let lower = upper - 1
+        let a = points[lower]
+        let b = points[upper]
+        let segment = cumulative[upper] - cumulative[lower]
+        let t = segment > 0 ? (alongM - cumulative[lower]) / segment : 0
+        return RoutePoint(lat: a.lat + (b.lat - a.lat) * t, lon: a.lon + (b.lon - a.lon) * t)
+    }
+}
+
+/// 지금 위치 기준 남은 안내 한 단계 (분기점·교차로·진출로 등).
+struct RouteStep: Identifiable, Equatable {
+    let id: Int
+    var name: String
+    var guidance: String
+    /// 지금 위치에서 이 안내 지점까지 남은 거리(m).
+    var distanceM: Double
+    var latitude: Double
+    var longitude: Double
+}
+
+/// 카카오 길찾기 한 번의 결과로 화면에 그릴 모든 값.
 struct RouteGuide {
     var destinationName: String
     var nextGuidance: String
     var nextDistanceM: Double
+    var remainingM: Double
+    var durationSec: Double
+    /// 바로 다음 안내 지점 이름 (예: "판교JC")
+    var nextName: String = ""
+    /// 그다음 안내 (오른쪽에 작게)
+    var secondGuidance: String = ""
+    var secondDistanceM: Double = 0
+    /// 남은 분기점·교차로 목록 (가까운 순)
+    var upcomingSteps: [RouteStep] = []
+    /// 경로상 휴게소 (가까운 순)
+    var restAreas: [RouteRestArea] = []
+    /// 휴게소·충전기 안내 한 줄 (예: "충전 상태 12:03 기준")
+    var restInfoNote: String = ""
+
+    /// 파란 박스를 펼쳤을 때 보여 줄 분기점 + 휴게소 통합 목록 (가까운 순).
+    var timeline: [RouteTimelineItem] {
+        var items: [RouteTimelineItem] = upcomingSteps.map { step in
+            let guidance = step.guidance.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = step.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return RouteTimelineItem(id: "step-\(step.id)", kind: .junction,
+                                     title: name.isEmpty ? guidance : name,
+                                     subtitle: name.isEmpty ? "" : guidance,
+                                     distanceM: step.distanceM, restArea: nil)
+        }
+        for area in restAreas {
+            items.append(RouteTimelineItem(id: "rest-\(area.id)", kind: .restArea,
+                                           title: area.name, subtitle: area.subtitle,
+                                           distanceM: area.distanceM, restArea: area))
+        }
+        return items.sorted { $0.distanceM < $1.distanceM }
+    }
+}
+
+/// 길찾기 응답에서 뽑은 안내 지점.
+struct RoutePlannedStep {
+    var name: String
+    var guidance: String
+    var latitude: Double
+    var longitude: Double
+    /// 경로 시작부터 이 지점까지의 거리(m).
+    var alongM: Double = 0
+}
+
+/// 안내 문구에 이름으로 들어 있는 휴게소 지점.
+struct RouteRestPoint {
+    var name: String
+    var latitude: Double
+    var longitude: Double
+}
+
+/// 길찾기 응답 한 번을 파싱한 결과.
+struct ParsedRoute {
+    var polyline: RoutePolyline
+    var steps: [RoutePlannedStep]
+    var restPoints: [RouteRestPoint]
     var remainingM: Double
     var durationSec: Double
 }
@@ -137,61 +301,260 @@ struct RouteGuide {
 final class RouteGuideService: ObservableObject {
     @Published var guide: RouteGuide?
 
+    /// 경로상 휴게소·충전기 (HighwayRestService.swift)
+    private let restService = HighwayRestService()
+
     private var lastFetch: Date = .distantPast
     private var fetchLat = 0.0, fetchLon = 0.0
     private var destinationKey = ""
+    private var requestedKey = ""
+
+    private var polyline = RoutePolyline()
+    private var steps: [RoutePlannedStep] = []
+    private var restSeeds: [RestAreaSeed] = []
+    private var restNote = ""
+    private var destinationName = ""
+    /// 길찾기를 받은 시점의 경로상 위치·남은 거리·소요시간. 이동분을 빼서 지금 값을 만든다.
+    private var baseAlongM = 0.0
+    private var baseRemainingM = 0.0
+    private var baseDurationSec = 0.0
+    private var lastPosition: (lat: Double, lon: Double)?
+    /// 마지막으로 화면에 내보낸 값의 지문. 매 표본마다 다시 그리는 것을 막는다.
+    private var publishedKey = ""
+    /// 휴게소·충전기 정보가 갱신될 때마다 올라가는 번호.
+    private var restVersion = 0
+
+    init() {
+        restService.onUpdate = { [weak self] seeds, note in
+            guard let self else { return }
+            self.restSeeds = seeds
+            self.restNote = note
+            self.restVersion += 1
+            if let position = self.lastPosition {
+                self.publish(lat: position.lat, lon: position.lon)
+            }
+        }
+    }
 
     func update(lat: Double, lon: Double, destinationName: String,
-                destLat: Double, destLon: Double, apiKey: String) {
+                destLat: Double, destLon: Double, apiKey: String, dataGoKrKey: String = "") {
         guard !apiKey.isEmpty else { return }
+        lastPosition = (lat, lon)
         let key = "\(destLat),\(destLon)"
         let moved = GeoMath.distanceM(lat1: fetchLat, lon1: fetchLon, lat2: lat, lon2: lon)
-        guard key != destinationKey || moved > 250 || Date().timeIntervalSince(lastFetch) > 30 else { return }
-        destinationKey = key
-        lastFetch = Date(); fetchLat = lat; fetchLon = lon
-        Task {
-            var components = URLComponents(string: "https://apis-navi.kakaomobility.com/v1/directions")!
-            components.queryItems = [
-                URLQueryItem(name: "origin", value: "\(lon),\(lat)"),
-                URLQueryItem(name: "destination", value: "\(destLon),\(destLat)"),
-                URLQueryItem(name: "priority", value: "RECOMMEND"),
-                URLQueryItem(name: "summary", value: "false"),
-            ]
-            guard let url = components.url else { return }
-            var request = URLRequest(url: url)
-            request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
-            request.timeoutInterval = 10
-            guard let (data, _) = try? await URLSession.shared.data(for: request),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let routes = json["routes"] as? [[String: Any]],
-                  let route = routes.first,
-                  (route["result_code"] as? Int) == 0,
-                  let summary = route["summary"] as? [String: Any] else { return }
-            let remaining = (summary["distance"] as? NSNumber)?.doubleValue ?? 0
-            let duration = (summary["duration"] as? NSNumber)?.doubleValue ?? 0
-
-            // 첫 안내(출발지)를 건너뛴 다음 안내 지점
-            var nextGuidance = "목적지까지 직진"
-            var nextDistance = remaining
-            if let sections = route["sections"] as? [[String: Any]],
-               let guides = sections.first?["guides"] as? [[String: Any]] {
-                let upcoming = guides.dropFirst().first { ($0["type"] as? Int) != 100 }
-                if let upcoming {
-                    nextGuidance = upcoming["guidance"] as? String ?? nextGuidance
-                    if let gx = (upcoming["x"] as? NSNumber)?.doubleValue,
-                       let gy = (upcoming["y"] as? NSNumber)?.doubleValue {
-                        nextDistance = GeoMath.distanceM(lat1: lat, lon1: lon, lat2: gy, lon2: gx)
-                    }
-                }
-            }
-            self.guide = RouteGuide(destinationName: destinationName, nextGuidance: nextGuidance,
-                                    nextDistanceM: nextDistance, remainingM: remaining,
-                                    durationSec: duration)
+        // 네트워크 호출만 제한하고, 남은 거리 계산은 매 표본마다 새로 한다.
+        if key != destinationKey || moved > 300 || Date().timeIntervalSince(lastFetch) > 30 {
+            destinationKey = key
+            lastFetch = Date()
+            fetchLat = lat
+            fetchLon = lon
+            fetchRoute(lat: lat, lon: lon, destinationName: destinationName, destLat: destLat,
+                       destLon: destLon, apiKey: apiKey, dataGoKrKey: dataGoKrKey)
         }
+        publish(lat: lat, lon: lon)
+    }
+
+    /// 경로 상세를 펼칠 때 휴게소 충전 상태를 새로 받아 온다 (3분에 한 번).
+    func refreshRestStatus(dataGoKrKey: String) {
+        restService.refreshStatusesIfNeeded(dataGoKrKey: dataGoKrKey)
     }
 
     func clear() {
         guide = nil
+        publishedKey = ""
+        restVersion += 1
         destinationKey = ""
+        requestedKey = ""
+        polyline = RoutePolyline()
+        steps = []
+        restSeeds = []
+        restNote = ""
+        lastPosition = nil
+        restService.clear()
+    }
+
+    // MARK: 경로 받기
+
+    private func fetchRoute(lat: Double, lon: Double, destinationName: String, destLat: Double,
+                            destLon: Double, apiKey: String, dataGoKrKey: String) {
+        let key = "\(destLat),\(destLon)"
+        requestedKey = key
+        Task {
+            guard let parsed = await Self.requestRoute(lat: lat, lon: lon, destLat: destLat,
+                                                       destLon: destLon, apiKey: apiKey),
+                  self.requestedKey == key else { return }
+            self.polyline = parsed.polyline
+            self.steps = parsed.steps
+            self.destinationName = destinationName
+            self.baseAlongM = parsed.polyline.project(lat: lat, lon: lon).alongM
+            self.baseRemainingM = parsed.remainingM
+            self.baseDurationSec = parsed.durationSec
+            self.publish(lat: lat, lon: lon)
+            self.restService.load(routeKey: key, polyline: parsed.polyline,
+                                  guideRestPoints: parsed.restPoints, kakaoKey: apiKey,
+                                  dataGoKrKey: dataGoKrKey)
+        }
+    }
+
+    nonisolated private static func requestRoute(lat: Double, lon: Double, destLat: Double, destLon: Double,
+                                                 apiKey: String) async -> ParsedRoute? {
+        var components = URLComponents(string: "https://apis-navi.kakaomobility.com/v1/directions")!
+        components.queryItems = [
+            URLQueryItem(name: "origin", value: "\(lon),\(lat)"),
+            URLQueryItem(name: "destination", value: "\(destLon),\(destLat)"),
+            URLQueryItem(name: "priority", value: "RECOMMEND"),
+            URLQueryItem(name: "summary", value: "false"),
+        ]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let routes = json["routes"] as? [[String: Any]],
+              let route = routes.first,
+              (route["result_code"] as? Int) == 0,
+              let summary = route["summary"] as? [String: Any],
+              let sections = route["sections"] as? [[String: Any]] else { return nil }
+
+        var polyline = RoutePolyline()
+        var steps: [RoutePlannedStep] = []
+        var restPoints: [RouteRestPoint] = []
+
+        for section in sections {
+            if let roads = section["roads"] as? [[String: Any]] {
+                for road in roads {
+                    guard let vertexes = road["vertexes"] as? [Any] else { continue }
+                    var index = 0
+                    while index + 1 < vertexes.count {
+                        if let x = (vertexes[index] as? NSNumber)?.doubleValue,
+                           let y = (vertexes[index + 1] as? NSNumber)?.doubleValue {
+                            polyline.append(RoutePoint(lat: y, lon: x))
+                        }
+                        index += 2
+                    }
+                }
+            }
+            guard let guides = section["guides"] as? [[String: Any]] else { continue }
+            for guide in guides {
+                let guidance = guide["guidance"] as? String ?? ""
+                let name = guide["name"] as? String ?? ""
+                guard let gx = (guide["x"] as? NSNumber)?.doubleValue,
+                      let gy = (guide["y"] as? NSNumber)?.doubleValue else { continue }
+                if name.contains("휴게소") || guidance.contains("휴게소") {
+                    restPoints.append(RouteRestPoint(name: name.isEmpty ? guidance : name,
+                                                     latitude: gy, longitude: gx))
+                }
+                steps.append(RoutePlannedStep(name: name, guidance: guidance,
+                                              latitude: gy, longitude: gx))
+            }
+        }
+        polyline.rebuild()
+        guard !polyline.isEmpty else { return nil }
+
+        var resolved: [RoutePlannedStep] = []
+        for step in steps {
+            var step = step
+            step.alongM = polyline.project(lat: step.latitude, lon: step.longitude).alongM
+            resolved.append(step)
+        }
+        let remaining = (summary["distance"] as? NSNumber)?.doubleValue ?? polyline.totalM
+        let duration = (summary["duration"] as? NSNumber)?.doubleValue ?? 0
+        return ParsedRoute(polyline: polyline, steps: resolved, restPoints: restPoints,
+                           remainingM: remaining, durationSec: duration)
+    }
+
+    // MARK: 화면용 값 만들기
+
+    private func publish(lat: Double, lon: Double) {
+        guard !polyline.isEmpty else { return }
+        let alongM = polyline.project(lat: lat, lon: lon).alongM
+
+        var upcoming: [RouteStep] = []
+        var index = 0
+        for step in steps {
+            index += 1
+            let remaining = step.alongM - alongM
+            guard remaining > 15 else { continue }
+            guard Self.isMeaningful(step) else { continue }
+            upcoming.append(RouteStep(id: index, name: step.name, guidance: step.guidance,
+                                      distanceM: remaining, latitude: step.latitude,
+                                      longitude: step.longitude))
+            if upcoming.count >= 40 { break }
+        }
+
+        let consumed = max(0, alongM - baseAlongM)
+        let remaining = max(0, baseRemainingM - consumed)
+        let duration = baseRemainingM > 1 ? baseDurationSec * (remaining / baseRemainingM) : 0
+
+        var areas: [RouteRestArea] = []
+        for seed in restSeeds {
+            let distance = seed.alongM - alongM
+            guard distance > -400 else { continue }
+            areas.append(RouteRestArea(id: seed.id, name: seed.name, latitude: seed.latitude,
+                                       longitude: seed.longitude, distanceM: max(0, distance),
+                                       subtitle: Self.restSubtitle(seed.name),
+                                       chargers: seed.chargers))
+        }
+        areas.sort { $0.distanceM < $1.distanceM }
+
+        let next = upcoming.first
+        let second = upcoming.dropFirst().first
+        // 안내 문구·거리(10m 단위)·남은 거리(100m 단위)가 그대로면 다시 그리지 않는다.
+        let key = [
+            next.map { "\($0.name)|\($0.guidance)|\(Int($0.distanceM / 10))" } ?? "-",
+            second.map { "\($0.guidance)|\(Int($0.distanceM / 10))" } ?? "-",
+            "\(Int(remaining / 100))",
+            "\(upcoming.count)",
+            "\(restVersion)",
+            restNote
+        ].joined(separator: "#")
+        guard key != publishedKey || guide == nil else { return }
+        publishedKey = key
+
+        guide = RouteGuide(
+            destinationName: destinationName,
+            nextGuidance: Self.text(of: next, fallback: "목적지까지 직진"),
+            nextDistanceM: next?.distanceM ?? remaining,
+            remainingM: remaining,
+            durationSec: duration,
+            nextName: next?.name ?? "",
+            secondGuidance: Self.text(of: second, fallback: ""),
+            secondDistanceM: second?.distanceM ?? 0,
+            upcomingSteps: upcoming,
+            restAreas: Array(areas.prefix(30)),
+            restInfoNote: restNote)
+    }
+
+    private static func text(of step: RouteStep?, fallback: String) -> String {
+        guard let step else { return fallback }
+        let guidance = step.guidance.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !guidance.isEmpty { return guidance }
+        let name = step.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? fallback : name
+    }
+
+    /// 안내 목록에 올릴 만한 지점인지. 출발·도착과 '직진'뿐인 지점은 뺀다.
+    private static func isMeaningful(_ step: RoutePlannedStep) -> Bool {
+        let name = step.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let guidance = step.guidance.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty && guidance.isEmpty { return false }
+        if guidance.contains("목적지") || guidance.contains("도착") { return false }
+        if name.contains("출발") { return false }
+        if name.isEmpty {
+            let turnWords = ["좌회전", "우회전", "유턴", "진출", "분기", "교차로", "나들목",
+                             "IC", "JC", "방면", "출구", "고속도로", "휴게소", "로터리"]
+            if !turnWords.contains(where: { guidance.contains($0) }) { return false }
+        }
+        return true
+    }
+
+    /// "입장휴게소(서울방향)" → "서울방향"
+    private static func restSubtitle(_ name: String) -> String {
+        if let open = name.firstIndex(of: "("),
+           let close = name.lastIndex(of: ")"), open < close {
+            return String(name[name.index(after: open)..<close])
+        }
+        return "휴게소"
     }
 }

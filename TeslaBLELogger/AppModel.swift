@@ -41,6 +41,11 @@ final class AppModel: ObservableObject {
     @Published var activeRouteText = ""
     @Published var preferredDestinationVariant: TeslaBLEService.DestinationVariant = .default
 
+    /// 사용자가 방금 '기록 중지'를 눌렀을 때, 이 시간 동안은 자동 시작을 건너뛰다.
+    /// (앱이 강제 종료되면 초기화되는 메모리 값이라 충분하다.)
+    private var autoStartSuppressedUntil: Date?
+    private static let autoStartSuppression: TimeInterval = 10 * 60
+
     private func saveSetting(_ value: String, _ key: String) {
         UserDefaults.standard.set(value, forKey: key)
     }
@@ -151,9 +156,7 @@ final class AppModel: ObservableObject {
         vehicleName = UserDefaults.standard.string(forKey: "vehicleName") ?? vehicleName
         batteryCapacityText = UserDefaults.standard.string(forKey: "batteryCapacity") ?? ""
         recorder.vehicleName = vehicleName
-        if UserDefaults.standard.bool(forKey: "wasLogging"), !vin.isEmpty {
-            toggleLogging()
-        }
+        // 기록 자동 시작은 autoStartLogging()이 맡는다(설정 토글·방금 중지한 경우를 반영).
     }
 
     func requestPairing() {
@@ -164,28 +167,65 @@ final class AppModel: ObservableObject {
 
     func toggleLogging() {
         if isLogging {
-            service.stopLogging()
-            locationManager.stop()
-            if let leg = recorder.finishCurrentTrip() {
-                legs = recorder.legs
-                handleFinalizedLeg(leg)
-            }
-            isRecordingTrip = false
-            isLogging = false
-            UserDefaults.standard.set(false, forKey: "wasLogging")
+            stopLogging()
         } else {
             guard vin.count == 17 else { statusText = "VIN은 17자리여야 합니다"; return }
-            service.saveVIN(vin)
-            UserDefaults.standard.set(vehicleName, forKey: "vehicleName")
-            UserDefaults.standard.set(batteryCapacityText, forKey: "batteryCapacity")
-            UserDefaults.standard.set(true, forKey: "wasLogging")
-            recorder.vehicleName = vehicleName
-            recorder.batteryCapacityKwh = Double(batteryCapacityText) ?? 0
-            locationManager.requestPermission()
-            locationManager.start()
-            service.startLogging(vin: vin)
-            isLogging = true
+            beginLogging(auto: false)
         }
+    }
+
+    /// 앱 시작·포그라운드 복귀·단축어(drivelog://start)에서 부른다.
+    /// 설정이 꺼져 있거나 방금 사용자가 '중지'를 누른 직후에는 건너뛴다.
+    /// - Parameter forced: 단축어처럼 사용자가 직접 부른 경우에는 설정·중지 억제를 무시한다.
+    @discardableResult
+    func autoStartLogging(forced: Bool = false) -> Bool {
+        guard vin.count == 17 else {
+            if forced { statusText = "VIN 17자리를 먼저 등록해 주세요" }
+            return false
+        }
+        guard !isLogging else { return false }
+        guard forced || DriveSettings.autoConnectOnLaunch else { return false }
+        if !forced, let until = autoStartSuppressedUntil, Date() < until { return false }
+        beginLogging(auto: true)
+        return true
+    }
+
+    /// drivelog://start, drivelog:// 같은 주소를 단축어·자동화에서 열었을 때.
+    func handleOpenURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "drivelog" else { return }
+        let host = (url.host ?? "").lowercased()
+        let path = url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard host.isEmpty || host == "start" || path == "start" else { return }
+        autoStartLogging(forced: true)
+    }
+
+    private func beginLogging(auto: Bool) {
+        if auto { statusText = "자동으로 연결하는 중..." }
+        service.saveVIN(vin)
+        UserDefaults.standard.set(vehicleName, forKey: "vehicleName")
+        UserDefaults.standard.set(batteryCapacityText, forKey: "batteryCapacity")
+        UserDefaults.standard.set(true, forKey: "wasLogging")
+        recorder.vehicleName = vehicleName
+        recorder.batteryCapacityKwh = Double(batteryCapacityText) ?? 0
+        locationManager.requestPermission()
+        locationManager.start()
+        service.startLogging(vin: vin)
+        isLogging = true
+        autoStartSuppressedUntil = nil
+    }
+
+    /// 기록 중지. 바로 다시 자동 시작되지 않도록 잠깐 억제한다.
+    private func stopLogging() {
+        service.stopLogging()
+        locationManager.stop()
+        if let leg = recorder.finishCurrentTrip() {
+            legs = recorder.legs
+            handleFinalizedLeg(leg)
+        }
+        isRecordingTrip = false
+        isLogging = false
+        UserDefaults.standard.set(false, forKey: "wasLogging")
+        autoStartSuppressedUntil = Date().addingTimeInterval(Self.autoStartSuppression)
     }
 
     func searchPlaces(keyword: String) async -> [DestinationPlace] {
