@@ -105,10 +105,11 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
 
     override init() {
         let savedClientId = UserDefaults.standard.string(forKey: Self.clientIdDefaultsKey) ?? ""
-        clientId = savedClientId
         let hasToken = Self.loadTokens() != nil
-        isConnected = hasToken && !savedClientId.isEmpty
-        if isConnected {
+        let connected = hasToken && !savedClientId.isEmpty
+        clientId = savedClientId
+        isConnected = connected
+        if connected {
             statusText = "구글 드라이브에 연결돼 있습니다."
         } else if savedClientId.isEmpty {
             statusText = "클라이언트 ID를 입력한 뒤 연결해 주세요."
