@@ -324,6 +324,66 @@ enum NavigationActionEncoder {
     }
 }
 
+// MARK: - Tesla 스타일 색상/공통 UI
+
+private extension Color {
+    static let teslaCard = Color(red: 0.11, green: 0.11, blue: 0.12)      // #1c1c1e
+    static let teslaInner = Color(red: 0.17, green: 0.17, blue: 0.18)     // #2c2c2e
+    static let teslaRed = Color(red: 0.91, green: 0.13, blue: 0.15)       // #e82127
+    static let teslaGray = Color(red: 0.60, green: 0.60, blue: 0.62)      // #98989f
+}
+
+/// 둘 중 하나를 고르는 큰 segmented control. 선택된 쪽이 흰 배경으로 뜬다.
+private struct TeslaSegmented<T: Hashable>: View {
+    let options: [(value: T, label: String)]
+    @Binding var selection: T
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { selection = option.value }
+                } label: {
+                    Text(option.label)
+                        .font(.system(size: 20, weight: .bold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .foregroundStyle(selection == option.value ? Color.black : Color.teslaGray)
+                        .background(selection == option.value ? Color.white : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Color.teslaInner)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct TeslaCard<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color.teslaCard)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private extension View {
+    func teslaTextField() -> some View {
+        self
+            .font(.system(size: 18))
+            .foregroundStyle(.white)
+            .tint(.teslaRed)
+            .padding(14)
+            .background(Color.teslaInner)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 struct DestinationView: View {
     @EnvironmentObject var model: AppModel
     @State private var keyword = ""
@@ -341,119 +401,75 @@ struct DestinationView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                homeCompanySection
-                if model.hasActiveRoute {
-                    activeRouteSection
-                }
-                searchSection
-                purposeSection
-                if !waypoints.isEmpty {
+            ScrollView {
+                VStack(spacing: 14) {
+                    homeCompanySection
+                    if model.hasActiveRoute {
+                        activeRouteSection
+                    }
+                    searchSection
                     waypointSection
+                    if let finalStop {
+                        finalSection(finalStop)
+                    }
+                    sendSection
+                    recentSection
+                    settingsSection
                 }
-                if let finalStop {
-                    finalSection(finalStop)
-                }
-                sendSection
-                recentSection
-                settingsSection
+                .padding(18)
             }
+            .background(Color.black)
             .navigationTitle("목적지 전송")
+            .toolbarBackground(Color.black, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .sheet(item: $csvFile) { file in ShareSheet(items: [file.url]) }
             .onAppear { model.startLocationForDestination() }
         }
+        .preferredColorScheme(.dark)
     }
 
-    // MARK: - 집/회사 + 전송
+    // MARK: - 집/회사
 
     private var homeCompanySection: some View {
-        Section {
-            HStack(spacing: 12) {
-                Button { selectHomeCompany(kind: .home) } label: {
-                    Text("집")
-                        .font(.title2.bold())
-                        .frame(maxWidth: .infinity, minHeight: 56)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.homePlace == nil)
-                Button { selectHomeCompany(kind: .company) } label: {
-                    Text("회사")
-                        .font(.title2.bold())
-                        .frame(maxWidth: .infinity, minHeight: 56)
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.companyPlace == nil)
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                homeCompanyButton(title: "집", kind: .home, enabled: model.homePlace != nil)
+                homeCompanyButton(title: "회사", kind: .company, enabled: model.companyPlace != nil)
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
             if model.homePlace == nil || model.companyPlace == nil {
                 Text("집은 아래 설정에서 주소 입력")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Color.teslaGray)
             }
         }
     }
 
-    /// 업무용/개인용 선택. 개인용이면 아래 거래처/단순 경유 줄이 숨겨진다.
-    private var purposeSection: some View {
-        Section {
-            Picker("업무 구분", selection: $purpose) {
-                ForEach(TripPurpose.allCases, id: \.self) { value in
-                    Text(value.label).tag(value)
-                }
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.large)
+    private func homeCompanyButton(title: String, kind: StopKind, enabled: Bool) -> some View {
+        Button { selectHomeCompany(kind: kind) } label: {
+            Text(title)
+                .font(.system(size: 22, weight: .bold))
+                .frame(maxWidth: .infinity, minHeight: 60)
+                .foregroundStyle(enabled ? Color.white : Color.teslaGray)
+                .background(Color.teslaCard)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
         }
-    }
-
-    /// 전송 버튼. 검색·거래처 선택보다 아래에 크게 둔다.
-    private var sendSection: some View {
-        Section {
-            if !waypoints.isEmpty {
-                Picker("경유 방식", selection: $autoSwitch) {
-                    Text("1km 전 자동 전환").tag(true)
-                    Text("자동 전환 없이 경유").tag(false)
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.large)
-            }
-            Button {
-                guard let finalStop else { return }
-                model.sendRoute(waypoints: waypoints, final: finalStop,
-                                purpose: purpose, autoSwitch: autoSwitch)
-            } label: {
-                Text(waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송")
-                    .font(.title2.bold())
-                    .frame(maxWidth: .infinity, minHeight: 56)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(finalStop == nil || model.isSendingDestination)
-            if !model.destinationStatus.isEmpty {
-                Text(model.destinationStatus)
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var activeRouteSection: some View {
-        Section("진행 중 경로") {
-            Text(model.activeRouteText)
-                .font(.footnote).foregroundStyle(.secondary)
-            Button("다음 목적지 전송") { model.sendNextStop() }
-                .disabled(model.isSendingDestination)
-            Button("경로 취소", role: .destructive) { model.cancelRoute() }
-        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     // MARK: - 검색
 
     private var searchSection: some View {
-        Section(addingWaypoint ? "경유지 검색" : "목적지 검색") {
+        VStack(spacing: 10) {
             HStack(spacing: 8) {
-                TextField("예: 행신역, 화성휴게소", text: $keyword)
+                TextField(addingWaypoint ? "경유지 검색" : "예: 행신역, 화성휴게소", text: $keyword)
                     .autocorrectionDisabled()
-                    .font(.title3)
+                    .font(.system(size: 18))
                     .lineLimit(1)
+                    .foregroundStyle(.white)
+                    .tint(.teslaRed)
+                    .padding(15)
+                    .background(Color.teslaCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 Button(searching ? "검색 중" : "검색") {
                     searching = true
                     showSearchResults = true
@@ -463,25 +479,30 @@ struct DestinationView: View {
                         showSearchResults = !results.isEmpty
                     }
                 }
-                .font(.title3.bold())
+                .font(.system(size: 18, weight: .bold))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .buttonStyle(.borderedProminent)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 20)
+                .frame(minHeight: 54)
+                .background(Color.teslaRed)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .buttonStyle(.plain)
                 .disabled(keyword.isEmpty || model.kakaoKey.isEmpty || searching)
+                .opacity(keyword.isEmpty || model.kakaoKey.isEmpty || searching ? 0.5 : 1)
             }
             if model.kakaoKey.isEmpty {
                 Text("아래 설정에 카카오 키를 먼저 입력하세요")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Color.teslaGray)
             }
             if !results.isEmpty {
                 HStack {
-                    Text("검색 결과 \(results.count)개")
-                        .font(.footnote).foregroundStyle(.secondary)
                     Spacer()
                     Button(showSearchResults ? "접기" : "펼치기") {
                         withAnimation { showSearchResults.toggle() }
                     }
                     .font(.footnote)
+                    .foregroundStyle(Color.teslaGray)
                 }
             }
             if showSearchResults && !results.isEmpty {
@@ -492,88 +513,92 @@ struct DestinationView: View {
                             Button { select(place) } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack {
-                                        Text(place.name).foregroundStyle(.primary)
+                                        Text(place.name).foregroundStyle(.white)
                                         Spacer()
                                         if let distance = model.distanceText(to: place) {
-                                            Text(distance).font(.footnote).foregroundStyle(.secondary)
+                                            Text(distance).font(.footnote).foregroundStyle(Color.teslaGray)
                                         }
                                     }
-                                    Text(place.address).font(.footnote).foregroundStyle(.secondary)
+                                    Text(place.address).font(.footnote).foregroundStyle(Color.teslaGray)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, 8)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            Divider()
+                            Divider().background(Color.teslaInner)
                         }
                     }
+                    .padding(.horizontal, 16)
                 }
                 .frame(height: min(CGFloat(results.count) * 58, 580))
+                .background(Color.teslaCard)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             if waypoints.count < 5 {
                 Button(addingWaypoint ? "경유지 추가 취소" : "경유지 추가 (최대 5개)") {
                     addingWaypoint.toggle()
                 }
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(Color.teslaCard)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .buttonStyle(.plain)
             }
         }
     }
 
     // MARK: - 경유지 / 최종 목적지
 
+    @ViewBuilder
     private var waypointSection: some View {
-        Section("경유지 (순서대로)") {
-            ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, stop in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("\(index + 1). \(stop.place.name)")
-                        Spacer()
-                        Button("삭제", role: .destructive) {
-                            waypoints.removeAll { $0.id == stop.id }
-                        }
-                        .font(.footnote)
+        ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, stop in
+            TeslaCard {
+                HStack {
+                    Text("경유지 \(index + 1)")
+                        .font(.footnote.bold()).foregroundStyle(Color.teslaGray)
+                    Spacer()
+                    if index > 0 {
+                        Button("위로") { waypoints.swapAt(index, index - 1) }
+                            .font(.footnote).foregroundStyle(Color.teslaGray)
                     }
-                    Text(stop.place.address).font(.footnote).foregroundStyle(.secondary)
-                    if purpose == .business {
-                        clientPicker(for: stopBinding(id: stop.id))
-                    }
+                    Button("삭제") { waypoints.removeAll { $0.id == stop.id } }
+                        .font(.footnote).foregroundStyle(Color.teslaRed)
+                }
+                Text(stop.place.name)
+                    .font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+                Text(stop.place.address)
+                    .font(.subheadline).foregroundStyle(Color.teslaGray)
+                if purpose == .business {
+                    clientPicker(for: stopBinding(id: stop.id))
                 }
             }
-            .onMove { waypoints.move(fromOffsets: $0, toOffset: $1) }
         }
     }
 
     private func finalSection(_ stop: StopDraft) -> some View {
-        Section("최종 목적지: \(stop.place.name)") {
-            Text(stop.place.address).font(.footnote).foregroundStyle(.secondary)
+        TeslaCard {
+            Text(stop.place.name)
+                .font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+            Text(stop.place.address)
+                .font(.subheadline).foregroundStyle(Color.teslaGray)
+            TeslaSegmented(options: [(TripPurpose.business, "업무용"), (TripPurpose.personal, "개인용")],
+                           selection: $purpose)
             if purpose == .business && stop.kind == .place {
                 clientPicker(for: finalBinding)
-            }
-            if purpose == .business && stop.kind != .place {
-                Text("집/회사는 거래처 칸에 들어가지 않고 거리만 포함돼요")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-            if purpose == .personal {
-                Text("개인용은 차계부에 기록되지 않아요")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
 
     private func clientPicker(for binding: Binding<StopDraft>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("구분", selection: binding.isClient) {
-                Text("거래처").tag(true)
-                Text("단순 경유").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.large)
+        VStack(spacing: 12) {
+            TeslaSegmented(options: [(true, "거래처"), (false, "단순 경유")],
+                           selection: binding.isClient)
             if binding.wrappedValue.isClient {
                 TextField("거래처명", text: binding.clientName)
                     .autocorrectionDisabled()
-            } else {
-                Text("단순 경유는 이름 없이 거리만 포함돼요")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .teslaTextField()
             }
         }
     }
@@ -598,32 +623,94 @@ struct DestinationView: View {
         )
     }
 
+    // MARK: - 전송
+
+    private var sendSection: some View {
+        VStack(spacing: 12) {
+            if !waypoints.isEmpty {
+                TeslaSegmented(options: [(true, "1km 전 자동 전환"), (false, "자동 전환 없이 경유")],
+                               selection: $autoSwitch)
+            }
+            Button {
+                guard let finalStop else { return }
+                model.sendRoute(waypoints: waypoints, final: finalStop,
+                                purpose: purpose, autoSwitch: autoSwitch)
+            } label: {
+                Text(waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송")
+                    .font(.system(size: 24, weight: .heavy))
+                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .foregroundStyle(.white)
+                    .background(Color.teslaRed)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            .disabled(finalStop == nil || model.isSendingDestination)
+            .opacity(finalStop == nil || model.isSendingDestination ? 0.5 : 1)
+            if !model.destinationStatus.isEmpty {
+                Text(model.destinationStatus)
+                    .font(.footnote).foregroundStyle(Color.teslaGray)
+            }
+        }
+    }
+
+    private var activeRouteSection: some View {
+        TeslaCard {
+            Text("진행 중 경로").font(.headline).foregroundStyle(.white)
+            Text(model.activeRouteText)
+                .font(.footnote).foregroundStyle(Color.teslaGray)
+            Button("다음 목적지 전송") { model.sendNextStop() }
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(Color.teslaRed)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .buttonStyle(.plain)
+                .disabled(model.isSendingDestination)
+            Button("경로 취소") { model.cancelRoute() }
+                .foregroundStyle(Color.teslaRed)
+        }
+    }
+
     // MARK: - 최근 전송
 
     private var recentSection: some View {
-        Section("최근 전송") {
+        TeslaCard {
+            Text("최근 전송").font(.headline).foregroundStyle(.white)
             if model.sendRecords.isEmpty {
-                Text("아직 전송 기록이 없습니다").foregroundStyle(.secondary)
+                Text("아직 전송 기록이 없습니다").foregroundStyle(Color.teslaGray)
             }
-            ForEach(model.sendRecordsDescending) { record in
-                Button { reuse(record) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(record.placeName).foregroundStyle(.primary)
-                            Spacer()
-                            Text(record.sentAt, format: .dateTime.month().day().hour().minute())
-                                .font(.footnote).foregroundStyle(.secondary)
+            ForEach(Array(model.sendRecordsDescending.enumerated()), id: \.element.id) { index, record in
+                HStack(alignment: .top, spacing: 8) {
+                    Button { reuse(record) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(record.placeName).foregroundStyle(.white)
+                                Spacer()
+                                Text(record.sentAt, format: .dateTime.month().day().hour().minute())
+                                    .font(.footnote).foregroundStyle(Color.teslaGray)
+                            }
+                            Text(recentDetail(record))
+                                .font(.footnote).foregroundStyle(Color.teslaGray)
                         }
-                        Text(recentDetail(record))
-                            .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    Button {
+                        model.deleteSendRecords(at: IndexSet(integer: index))
+                    } label: {
+                        Image(systemName: "trash").foregroundStyle(Color.teslaGray)
+                    }
+                    .buttonStyle(.plain)
                 }
+                Divider().background(Color.teslaInner)
             }
-            .onDelete { model.deleteSendRecords(at: $0) }
             Button("전송 기록 CSV 내보내기") {
                 csvFile = model.makeSendRecordCSVFile().map(IdentifiableURL.init)
             }
+            .foregroundStyle(.white)
             .disabled(model.sendRecords.isEmpty)
+            .opacity(model.sendRecords.isEmpty ? 0.5 : 1)
         }
     }
 
@@ -641,33 +728,39 @@ struct DestinationView: View {
     // MARK: - 설정
 
     private var settingsSection: some View {
-        Section("설정") {
-            DisclosureGroup(model.kakaoKey.isEmpty ? "카카오 키 · 집/회사" : "집/회사 설정", isExpanded: $showSettings) {
-                if model.kakaoKey.isEmpty || editingKakaoKey {
-                    SecureField("Kakao REST API 키", text: $model.kakaoKey)
-                        .autocorrectionDisabled()
-                    Text("공간 설정에 넣은 카카오 키와 같은 키를 넣으면 됩니다. 키는 이 폰에만 저장돼요.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    if editingKakaoKey && !model.kakaoKey.isEmpty {
-                        Button("입력 완료") { editingKakaoKey = false }
+        TeslaCard {
+            DisclosureGroup(model.kakaoKey.isEmpty ? "카카오 키 · 집/회사" : "집/회사 설정",
+                            isExpanded: $showSettings) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if model.kakaoKey.isEmpty || editingKakaoKey {
+                        SecureField("Kakao REST API 키", text: $model.kakaoKey)
+                            .autocorrectionDisabled()
+                            .teslaTextField()
+                        Text("공간 설정에 넣은 카카오 키와 같은 키를 넣으면 됩니다. 키는 이 폰에만 저장돼요.")
+                            .font(.footnote).foregroundStyle(Color.teslaGray)
+                        if editingKakaoKey && !model.kakaoKey.isEmpty {
+                            Button("입력 완료") { editingKakaoKey = false }
+                                .foregroundStyle(.white)
+                        }
+                    } else {
+                        HStack {
+                            Text("카카오 키 입력됨").foregroundStyle(Color.teslaGray)
+                            Spacer()
+                            Button("키 변경") { editingKakaoKey = true }
+                                .font(.footnote).foregroundStyle(.white)
+                        }
                     }
-                } else {
-                    HStack {
-                        Text("카카오 키 입력됨").foregroundStyle(.secondary)
-                        Spacer()
-                        Button("키 변경") { editingKakaoKey = true }
-                            .font(.footnote)
-                    }
+                    PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
+                                    latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
+                    PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
+                                    latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
                 }
-                PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
-                                latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
-                PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
-                                latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
+                .padding(.top, 10)
             }
+            .foregroundStyle(.white)
+            .tint(Color.teslaGray)
         }
     }
-
-
 
     // MARK: - 선택 동작
 
@@ -711,13 +804,13 @@ private struct PlaceFieldsView: View {
     @State private var message = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            TextField("\(title) 이름", text: $name).autocorrectionDisabled()
-            TextField("\(title) 주소", text: $address).autocorrectionDisabled()
-            HStack {
-                TextField("위도", text: $latitude).keyboardType(.decimalPad)
-                TextField("경도", text: $longitude).keyboardType(.decimalPad)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(.white)
+            TextField("\(title) 이름", text: $name).autocorrectionDisabled().teslaTextField()
+            TextField("\(title) 주소", text: $address).autocorrectionDisabled().teslaTextField()
+            HStack(spacing: 8) {
+                TextField("위도", text: $latitude).keyboardType(.decimalPad).teslaTextField()
+                TextField("경도", text: $longitude).keyboardType(.decimalPad).teslaTextField()
             }
             Button(converting ? "좌표 찾는 중" : "주소로 좌표 찾기") {
                 converting = true
@@ -734,12 +827,14 @@ private struct PlaceFieldsView: View {
                     converting = false
                 }
             }
+            .foregroundStyle(.white)
             .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || model.kakaoKey.isEmpty || converting)
+            .opacity(address.trimmingCharacters(in: .whitespaces).isEmpty || model.kakaoKey.isEmpty || converting ? 0.5 : 1)
             if model.kakaoKey.isEmpty {
                 Text("카카오 키를 넣으면 주소만으로 좌표를 찾을 수 있어요")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(Color.teslaGray)
             } else if !message.isEmpty {
-                Text(message).font(.footnote).foregroundStyle(.secondary)
+                Text(message).font(.footnote).foregroundStyle(Color.teslaGray)
             }
         }
     }
