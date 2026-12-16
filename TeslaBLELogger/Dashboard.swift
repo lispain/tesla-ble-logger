@@ -611,9 +611,12 @@ struct DashboardView: View {
             .padding(.horizontal, 24)
             // 제한속도는 내비처럼 표지판으로 우측 하단에 크게 띄우고,
             // 앞에 단속 카메라가 잡혀 있으면 표지판 바로 아래에 남은 거리 배지를 붙인다.
-            if let limit = limitSignKmh {
+            // 표지판 값(카메라·도로 제한속도)이 없어도 카메라가 잡히면 배지만은 보여 준다.
+            if limitSignKmh != nil || activeCamera != nil {
                 VStack(spacing: 5) {
-                    SpeedLimitSign(limitKmh: limit, diameter: 100)
+                    if let limit = limitSignKmh {
+                        SpeedLimitSign(limitKmh: limit, diameter: 100)
+                    }
                     if let camera = activeCamera {
                         CameraDistanceBadge(distanceText: distanceText(camera.distanceM))
                     }
