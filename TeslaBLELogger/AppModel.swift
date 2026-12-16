@@ -431,22 +431,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func makeSendRecordCSVFile() -> URL? {
-        let csv = SendRecordCSV.makeCSV(records: sendRecords)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let name = "destination-sends-\(formatter.string(from: Date())).csv"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-        var data = Data([0xEF, 0xBB, 0xBF])
-        data.append(Data(csv.utf8))
-        do {
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
-        }
-    }
-
     func setPreferredDestinationVariant(_ variant: TeslaBLEService.DestinationVariant) {
         preferredDestinationVariant = variant
         UserDefaults.standard.set(variant.rawValue, forKey: "preferredDestinationVariant")

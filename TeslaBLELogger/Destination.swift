@@ -79,59 +79,6 @@ struct SendRecord: Identifiable, Codable {
     }
 }
 
-enum SendRecordCSV {
-    static let header = "전송일시,그룹,순서,전체정차지수,경유지여부,자동전환,업무구분,차계부기록대상,장소구분,장소명,도로명주소,지번주소,위도,경도,거래처여부,거래처명,차계부거래처명"
-
-    static func makeCSV(records: [SendRecord]) -> String {
-        var lines = [header]
-        for record in records.sorted(by: { $0.sentAt < $1.sentAt }) {
-            let fields: [String] = [
-                formatDate(record.sentAt),
-                record.groupId.uuidString,
-                String(record.stopIndex + 1),
-                String(record.stopCount),
-                record.isWaypoint ? "경유지" : "최종목적지",
-                record.autoSwitch ? "1km전자동" : "수동",
-                record.purpose.label,
-                record.logbookIncluded ? "포함" : "제외",
-                kindLabel(record.kind),
-                record.placeName,
-                record.roadAddress,
-                record.lotAddress,
-                String(format: "%.6f", record.latitude),
-                String(format: "%.6f", record.longitude),
-                record.isClient && record.kind == .place ? "거래처" : "단순경유",
-                record.clientName,
-                record.logbookClientName,
-            ]
-            lines.append(fields.map(escape).joined(separator: ","))
-        }
-        return lines.joined(separator: "\n") + "\n"
-    }
-
-    private static func kindLabel(_ kind: StopKind) -> String {
-        switch kind {
-        case .place: return "장소"
-        case .home: return "집"
-        case .company: return "회사"
-        }
-    }
-
-    private static func formatDate(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
-    }
-
-    private static func escape(_ field: String) -> String {
-        if field.contains(",") || field.contains("\"") || field.contains("\n") {
-            return "\"" + field.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        }
-        return field
-    }
-}
-
 enum KakaoPlaceSearch {
     private struct Response: Decodable {
         struct Document: Decodable {
@@ -347,7 +294,6 @@ struct DestinationView: View {
     @State private var purpose: TripPurpose = .business
     @State private var autoSwitch = true
     @State private var addingWaypoint = false
-    @State private var csvFile: IdentifiableURL?
     @State private var showSettings = false
     @State private var showSearchResults = false
     @State private var editingKakaoKey = false
@@ -429,7 +375,6 @@ struct DestinationView: View {
             .background(DriveTheme.background.ignoresSafeArea())
             .safeAreaInset(edge: .bottom) { routeSummaryBar }
             .toolbar(.hidden, for: .navigationBar)
-            .sheet(item: $csvFile) { file in ShareSheet(items: [file.url]) }
             .onAppear { model.startLocationForDestination() }
         }
         .environment(\.colorScheme, .dark)
@@ -961,14 +906,6 @@ struct DestinationView: View {
                 Text("최근 전송")
                     .font(.system(size: 16, weight: .bold))
                     .foregroundStyle(DriveTheme.textPrimary)
-                Spacer(minLength: 8)
-                Button("CSV") {
-                    csvFile = model.makeSendRecordCSVFile().map(IdentifiableURL.init)
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(model.sendRecords.isEmpty ? DriveTheme.textTertiary : DriveTheme.blue)
-                .buttonStyle(.plain)
-                .disabled(model.sendRecords.isEmpty)
             }
             if model.recentSendRecords.isEmpty {
                 Text("아직 전송 기록이 없습니다")
