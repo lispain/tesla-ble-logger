@@ -4,13 +4,15 @@ import TeslaBLEKeyKitCore
 #endif
 
 public struct BLEFramer {
-    public static let maximumMessageSize = 1024
+    // 차량 데이터 응답은 1KB를 넘을 수 있다. 길이 프리픽스가 2바이트이므로 상한은 65535.
+    // 예전 1024 제한에서는 큰 응답이 invalidFrame으로 버려져 타임아웃으로만 보였다.
+    public static let maximumMessageSize = 65535
     
     private var buffer = Data()
     private var lastReceiveDate = Date.distantPast
     private let chunkTimeout: TimeInterval
     
-    public init(chunkTimeout: TimeInterval = 1) {
+    public init(chunkTimeout: TimeInterval = 5) {
         self.chunkTimeout = chunkTimeout
     }
 

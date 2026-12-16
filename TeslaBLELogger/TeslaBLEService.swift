@@ -49,7 +49,7 @@ final class TeslaBLEService {
             guard let message = note.userInfo?["message"] as? String else { return }
             let keywords = ["RX ", "TX ", "Decrypting", "Process response", "Framer",
                             "dropping", "dropped", "parse inbound", "Replayed",
-                            "Session info", "Sending to domain", "Framer error"]
+                            "Session info", "Sending to domain", "Framer error", "Inbound"]
             if keywords.contains(where: { message.contains($0) }) {
                 Task { @MainActor in self?.log("[라이브러리] \(message)") }
             }

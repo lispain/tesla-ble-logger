@@ -13,7 +13,9 @@ public final class BLEConnection: NSObject, VehicleConnector, @unchecked Sendabl
     public let localName: String
     public let retryInterval: TimeInterval
     public let allowedLatency: TimeInterval
-    public let preferredAuthMethod: ConnectorAuthMethod = .hmacSHA256
+    // 공식 vehicle-command: BLE에서는 VCSEC/인포테인먼트 모두 AES-GCM 암호화 사용.
+    // HMAC은 Fleet API용 평문 인증이라 BLE 데이터 조회가 fault 28로 거부될 수 있다.
+    public let preferredAuthMethod: ConnectorAuthMethod = .aesGCM
 
     private let queue = DispatchQueue(label: "TeslaBLEKeyKit.BLEConnection")
     private var central: CBCentralManager?
@@ -347,8 +349,10 @@ extension BLEConnection: CBPeripheralDelegate {
                     self.receiveContinuation?.yield(message)
                 }
             } catch {
-                Log.error("Framer error:", Log.errorSummary(error))
-                self.receiveContinuation?.finish()
+                // 프레이밍 오류 하나로 수신 스트림을 끝내면 이후 모든 응답이 사라진다.
+                // 버퍼만 리셋하고 다음 메시지를 계속 받는다.
+                Log.error("Framer error (buffer reset, continuing):", Log.errorSummary(error))
+                self.framer = BLEFramer()
             }
         }
     }

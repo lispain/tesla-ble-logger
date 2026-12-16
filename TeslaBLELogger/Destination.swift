@@ -404,27 +404,86 @@ struct DestinationView: View {
     @State private var showSearchResults = false
     @State private var editingKakaoKey = false
     @State private var showAllRecent = false
+    @State private var scrollRequest: String?
+    @State private var highlightedWaypointID: UUID?
+    @FocusState private var searchFocused: Bool
+
+    /// 최하단에 고정 표시하는 경로 요약.
+    /// 경유지가 없으면 "목적지: 어디", 있으면 "경유지: 어디 → 목적지: 어디".
+    private var routeSummaryText: String? {
+        guard let finalStop else { return nil }
+        if waypoints.isEmpty {
+            return "목적지: \(finalStop.place.name)"
+        }
+        var parts = waypoints.enumerated().map { index, stop in
+            waypoints.count == 1
+                ? "경유지: \(stop.place.name)"
+                : "경유지 \(index + 1): \(stop.place.name)"
+        }
+        parts.append("목적지: \(finalStop.place.name)")
+        return parts.joined(separator: " → ")
+    }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    homeCompanySection
-                    if model.hasActiveRoute {
-                        activeRouteSection
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 14) {
+                        homeCompanySection
+                        if model.hasActiveRoute {
+                            activeRouteSection
+                        }
+                        searchSection
+                            .id("search")
+                        if let finalStop {
+                            finalSection(finalStop)
+                                .id("final")
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+                        waypointSection
+                        sendSection
+                            .id("send")
+                        recentSection
+                        settingsSection
                     }
-                    searchSection
-                    waypointSection
-                    if let finalStop {
-                        finalSection(finalStop)
-                    }
-                    sendSection
-                    recentSection
-                    settingsSection
+                    .padding(18)
+                    .animation(.easeInOut(duration: 0.25), value: waypoints.count)
+                    .animation(.easeInOut(duration: 0.25), value: finalStop?.id)
                 }
-                .padding(18)
+                .onChange(of: scrollRequest) { target in
+                    guard let target else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                        scrollRequest = nil
+                    }
+                }
             }
             .background(Color.hubBackground)
+            .safeAreaInset(edge: .bottom) {
+                if let routeSummaryText {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                            .foregroundStyle(Color.hubAccent)
+                        Text(routeSummaryText)
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.hubCard)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(Color.hubBorder).frame(height: 1)
+                    }
+                    .shadow(color: Color.black.opacity(0.08), radius: 6, y: -2)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.25), value: routeSummaryText)
             .navigationTitle("목적지 전송")
             .sheet(item: $csvFile) { file in ShareSheet(items: [file.url]) }
             .onAppear { model.startLocationForDestination() }
@@ -465,8 +524,24 @@ struct DestinationView: View {
 
     private var searchSection: some View {
         HubCard {
+            if addingWaypoint {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus.circle.fill")
+                    Text("경유지 추가 중 — 검색해서 경유지를 선택하세요")
+                        .font(.system(size: 16, weight: .bold))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.white)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.hubAccent)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
             HStack(spacing: 8) {
                 TextField(addingWaypoint ? "경유지 검색" : "예: 행신역, 화성휴게소", text: $keyword)
+                    .focused($searchFocused)
                     .autocorrectionDisabled()
                     .font(.system(size: 18))
                     .lineLimit(1)
@@ -541,14 +616,21 @@ struct DestinationView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             if waypoints.count < 5 {
-                Button(addingWaypoint ? "경유지 추가 취소" : "경유지 추가 (최대 5개)") {
-                    addingWaypoint.toggle()
+                Button {
+                    toggleAddingWaypoint()
+                } label: {
+                    Label(addingWaypoint ? "경유지 추가 취소" : "경유지 추가 (최대 5개)",
+                          systemImage: addingWaypoint ? "xmark.circle.fill" : "plus.circle.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .foregroundStyle(addingWaypoint ? Color.white : Color.hubAccent)
+                        .background(addingWaypoint ? Color.hubAccent : Color.hubInner)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(Color.hubAccent, lineWidth: addingWaypoint ? 0 : 1)
+                        )
                 }
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Color.hubAccent)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .background(Color.hubInner)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
                 .buttonStyle(.plain)
             }
         }
@@ -579,11 +661,20 @@ struct DestinationView: View {
                     clientPicker(for: stopBinding(id: stop.id))
                 }
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.hubAccent,
+                            lineWidth: highlightedWaypointID == stop.id ? 2.5 : 0)
+            )
+            .id("waypoint-\(stop.id.uuidString)")
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
     private func finalSection(_ stop: StopDraft) -> some View {
         HubCard {
+            Text("목적지")
+                .font(.footnote.bold()).foregroundStyle(Color.hubGray)
             Text(stop.place.name)
                 .font(.system(size: 22, weight: .bold)).foregroundStyle(.primary)
             Text(stop.place.address)
@@ -786,31 +877,74 @@ struct DestinationView: View {
 
     // MARK: - 선택 동작
 
+    /// 경유지 추가 버튼 반응: 안내 배너를 띄우고, 검색란을 비우고 포커스를 주며
+    /// 검색 카드로 스크롤한다. 다시 누르면 취소된다.
+    private func toggleAddingWaypoint() {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            addingWaypoint.toggle()
+            if addingWaypoint {
+                keyword = ""
+                results = []
+                showSearchResults = false
+            }
+        }
+        if addingWaypoint {
+            scrollRequest = "search"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                searchFocused = true
+            }
+        } else {
+            searchFocused = false
+        }
+    }
+
     private func select(_ place: DestinationPlace) {
         let stop = StopDraft(place: place, kind: .place, isClient: true, clientName: place.name)
-        if addingWaypoint {
-            if waypoints.count < 5 { waypoints.append(stop) }
-            addingWaypoint = false
-        } else {
-            finalStop = stop
-        }
         // 선택하면 검색 결과 목록은 접는다. 다시 보려면 "펼치기"를 누르면 된다.
-        withAnimation { showSearchResults = false }
+        if addingWaypoint {
+            guard waypoints.count < 5 else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                waypoints.append(stop)
+                addingWaypoint = false
+                showSearchResults = false
+                highlightedWaypointID = stop.id
+            }
+            searchFocused = false
+            // 목적지 박스 바로 아래에 뜬 경유지 박스로 스크롤해 보여준다.
+            scrollRequest = "waypoint-\(stop.id.uuidString)"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                if highlightedWaypointID == stop.id {
+                    withAnimation { highlightedWaypointID = nil }
+                }
+            }
+        } else {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                finalStop = stop
+                showSearchResults = false
+            }
+            searchFocused = false
+        }
     }
 
     private func selectHomeCompany(kind: StopKind) {
         let place = kind == .home ? model.homePlace : model.companyPlace
         guard let place else { return }
-        finalStop = StopDraft(place: place, kind: kind, isClient: false, clientName: "")
-        withAnimation { showSearchResults = false }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            finalStop = StopDraft(place: place, kind: kind, isClient: false, clientName: "")
+            showSearchResults = false
+        }
+        scrollRequest = "final"
     }
 
     private func reuse(_ record: SendRecord) {
-        finalStop = StopDraft(place: record.place, kind: record.kind,
-                              isClient: record.isClient,
-                              clientName: record.clientName.isEmpty ? record.placeName : record.clientName)
-        purpose = record.purpose
-        withAnimation { showSearchResults = false }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            finalStop = StopDraft(place: record.place, kind: record.kind,
+                                  isClient: record.isClient,
+                                  clientName: record.clientName.isEmpty ? record.placeName : record.clientName)
+            purpose = record.purpose
+            showSearchResults = false
+        }
+        scrollRequest = "final"
     }
 }
 

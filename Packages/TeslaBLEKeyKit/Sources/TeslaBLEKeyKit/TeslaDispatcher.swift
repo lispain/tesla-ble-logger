@@ -64,7 +64,11 @@ final class TeslaDispatcher {
         }
 
         Log.info("Starting session for domain \(domain)")
+        let deadline = Date().addingTimeInterval(timeout)
         while true {
+            if Date() > deadline {
+                throw TeslaError.timeout
+            }
             let receiver = try await requestSessionInfo(domain: domain, publicKey: privateKey.publicKey)
             defer { receiver.close() }
 
@@ -180,13 +184,19 @@ final class TeslaDispatcher {
 
     private func process(_ inbound: UniversalMessage_RoutableMessage) {
         var message = inbound
-        guard let key = receiverKey(for: message) else {
-            Log.error("Inbound message dropped: no receiver key, domain=\(message.fromDestination.domain), requestUuid=\(message.requestUuid.count)B, address=\(message.toDestination.routingAddress.count)B, flags=\(message.flags)")
-            return
+        Log.info("Inbound domain=\(message.fromDestination.domain) fault=\(message.signedMessageStatus.signedMessageFault.rawValue) flags=\(message.flags) payload=\(message.protobufMessageAsBytes.count)B encrypted=\(message.signatureData.sigType != nil)")
+        var key = receiverKey(for: message)
+        if key == nil || lock.withLock({ handlers[key!] }) == nil {
+            // request_uuid가 비어 있거나 어긋난 응답도 주소+도메인으로 대기 중인 핸들러에 붙인다.
+            let address = message.toDestination.routingAddress
+            let domain = message.fromDestination.domain
+            key = lock.withLock {
+                handlers.keys.first { $0.address == address && $0.domain == domain }
+                    ?? handlers.keys.first { $0.domain == domain }
+            }
         }
-
-        guard let handler = lock.withLock({ handlers[key] }) else {
-            Log.error("No handler for domain \(key.domain), dropping message")
+        guard let key, let handler = lock.withLock({ handlers[key] }) else {
+            Log.error("Inbound message dropped: no handler, domain=\(message.fromDestination.domain), requestUuid=\(message.requestUuid.count)B, address=\(message.toDestination.routingAddress.count)B, flags=\(message.flags)")
             return
         }
 
@@ -206,8 +216,10 @@ final class TeslaDispatcher {
             }
             handler.yield(message)
         } catch {
-            Log.error("Process response failed for domain \(key.domain):", Log.errorSummary(error))
-            return
+            // 복호화에 실패해도 버리지 않는다. 원본을 전달해야 fault 코드(예: 28)가
+            // 타임아웃으로 숨지 않고 호출자에게 그대로 드러난다.
+            Log.error("Process response failed for domain \(key.domain), yielding raw fault=\(inbound.signedMessageStatus.signedMessageFault.rawValue):", Log.errorSummary(error))
+            handler.yield(inbound)
         }
     }
     
