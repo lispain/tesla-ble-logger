@@ -460,30 +460,74 @@ final class TeslaBLEService {
         log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
     }
 
-    /// 실패할 때마다 방식을 바꿔가며 시도하고, 각 결과를 로그에 남긴다.
-    /// flags는 항상 2(응답 암호화 비트)다. 0/1은 차가 fault 28로 거부하므로 시도하지 않는다.
+    /// 카테고리를 하나씩 나눠 순차 요청하고 결과를 합친다.
+    ///
+    /// fault 25는 MESSAGEFAULT_ERROR_RESPONSE_MTU_EXCEEDED, 즉 응답이 BLE MTU를
+    /// 넘는다는 뜻이다. 충전+주행+위치를 한 번에 요청하면 응답이 커서 차가
+    /// fault 25로 거부하고, 위치만 요청하면 성공하는 것이 실차 로그로 확인됐다.
+    /// 그래서 한 요청에는 카테고리 하나만 싣는다. 한 카테고리가 실패해도
+    /// 나머지는 살려서 속도·기어·배터리·위치가 가능한 만큼 갱신되게 한다.
+    /// flags는 항상 2(응답 암호화 비트)다. 0/1은 차가 fault 28로 거부한다.
+    private var lastDataCompositionLog = ""
+
     private func fetchDataWithFallbacks(_ vehicle: TeslaVehicle, attempt: Int) async throws -> CarServer_VehicleData {
         vehicle.flags = TeslaVehicle.defaultFlags
-        switch attempt {
-        case 0:
-            log("데이터 요청: 주행 상태만, 응답 암호화 켜짐(flags=2)")
-            return try await Self.vehicleData(vehicle, charge: true, drive: true, location: true)
-        case 1:
-            log("데이터 요청: 충전+주행+위치, 응답 암호화 켜짐(flags=2)")
-            return try await Self.vehicleData(vehicle, charge: true, drive: true, location: true)
-        case 2:
-            log("데이터 요청: 위치만, 응답 암호화 켜짐(flags=2)")
-            return try await Self.vehicleData(vehicle, charge: false, drive: false, location: true)
-        case 3:
-            log("데이터 요청: 충전만, 응답 암호화 켜짐(flags=2)")
-            return try await Self.vehicleData(vehicle, charge: true, drive: false, location: false)
-        default:
-            log("데이터 요청: 주행 상태만 재시도(flags=2)")
-            return try await Self.vehicleData(vehicle, charge: false, drive: true, location: false)
+        var merged = CarServer_VehicleData()
+        var succeeded: [String] = []
+        var failed: [String] = []
+        var lastError: Error?
+
+        // 주행(속도·기어·누적거리)을 먼저 읽어 주행 기록이 끊기지 않게 한다.
+        do {
+            let data = try await Self.vehicleData(vehicle, charge: false, drive: true, location: false)
+            if data.hasDriveState { merged.driveState = data.driveState }
+            succeeded.append("주행")
+        } catch {
+            failed.append("주행")
+            lastError = error
+            log("데이터 요청 실패: 주행만, \(error.localizedDescription)")
         }
+        do {
+            let data = try await Self.vehicleData(vehicle, charge: true, drive: false, location: false)
+            if data.hasChargeState { merged.chargeState = data.chargeState }
+            succeeded.append("충전")
+        } catch {
+            failed.append("충전")
+            lastError = error
+            log("데이터 요청 실패: 충전만, \(error.localizedDescription)")
+        }
+        do {
+            let data = try await Self.vehicleData(vehicle, charge: false, drive: false, location: true)
+            if data.hasLocationState { merged.locationState = data.locationState }
+            succeeded.append("위치")
+        } catch {
+            failed.append("위치")
+            lastError = error
+            log("데이터 요청 실패: 위치만, \(error.localizedDescription)")
+        }
+
+        guard !succeeded.isEmpty else {
+            throw lastError ?? NSError(domain: "TeslaBLELogger", code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "차량 데이터 요청이 모두 실패했습니다"])
+        }
+
+        // 어떤 카테고리가 실제로 왔는지, 핵심 값이 있는지를 구성 변화 때만 남긴다.
+        let sample = Self.sample(from: merged)
+        let composition = "성공[\(succeeded.joined(separator: "+"))]"
+            + (failed.isEmpty ? "" : " 실패[\(failed.joined(separator: "+"))]")
+            + " 기어=\(sample.gear.label)"
+            + " 속도=\(sample.speedKmh == nil ? "없음" : "있음")"
+            + " 배터리=\(sample.batteryPercent == nil ? "없음" : "있음")"
+            + " 누적거리=\(sample.odometerKm == nil ? "없음" : "있음")"
+            + " 위치=\(sample.latitude == nil ? "없음" : "있음")"
+        if composition != lastDataCompositionLog {
+            lastDataCompositionLog = composition
+            log("데이터 요청(카테고리 분리): \(composition)")
+        }
+        return merged
     }
 
-    /// 필요한 항목만 요청한다.
+    /// 카테고리 하나만 요청한다. 여러 개를 한 번에 실으면 응답 MTU 초과(fault 25).
     private static func vehicleData(_ vehicle: TeslaVehicle, charge: Bool, drive: Bool, location: Bool) async throws -> CarServer_VehicleData {
         var action = CarServer_VehicleAction()
         var getData = CarServer_GetVehicleData()
