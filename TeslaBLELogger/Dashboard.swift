@@ -116,9 +116,8 @@ struct DashboardView: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         statusLine
-                        if cameraAlerts, let camera = kakaoSafety.alert ?? speedCamera.alert {
-                            cameraCard(camera)
-                        }
+                        // 상단 단속 카메라 배너는 없앴다. 카메라 안내는 속도계 오른쪽 아래
+                        // 제한속도 표지판 밑의 거리 배지로만 보여 준다.
                         destinationCard
                         gauge(sample: model.lastSample)
                         if let sample = model.lastSample {
@@ -191,7 +190,7 @@ struct DashboardView: View {
             #if canImport(ActivityKit)
             liveActivity.update(sample: sample, speedLimit: speedLimit.limitKmh,
                                 guide: routeGuide.guide,
-                                camera: cameraAlerts ? (kakaoSafety.alert ?? speedCamera.alert) : nil)
+                                camera: activeCamera)
             #endif
         }
     }
@@ -208,10 +207,12 @@ struct DashboardView: View {
                 .foregroundStyle(DriveTheme.textSecondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            if let limit = speedLimit.limitKmh {
-                Text("제한 \(limit)")
+            // 제한속도는 속도계 표지판이 보여 주므로, 상단 줄에는 구간단속 평균만 남긴다.
+            if let avg = activeCamera?.sectionAvgSpeedKmh {
+                Text("구간 평균 \(avg) km/h")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(DriveTheme.textTertiary)
+                    .lineLimit(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -244,35 +245,36 @@ struct DashboardView: View {
                 VStack(spacing: 0) {
                     HStack(alignment: .center, spacing: 12) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
                                 .fill(Color.white.opacity(0.18))
                             Image(systemName: guidanceIcon(guide.nextGuidance))
-                                .font(.system(size: 24, weight: .bold))
+                                .font(.system(size: 36, weight: .bold))
                                 .foregroundStyle(Color.white)
                         }
-                        .frame(width: 51, height: 51)
+                        .frame(width: 72, height: 72)
 
-                        VStack(alignment: .leading, spacing: 1) {
+                        // 거리·안내문구를 1.5배 키운 만큼 왼쪽 블록이 남는 폭을 다 쓴다.
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(distanceText(guide.nextDistanceM))
-                                .font(.system(size: 29, weight: .heavy))
+                                .font(.system(size: 43, weight: .heavy))
                                 .foregroundStyle(Color.white)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.7)
+                                .minimumScaleFactor(0.55)
                             Text(guide.nextGuidance)
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.system(size: 21, weight: .semibold))
                                 .foregroundStyle(Color.white.opacity(0.85))
                                 .lineLimit(2)
+                                .minimumScaleFactor(0.8)
                                 .multilineTextAlignment(.leading)
                         }
-
-                        Spacer(minLength: 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                         if !guide.secondGuidance.isEmpty {
                             secondTurnBlock(guide)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 18)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 16)
                     .frame(maxWidth: .infinity)
                     .background(DriveTheme.blue)
 
@@ -315,30 +317,32 @@ struct DashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    /// 파란 박스 오른쪽에 한 단계 작게 붙는 그다음 안내.
+    /// 파란 박스 오른쪽에 한 단계 작게 붙는 그다음 안내. 폭이 모자라면 안내문구만 말줄임한다.
     private func secondTurnBlock(_ guide: RouteGuide) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             Image(systemName: guidanceIcon(guide.secondGuidance))
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(Color.white)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 0) {
+                .frame(width: 23)
+            VStack(alignment: .leading, spacing: 1) {
                 Text(distanceText(guide.secondDistanceM))
-                    .font(.system(size: 15, weight: .heavy))
+                    .font(.system(size: 22, weight: .heavy))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Text(guide.secondGuidance)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.8))
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .frame(maxWidth: 148, alignment: .leading)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: 132, alignment: .leading)
         .background(Color.white.opacity(0.14))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     // MARK: 경로 상세 (분기 지점 · 휴게소 · 충전기)
@@ -605,20 +609,17 @@ struct DashboardView: View {
                 }
             }
             .padding(.horizontal, 24)
-            // 제한속도 표시는 단속 구간에 들어갔을 때만 속도 우측 하단에 붙인다.
-            if cameraAlerts,
-               let camera = kakaoSafety.alert ?? speedCamera.alert,
-               let limit = camera.limitKmh {
-                VStack(spacing: 0) {
-                    Text("\(limit)").font(.system(size: 20, weight: .heavy))
-                    Text("제한").font(.system(size: 10, weight: .bold))
+            // 제한속도는 내비처럼 표지판으로 우측 하단에 크게 띄우고,
+            // 앞에 단속 카메라가 잡혀 있으면 표지판 바로 아래에 남은 거리 배지를 붙인다.
+            if let limit = limitSignKmh {
+                VStack(spacing: 5) {
+                    SpeedLimitSign(limitKmh: limit, diameter: 100)
+                    if let camera = activeCamera {
+                        CameraDistanceBadge(distanceText: distanceText(camera.distanceM))
+                    }
                 }
-                .foregroundStyle(Color.white)
-                .frame(width: 49, height: 49)
-                .background(Circle().fill(DriveTheme.red))
-                .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(.trailing, 16).padding(.bottom, 30)
+                .padding(.trailing, 2).padding(.bottom, 2)
             }
         }
         .aspectRatio(1, contentMode: .fit)
@@ -744,41 +745,6 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: 단속 카메라 카드
-
-    private func cameraCard(_ camera: CameraAlert) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle().fill(Color.white.opacity(0.2))
-                Image(systemName: "camera.fill")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Color.white)
-            }
-            .frame(width: 38, height: 38)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(camera.name) \(distanceText(camera.distanceM)) 앞")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.white)
-                    .lineLimit(1)
-                if let limit = camera.limitKmh {
-                    Text(camera.isOverSpeed ? "제한속도 \(limit) 초과 — 속도를 줄이세요" : "제한속도 \(limit)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                }
-                if let avg = camera.sectionAvgSpeedKmh {
-                    Text("구간 평균속도 \(avg) km/h")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(camera.isOverSpeed ? DriveTheme.red : DriveTheme.orange)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
     // MARK: 기록 시작/중지
 
     private var loggingButton: some View {
@@ -838,6 +804,18 @@ struct DashboardView: View {
 
     private var overSpeedFactorValue: Double {
         1 + Double(max(0, overSpeedPercent)) / 100
+    }
+
+    /// 지금 화면에 띄울 단속 카메라 안내 (설정이 꺼져 있으면 nil).
+    private var activeCamera: CameraAlert? {
+        guard cameraAlerts else { return nil }
+        return kakaoSafety.alert ?? speedCamera.alert
+    }
+
+    /// 제한속도 표지판에 쓸 값. 단속 구간이면 카메라 제한속도, 아니면 도로 제한속도.
+    private var limitSignKmh: Int? {
+        if let limit = activeCamera?.limitKmh { return limit }
+        return speedLimit.limitKmh
     }
 
     private var lastLeg: TripLeg? {

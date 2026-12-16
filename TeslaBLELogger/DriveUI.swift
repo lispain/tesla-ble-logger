@@ -336,6 +336,67 @@ struct DriveTextButton: View {
     }
 }
 
+/// 내비 스타일 제한속도 표지판 (흰 원 + 두꺼운 빨간 테두리 + 굵은 검은 숫자).
+struct SpeedLimitSign: View {
+    let limitKmh: Int
+    var diameter: CGFloat = 100
+
+    /// 테두리 두께: 지름의 17%. 30 표지판처럼 숫자 자리를 넉넉히 남긴다.
+    private var ringWidth: CGFloat { max(6, diameter * 0.17) }
+
+    /// 자릿수에 맞춰 숫자 크기를 줄여 세 자리(예: 110)도 표지판 안에 들어가게 한다.
+    private var numberSize: CGFloat {
+        switch String(limitKmh).count {
+        case 1: return diameter * 0.56
+        case 2: return diameter * 0.50
+        default: return diameter * 0.36
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.white)
+            Circle()
+                .strokeBorder(DriveTheme.red, lineWidth: ringWidth)
+            Text("\(limitKmh)")
+                .font(.system(size: numberSize, weight: .heavy))
+                .foregroundStyle(Color.black)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                // 흰 바탕(테두리 안쪽) 폭에 맞춰 세 자리도 잘리지 않게 한다.
+                .frame(width: diameter * 0.66)
+        }
+        .frame(width: diameter, height: diameter)
+        .shadow(color: Color.black.opacity(0.35), radius: 6, x: 0, y: 2)
+    }
+}
+
+/// 제한속도 표지판 아래에 붙는 단속 카메라 거리 배지 (빨간 캡슐 + 카메라 아이콘 + 남은 거리).
+struct CameraDistanceBadge: View {
+    let distanceText: String
+    var height: CGFloat = 34
+
+    var body: some View {
+        HStack(spacing: height * 0.18) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: height * 0.46, weight: .bold))
+            Text(distanceText)
+                .font(.system(size: height * 0.56, weight: .heavy))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundStyle(Color.white)
+        .padding(.horizontal, height * 0.42)
+        .frame(height: height)
+        .background(DriveTheme.red)
+        .clipShape(Capsule())
+        .fixedSize()
+        .shadow(color: Color.black.opacity(0.3), radius: 4, x: 0, y: 2)
+    }
+}
+
 /// 다크 입력칸 스타일.
 struct DriveFieldStyle: ViewModifier {
     func body(content: Content) -> some View {
