@@ -25,7 +25,7 @@ struct ContentView: View {
 // - 구간 자동 기록 = 실제 기록 시작/중지와 연결
 // - 과속 단속 경고 · 음성 안내 멘트 · 단속 경고음 · 과속 경고 기준 = 저장되는 설정으로,
 //   주행 화면/단속 안내가 이 값을 읽는다. 기본값은 기존 동작과 같다.
-// - 플로팅 팝업은 앱에 아직 없는 기능이라 '준비 중'으로 표시한다.
+// - 플로팅 팝업은 라이브 액티비티(잠금화면·다이내믹 아일랜드)로 동작한다.
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
@@ -313,10 +313,10 @@ struct SettingsView: View {
                             .foregroundStyle(DriveTheme.textSecondary)
                     }
                     Spacer(minLength: 8)
-                    DriveBadge(text: "준비 중", background: DriveTheme.cardRaised,
+                    DriveBadge(text: "라이브 액티비티", background: DriveTheme.cardRaised,
                                foreground: DriveTheme.textSecondary)
                 }
-                Text("플로팅 팝업은 아직 앱에 연결되지 않았어요. 주행 화면과 잠금화면 라이브 액티비티에서 속도·남은 거리를 볼 수 있습니다.")
+                Text("주행 중 홈이나 다른 앱으로 나가도 잠금화면·다이내믹 아일랜드에 속도, 기어, 배터리, 목적지 안내와 단속 경고가 떠요. 안 뜨면 아이폰 설정 > 드라이브로그 > 실시간 현황을 허용해 주세요. 앱을 강제 종료하거나 P에 넣으면 사라집니다.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             }
