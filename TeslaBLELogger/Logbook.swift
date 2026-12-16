@@ -768,7 +768,7 @@ struct LogbookView: View {
 
     private var monthBar: some View {
         HStack(spacing: 10) {
-            Text("\(year)년 \(month)월")
+            Text("\(String(year))년 \(String(month))월")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(DriveTheme.textPrimary)
             Spacer(minLength: 8)
@@ -881,18 +881,24 @@ struct LogbookView: View {
                     .foregroundStyle(DriveTheme.textTertiary)
             }
         } else {
-            VStack(alignment: .leading, spacing: 16) {
-                ForEach(dayGroups) { group in
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(dayTitle(group.dateKey))
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(DriveTheme.textPrimary)
-                        ForEach(group.legs) { leg in
-                            legCard(leg)
+            // 이 달 주행구간 목록은 약 5개 항목 높이만 보이고, 나머지는 이 영역 안에서 스크롤한다.
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(dayGroups) { group in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(dayTitle(group.dateKey))
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(DriveTheme.textPrimary)
+                            ForEach(group.legs) { leg in
+                                legCard(leg)
+                            }
                         }
                     }
                 }
+                .padding(.trailing, 2)
+                .padding(.bottom, 4)
             }
+            .frame(height: 360)
         }
     }
 

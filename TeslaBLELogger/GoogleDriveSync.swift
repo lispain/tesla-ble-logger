@@ -340,7 +340,8 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
                     fileName: name,
                     data: mergedData,
                     folderId: folderId,
-                    existingFileId: existingFileId
+                    existingFileId: existingFileId,
+                    mimeType: Self.csvMimeType
                 )
                 isConnected = true
                 statusText = "\(Self.rootFolderName)/\(folder)/\(name)에 새 기록 \(merged.added)건 추가"
@@ -350,7 +351,8 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
                 fileName: name,
                 data: data,
                 folderId: folderId,
-                existingFileId: nil
+                existingFileId: nil,
+                mimeType: Self.csvMimeType
             )
             isConnected = true
             statusText = "\(Self.rootFolderName)/\(folder)/\(name) 새로 저장"
@@ -704,7 +706,7 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
         data: Data,
         folderId: String,
         existingFileId: String?,
-        mimeType: String = Self.csvMimeType
+        mimeType: String
     ) async throws -> Data {
         var metadata: [String: Any] = ["name": fileName, "mimeType": mimeType]
         if existingFileId == nil {
