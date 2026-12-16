@@ -718,7 +718,6 @@ struct LogbookView: View {
     private var drive: GoogleDriveSync { model.driveSync }
     @State private var year: Int
     @State private var month: Int
-    @State private var shareFile: IdentifiableURL?
     @State private var showLogbookPreview = false
     @State private var mergeSelection: Set<UUID> = []
     @State private var expandedLegs: Set<UUID> = []
@@ -771,7 +770,6 @@ struct LogbookView: View {
             .background(DriveTheme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .bottom) { mergeBar }
-            .sheet(item: $shareFile) { file in ShareSheet(items: [file.url]) }
             .sheet(item: $editingDayLog) { dayLog in
                 DayLogEditView(dayLog: dayLog) { edited in
                     store.saveDayLog(edited)
@@ -1554,17 +1552,6 @@ struct LogbookView: View {
             DrivePrimaryButton(title: "차계부 파일 미리보기", tint: DriveTheme.blue) {
                 showLogbookPreview = true
             }
-            DriveTextButton(title: "엑셀 차계부 내보내기") {
-                exportExcel()
-            }
-            DriveTextButton(title: "지금 차계부 업데이트") {
-                refresh()
-                store.autoRegisterAll()
-                store.statusText = "차계부를 업데이트했어요"
-            }
-            Text("업무용 구간 중 거래처·거리를 날짜별로 정리한 엑셀(차계부_YYYY-MM.xlsx)을 만들어요. 주행기록 CSV와는 별개 파일이에요.")
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textTertiary)
         }
     }
 
@@ -1629,32 +1616,6 @@ struct LogbookView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-
-
-    private func exportExcel() {
-        guard let templateURL = Bundle.main.url(forResource: "logbook-template", withExtension: "xlsx"),
-              let template = try? Data(contentsOf: templateURL) else {
-            store.statusText = "엑셀 양식 파일을 찾지 못했어요"
-            return
-        }
-        let rows = monthDayLogs.map { dayLog -> WorkbookDayRow in
-            let day = Int(dayLog.dateKey.split(separator: "-").last ?? "") ?? 1
-            return WorkbookDayRow(day: day, departure: dayLog.departure,
-                                  clients: dayLog.clients, clientKm: dayLog.clientKm,
-                                  destName: dayLog.destName, destKm: dayLog.destKm)
-        }
-        do {
-            let data = try LogbookWorkbook.makeWorkbook(template: template,
-                                                        year: year, month: month, rows: rows)
-            let name = "차계부_\(LogbookStore.monthKey(year: year, month: month)).xlsx"
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
-            try data.write(to: url, options: .atomic)
-            shareFile = IdentifiableURL(url: url)
-        } catch {
-            store.statusText = "엑셀을 만들지 못했어요: \(error.localizedDescription)"
-        }
-    }
-
 
 
 }
