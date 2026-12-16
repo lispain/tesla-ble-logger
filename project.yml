@@ -18,9 +18,10 @@ targets:
         excludes:
           - logbook-template.xlsx
           - base-2026-12.csv
-    resources:
       - path: TeslaBLELogger/logbook-template.xlsx
+        buildPhase: resources
       - path: TeslaBLELogger/base-2026-12.csv
+        buildPhase: resources
     dependencies:
       - package: TeslaBLEKeyKit
       - package: KNSDK
