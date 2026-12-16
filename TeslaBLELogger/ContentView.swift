@@ -7,6 +7,8 @@ struct ContentView: View {
         TabView {
             StatusView()
                 .tabItem { Label("상태", systemImage: "car.fill") }
+            DestinationView()
+                .tabItem { Label("목적지", systemImage: "location.fill") }
             LegsView()
                 .tabItem { Label("구간", systemImage: "list.bullet") }
             PairingView()

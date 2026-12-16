@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import CoreLocation
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -12,6 +13,36 @@ final class AppModel: ObservableObject {
     @Published var lastSample: VehicleSample?
     @Published var legs: [TripLeg] = []
     @Published var pairAsOwner = false
+    @Published var kakaoKey: String = "" {
+        didSet {
+            if kakaoKey.isEmpty { KeychainStore.delete(account: "kakao-rest-key") }
+            else { KeychainStore.save(Data(kakaoKey.utf8), account: "kakao-rest-key") }
+        }
+    }
+    @Published var isSendingDestination = false
+    @Published var destinationStatus = ""
+    @Published var sendRecords: [SendRecord] = []
+    @Published var homeName: String = "집" { didSet { saveSetting(homeName, "homeName") } }
+    @Published var homeAddress: String = "" { didSet { saveSetting(homeAddress, "homeAddress") } }
+    @Published var homeLatitudeText: String = "" { didSet { saveSetting(homeLatitudeText, "homeLatitude") } }
+    @Published var homeLongitudeText: String = "" { didSet { saveSetting(homeLongitudeText, "homeLongitude") } }
+    @Published var companyName: String = "회사" { didSet { saveSetting(companyName, "companyName") } }
+    @Published var companyAddress: String = "" { didSet { saveSetting(companyAddress, "companyAddress") } }
+    @Published var companyLatitudeText: String = "" { didSet { saveSetting(companyLatitudeText, "companyLatitude") } }
+    @Published var companyLongitudeText: String = "" { didSet { saveSetting(companyLongitudeText, "companyLongitude") } }
+    @Published var activeRouteText = ""
+
+    private func saveSetting(_ value: String, _ key: String) {
+        UserDefaults.standard.set(value, forKey: key)
+    }
+
+    // 진행 중 경로 상태. 경유지 1km 전 자동 전환에 쓴다.
+    private var routeStops: [StopDraft] = []
+    private var routeIndex = 0
+    private var routePurpose: TripPurpose = .business
+    private var routeAutoSwitch = true
+    private var routeGroupId = UUID()
+    var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
 
     let service = TeslaBLEService()
     let recorder = TripRecorder()
@@ -21,6 +52,9 @@ final class AppModel: ObservableObject {
 
     init() {
         vin = service.savedVIN ?? ""
+        if let data = KeychainStore.load(account: "kakao-rest-key") {
+            kakaoKey = String(data: data, encoding: .utf8) ?? ""
+        }
         legs = recorder.legs
         recorder.vehicleName = vehicleName
 
@@ -55,6 +89,18 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             self.logStore.add(message)
             self.logText = self.logStore.text
+        }
+        homeName = UserDefaults.standard.string(forKey: "homeName") ?? homeName
+        homeAddress = UserDefaults.standard.string(forKey: "homeAddress") ?? ""
+        homeLatitudeText = UserDefaults.standard.string(forKey: "homeLatitude") ?? ""
+        homeLongitudeText = UserDefaults.standard.string(forKey: "homeLongitude") ?? ""
+        companyName = UserDefaults.standard.string(forKey: "companyName") ?? companyName
+        companyAddress = UserDefaults.standard.string(forKey: "companyAddress") ?? ""
+        companyLatitudeText = UserDefaults.standard.string(forKey: "companyLatitude") ?? ""
+        companyLongitudeText = UserDefaults.standard.string(forKey: "companyLongitude") ?? ""
+        sendRecords = Self.loadSendRecords()
+        locationManager.onLocation = { [weak self] location in
+            Task { @MainActor in self?.checkAutoSwitch(location: location) }
         }
         vehicleName = UserDefaults.standard.string(forKey: "vehicleName") ?? vehicleName
         batteryCapacityText = UserDefaults.standard.string(forKey: "batteryCapacity") ?? ""
@@ -92,6 +138,219 @@ final class AppModel: ObservableObject {
             locationManager.start()
             service.startLogging(vin: vin)
             isLogging = true
+        }
+    }
+
+    func searchPlaces(keyword: String) async -> [DestinationPlace] {
+        let near = locationManager.lastLocation.map {
+            (lat: $0.coordinate.latitude, lon: $0.coordinate.longitude)
+        }
+        do {
+            let places = try await KakaoPlaceSearch.search(keyword: keyword, apiKey: kakaoKey, near: near)
+            destinationStatus = "검색 결과 \(places.count)개"
+            return places
+        } catch {
+            destinationStatus = error.localizedDescription
+            return []
+        }
+    }
+
+    var homePlace: DestinationPlace? {
+        place(name: homeName, address: homeAddress,
+              latitudeText: homeLatitudeText, longitudeText: homeLongitudeText)
+    }
+
+    var companyPlace: DestinationPlace? {
+        place(name: companyName, address: companyAddress,
+              latitudeText: companyLatitudeText, longitudeText: companyLongitudeText)
+    }
+
+    private func place(name: String, address: String,
+                       latitudeText: String, longitudeText: String) -> DestinationPlace? {
+        guard let lat = Double(latitudeText), let lon = Double(longitudeText) else { return nil }
+        return DestinationPlace(name: name.isEmpty ? address : name,
+                                roadAddress: address, lotAddress: "",
+                                latitude: lat, longitude: lon)
+    }
+
+    func startLocationForDestination() {
+        locationManager.requestPermission()
+        locationManager.start()
+    }
+
+    func distanceText(to place: DestinationPlace) -> String? {
+        guard let location = locationManager.lastLocation else { return nil }
+        let meters = location.distance(
+            from: CLLocation(latitude: place.latitude, longitude: place.longitude))
+        if meters < 1000 { return String(format: "%.0fm", meters) }
+        return String(format: "%.1fkm", meters / 1000)
+    }
+
+    /// 경유지 + 최종 목적지 전송. 첫 정차지를 지금 보내고,
+    /// 나머지는 자동(1km 전) 또는 수동 버튼으로 이어 보낸다.
+    func sendRoute(waypoints: [StopDraft], final: StopDraft,
+                   purpose: TripPurpose, autoSwitch: Bool) {
+        routeStops = waypoints + [final]
+        routeIndex = 0
+        routePurpose = purpose
+        routeAutoSwitch = autoSwitch
+        routeGroupId = UUID()
+        startLocationForDestination()
+        sendCurrentStop()
+    }
+
+    func sendNextStop() {
+        guard hasActiveRoute else { return }
+        routeIndex += 1
+        sendCurrentStop()
+    }
+
+    func cancelRoute() {
+        routeStops = []
+        routeIndex = 0
+        activeRouteText = ""
+        destinationStatus = "경로를 취소했어요"
+    }
+
+    private func sendCurrentStop() {
+        guard routeIndex < routeStops.count else { return }
+        let stop = routeStops[routeIndex]
+        let index = routeIndex
+        let total = routeStops.count
+        guard vin.count == 17 else { destinationStatus = "VIN은 17자리여야 합니다"; return }
+        service.saveVIN(vin)
+        isSendingDestination = true
+        destinationStatus = "\(stop.place.name) 전송 중..."
+        updateActiveRouteText()
+        Task {
+            do {
+                try await service.sendDestination(
+                    vin: vin, place: stop.place, variant: .gpsDestination(order: 1))
+                recordSend(stop: stop, index: index, total: total)
+                if index < total - 1 {
+                    destinationStatus = routeAutoSwitch
+                        ? "\(stop.place.name) 전송 완료. 1km 전에 다음 목적지를 자동 전송해요"
+                        : "\(stop.place.name) 전송 완료. 다음은 버튼으로 전송하세요"
+                } else {
+                    destinationStatus = "\(stop.place.name) 전송 완료"
+                    routeStops = []
+                    routeIndex = 0
+                    activeRouteText = ""
+                }
+            } catch {
+                destinationStatus = "전송 실패: \(error.localizedDescription)"
+                service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription)")
+            }
+            isSendingDestination = false
+            updateActiveRouteText()
+        }
+    }
+
+    private func updateActiveRouteText() {
+        guard hasActiveRoute else { activeRouteText = ""; return }
+        let current = routeStops[routeIndex]
+        let next = routeStops[routeIndex + 1]
+        var text = "현재: \(current.place.name) → 다음: \(next.place.name)"
+        if let location = locationManager.lastLocation {
+            let meters = location.distance(from: CLLocation(
+                latitude: current.place.latitude, longitude: current.place.longitude))
+            text += String(format: " · 경유지까지 %.1fkm", meters / 1000)
+        }
+        text += routeAutoSwitch ? " · 1km 전 자동 전환" : " · 수동 전환"
+        activeRouteText = text
+    }
+
+    /// 폰 위치가 현재 경유지 1km 이내면 다음 목적지를 자동 전송한다.
+    private func checkAutoSwitch(location: CLLocation) {
+        guard hasActiveRoute, routeAutoSwitch, !isSendingDestination else { return }
+        let current = routeStops[routeIndex]
+        let meters = location.distance(from: CLLocation(
+            latitude: current.place.latitude, longitude: current.place.longitude))
+        updateActiveRouteText()
+        if meters <= 1000 {
+            service.onLog?("경유지 1km 이내 (\(Int(meters))m), 다음 목적지 자동 전송")
+            sendNextStop()
+        }
+    }
+
+    private func recordSend(stop: StopDraft, index: Int, total: Int) {
+        let record = SendRecord(
+            groupId: routeGroupId,
+            sentAt: Date(),
+            stopIndex: index,
+            stopCount: total,
+            isWaypoint: index < total - 1,
+            autoSwitch: routeAutoSwitch,
+            purpose: routePurpose,
+            kind: stop.kind,
+            placeName: stop.place.name,
+            roadAddress: stop.place.roadAddress,
+            lotAddress: stop.place.lotAddress,
+            latitude: stop.place.latitude,
+            longitude: stop.place.longitude,
+            isClient: stop.effectiveIsClient,
+            clientName: stop.effectiveClientName
+        )
+        sendRecords.append(record)
+        Self.saveSendRecords(sendRecords)
+    }
+
+    var sendRecordsDescending: [SendRecord] {
+        sendRecords.sorted { $0.sentAt > $1.sentAt }
+    }
+
+    func deleteSendRecords(at offsets: IndexSet) {
+        let sorted = sendRecordsDescending
+        let ids = Set(offsets.map { sorted[$0].id })
+        sendRecords.removeAll { ids.contains($0.id) }
+        Self.saveSendRecords(sendRecords)
+    }
+
+    private static let sendRecordsKey = "sendRecords"
+
+    private static func loadSendRecords() -> [SendRecord] {
+        guard let data = UserDefaults.standard.data(forKey: sendRecordsKey),
+              let records = try? JSONDecoder().decode([SendRecord].self, from: data)
+        else { return [] }
+        return records
+    }
+
+    private static func saveSendRecords(_ records: [SendRecord]) {
+        if let data = try? JSONEncoder().encode(records) {
+            UserDefaults.standard.set(data, forKey: sendRecordsKey)
+        }
+    }
+
+    func makeSendRecordCSVFile() -> URL? {
+        let csv = SendRecordCSV.makeCSV(records: sendRecords)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let name = "destination-sends-\(formatter.string(from: Date())).csv"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        var data = Data([0xEF, 0xBB, 0xBF])
+        data.append(Data(csv.utf8))
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    func sendDestination(_ place: DestinationPlace, variant: TeslaBLEService.DestinationVariant) {
+        guard vin.count == 17 else { destinationStatus = "VIN은 17자리여야 합니다"; return }
+        service.saveVIN(vin)
+        isSendingDestination = true
+        destinationStatus = "전송 중..."
+        Task {
+            do {
+                try await service.sendDestination(vin: vin, place: place, variant: variant)
+                destinationStatus = "전송 완료. 차 화면에서 바로 경로가 설정되는지 확인하세요"
+            } catch {
+                destinationStatus = "전송 실패: \(error.localizedDescription)"
+                service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription)")
+            }
+            isSendingDestination = false
         }
     }
 

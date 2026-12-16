@@ -172,7 +172,7 @@ final class TeslaDispatcher {
                 let message = try UniversalMessage_RoutableMessage(serializedBytes: bytes)
                 process(message)
             } catch {
-                Log.debug("Failed to parse inbound message:", Log.errorSummary(error))
+                Log.error("Failed to parse inbound message:", Log.errorSummary(error))
                 continue
             }
         }
@@ -181,11 +181,12 @@ final class TeslaDispatcher {
     private func process(_ inbound: UniversalMessage_RoutableMessage) {
         var message = inbound
         guard let key = receiverKey(for: message) else {
+            Log.error("Inbound message dropped: no receiver key, domain=\(message.fromDestination.domain), requestUuid=\(message.requestUuid.count)B, address=\(message.toDestination.routingAddress.count)B, flags=\(message.flags)")
             return
         }
 
         guard let handler = lock.withLock({ handlers[key] }) else {
-            Log.debug("No handler for domain \(key.domain), dropping message")
+            Log.error("No handler for domain \(key.domain), dropping message")
             return
         }
 

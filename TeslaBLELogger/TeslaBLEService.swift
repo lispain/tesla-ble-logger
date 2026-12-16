@@ -38,6 +38,24 @@ final class TeslaBLEService {
     private var pollTask: Task<Void, Never>?
     private var shouldStayConnected = false
 
+    private var logObserver: NSObjectProtocol?
+
+    init() {
+        // 라이브러리 내부 오류(복호화 실패, 응답 버려짐, 프레이밍 오류 등)를 앱 로그로 끌어온다.
+        // 이전에는 이 오류들이 조용히 삼켜져서 타임아웃으로만 보였다.
+        logObserver = NotificationCenter.default.addObserver(
+            forName: .teslaBLEKeyLog, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let message = note.userInfo?["message"] as? String else { return }
+            let keywords = ["RX ", "TX ", "Decrypting", "Process response", "Framer",
+                            "dropping", "dropped", "parse inbound", "Replayed",
+                            "Session info", "Sending to domain", "Framer error"]
+            if keywords.contains(where: { message.contains($0) }) {
+                Task { @MainActor in self?.log("[라이브러리] \(message)") }
+            }
+        }
+    }
+
     private let keyAccount = "tesla-ble-private-key"
     private let vinAccount = "tesla-vin"
 
@@ -116,7 +134,7 @@ final class TeslaBLEService {
                 try await connection.connect(timeout: 20)
 
                 var configuration = TeslaVehicleConfiguration.standard
-                configuration.commandTimeout = 30
+                configuration.commandTimeout = 10
                 configuration.sessionTimeout = 30
                 let vehicle = try TeslaVehicle(
                     connector: connection,
@@ -173,36 +191,91 @@ final class TeslaBLEService {
         }
     }
 
+    enum DestinationVariant {
+        case gpsDestination(order: UInt64)
+        case gpsOnly(order: UInt64)
+        var label: String {
+            switch self {
+            case .gpsDestination(let order): return "장소명+좌표(field 106, order=\(order))"
+            case .gpsOnly(let order): return "좌표만(field 53, order=\(order))"
+            }
+        }
+    }
+
+    /// TesDrive 방식 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
+    /// 기록 중이면 기존 연결을 쓰고, 아니면 일회성으로 연결해 보낸다.
+    func sendDestination(vin: String, place: DestinationPlace, variant: DestinationVariant) async throws {
+        let payload: Data
+        switch variant {
+        case .gpsDestination(let order):
+            payload = NavigationActionEncoder.gpsDestination(
+                name: place.name, latitude: place.latitude, longitude: place.longitude, order: order)
+        case .gpsOnly(let order):
+            payload = NavigationActionEncoder.gpsOnly(
+                latitude: place.latitude, longitude: place.longitude, order: order)
+        }
+        log("목적지 BLE 전송 시작: \(place.name), \(variant.label), payload \(payload.count)B")
+        if let vehicle {
+            vehicle.flags = TeslaVehicle.defaultFlags
+            let response = try await vehicle.sendRawInfotainmentAction(payload)
+            log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
+            return
+        }
+        let connection = try BLEConnection(vin: vin.uppercased())
+        try await connection.connect(timeout: 20)
+        defer { connection.close() }
+        var configuration = TeslaVehicleConfiguration.standard
+        configuration.commandTimeout = 10
+        configuration.sessionTimeout = 30
+        let vehicle = try TeslaVehicle(
+            connector: connection, privateKey: loadOrCreateKey(), configuration: configuration)
+        try await vehicle.connect()
+        defer { vehicle.disconnect() }
+        log("BLE 연결 성공, VCSEC 세션 시작")
+        try await vehicle.startVCSECSession()
+        log("VCSEC 세션 성공, wake 전송")
+        try? await vehicle.wakeVehicle()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        log("인포테인먼트 세션 시작 (표준 nonce)")
+        try await vehicle.startInfotainmentSession()
+        log("인포테인먼트 세션 성공")
+        do { _ = try await vehicle.ping(); log("ping 성공") }
+        catch { log("ping 실패: \(error.localizedDescription)") }
+        vehicle.flags = TeslaVehicle.defaultFlags
+        let response = try await vehicle.sendRawInfotainmentAction(payload)
+        log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
+    }
+
     /// 실패할 때마다 방식을 바꿔가며 시도하고, 각 결과를 로그에 남긴다.
+    /// flags는 항상 2(응답 암호화 비트)다. 0/1은 차가 fault 28로 거부하므로 시도하지 않는다.
     private func fetchDataWithFallbacks(_ vehicle: TeslaVehicle, attempt: Int) async throws -> CarServer_VehicleData {
+        vehicle.flags = TeslaVehicle.defaultFlags
         switch attempt {
         case 0:
-            log("데이터 요청: 부분 조회, 응답 암호화 켜짐")
-            return try await Self.lightVehicleData(vehicle)
+            log("데이터 요청: 주행 상태만, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: false, drive: true, location: false)
         case 1:
-            vehicle.flags = 1
-            log("데이터 요청: 부분 조회, 응답 암호화 켜짐(재시도)")
-            return try await Self.lightVehicleData(vehicle)
+            log("데이터 요청: 충전+주행+위치, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: true, drive: true, location: true)
         case 2:
-            log("데이터 요청: 전체 조회, 응답 암호화 켜짐")
-            return try await vehicle.getVehicleData()
+            log("데이터 요청: 위치만, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: false, drive: false, location: true)
         case 3:
-            log("인포테인먼트 세션 재시작 후 부분 조회")
-            try await vehicle.startInfotainmentSession()
-            return try await Self.lightVehicleData(vehicle)
+            log("데이터 요청: 충전만, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: true, drive: false, location: false)
         default:
-            log("데이터 요청: 부분 조회 재시도")
-            return try await Self.lightVehicleData(vehicle)
+            log("데이터 요청: 주행 상태만 재시도(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: false, drive: true, location: false)
         }
     }
 
     /// 필요한 항목만 요청한다.
-    private static func lightVehicleData(_ vehicle: TeslaVehicle) async throws -> CarServer_VehicleData {
+    private static func vehicleData(_ vehicle: TeslaVehicle, charge: Bool, drive: Bool, location: Bool) async throws -> CarServer_VehicleData {
         var action = CarServer_VehicleAction()
         var getData = CarServer_GetVehicleData()
-        getData.getChargeState = CarServer_GetChargeState()
-        getData.getDriveState = CarServer_GetDriveState()
-        getData.getLocationState = CarServer_GetLocationState()
+        if charge { getData.getChargeState = CarServer_GetChargeState() }
+        if drive { getData.getDriveState = CarServer_GetDriveState() }
+        if location { getData.getLocationState = CarServer_GetLocationState() }
         action.getVehicleData = getData
         let response = try await vehicle.sendVehicleAction(action)
         guard case .vehicleData(let data) = response.responseMsg else {

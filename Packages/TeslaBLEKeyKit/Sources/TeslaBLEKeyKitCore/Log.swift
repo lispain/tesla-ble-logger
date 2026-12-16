@@ -67,7 +67,7 @@ public enum Log {
             }
             logger.log(level: osLevel, "\(formatted, privacy: .public)")
 #endif
-            if level.rawValue >= LogLevel.error.rawValue {
+            do {
                 NotificationCenter.default.post(
                     name: .teslaBLEKeyLog,
                     object: nil,

@@ -5,6 +5,7 @@ import Foundation
 final class LocationManager: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private(set) var lastLocation: CLLocation?
+    var onLocation: ((CLLocation) -> Void)?
 
     override init() {
         super.init()
@@ -29,5 +30,6 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         lastLocation = locations.last
+        if let location = locations.last { onLocation?(location) }
     }
 }

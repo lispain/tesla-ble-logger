@@ -34,7 +34,9 @@ public enum TeslaClosure: Sendable, Equatable {
 }
 
 public final class TeslaVehicle {
-    public static let defaultFlags = UInt32(UniversalMessage_Flags.flagEncryptResponse.rawValue)
+    // flags는 비트마스크다. FLAG_ENCRYPT_RESPONSE(=1)는 비트 위치이므로 값은 1<<1=2.
+    // 0이나 1로 보내면 차가 fault 28(REQUIRES_RESPONSE_ENCRYPTION)로 거부한다.
+    public static let defaultFlags = UInt32(1 << UniversalMessage_Flags.flagEncryptResponse.rawValue)
     
     public var flags: UInt32
     public let vin: String
@@ -83,7 +85,16 @@ public final class TeslaVehicle {
         var carAction = CarServer_Action()
         carAction.vehicleAction = action
         let bytes = try carAction.serializedData()
-        return try await getInfotainmentResult(payload: bytes, auth: connector.preferredAuthMethod.internalAuthMethod)
+        // 인포테인먼트는 AES-GCM 암호화 세션이 필요하다. HMAC으로 보내면
+        // 데이터 요청이 fault 28(REQUIRES_RESPONSE_ENCRYPTION)로 거부될 수 있다.
+        return try await getInfotainmentResult(payload: bytes, auth: .gcm)
+    }
+
+    /// vendored proto에 없는 VehicleAction 필드(예: 내비게이션 106/53)를
+    /// 직접 인코딩한 CarServer.Action 바이트로 보낸다. AES-GCM 암호화 사용.
+    @discardableResult
+    public func sendRawInfotainmentAction(_ payload: Data) async throws -> CarServer_Response {
+        return try await getInfotainmentResult(payload: payload, auth: .gcm)
     }
 
     private func getInfotainmentResult(
