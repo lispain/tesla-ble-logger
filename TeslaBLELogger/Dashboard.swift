@@ -100,7 +100,7 @@ struct DashboardView: View {
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
-    /// 파란 안내 박스를 펼쳐 경로상 분기 지점 목록을 보는 중인지.
+    /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
     @State private var routePanelExpanded = false
     /// P로 바꾼 시각. 5분이 지나면 경로 안내를 지운다(앱 재실행 뒤에도 이어지게 저장).
     @AppStorage("guidanceParkedAt") private var guidanceParkedAt = 0.0
@@ -341,19 +341,22 @@ struct DashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
-    // MARK: 경로 상세 (분기 지점만 — 휴게소는 목록에서 제외)
-    /// 상세안내에는 휴게소를 빼고, 실제로 방향 선택이 필요한 분기 지점만 남긴다.
-    /// 같은 분기점의 중복 안내는 첫 항목만 보여 준다.
-    private func branchTimelineItems(_ guide: RouteGuide) -> [RouteTimelineItem] {
+    // MARK: 경로 상세 (분기 지점 · 휴게소 · 충전기)
+    /// 휴게소 안내는 그대로 두고, 그 외에는 실제로 방향 선택이 필요한
+    /// 분기 지점만 남겨 목록이 너무 길어지지 않게 한다.
+    /// 같은 지점의 중복 안내는 첫 항목만 보여 준다.
+    private func detailTimelineItems(_ guide: RouteGuide) -> [RouteTimelineItem] {
         let branchWords = ["분기", "JC", "IC", "나들목", "갈림", "진출", "출구",
                            "교차로", "삼거리", "사거리", "오거리",
                            "좌회전", "우회전", "유턴", "로터리"]
         var seenTitles = Set<String>()
         return guide.timeline.filter { item in
-            guard item.kind == .junction else { return false }
             let text = item.title + " " + item.subtitle
-            guard !text.contains("휴게소") else { return false }
-            guard branchWords.contains(where: { text.contains($0) }) else { return false }
+            // 휴게소는 충전기 정보까지 기존 표시 그대로 유지한다.
+            if item.kind != .restArea {
+                guard item.kind == .junction else { return false }
+                guard branchWords.contains(where: { text.contains($0) }) else { return false }
+            }
             let key = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard seenTitles.insert(key).inserted else { return false }
             return true
@@ -361,20 +364,27 @@ struct DashboardView: View {
     }
 
     private func routeDetailPanel(_ guide: RouteGuide) -> some View {
-        let items = branchTimelineItems(guide)
+        let items = detailTimelineItems(guide)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("경로 상세")
                     .font(.system(size: 13, weight: .heavy))
                     .foregroundStyle(DriveTheme.textPrimary)
                 Spacer(minLength: 8)
+                if !guide.restInfoNote.isEmpty {
+                    Text(guide.restInfoNote)
+                        .font(.system(size: 10))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 8)
 
             if items.isEmpty {
-                Text("앞으로 방향을 정해야 할 분기 지점이 없어요")
+                Text("경로를 받아오면 분기점과 휴게소가 여기에 보여요")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .padding(.horizontal, 16)
@@ -394,6 +404,28 @@ struct DashboardView: View {
                 .padding(.bottom, 4)
             }
 
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 3) {
+                        ChargerTypeBadge(connector: .nacs, count: nil)
+                        Text("NACS")
+                    }
+                    HStack(spacing: 3) {
+                        ChargerTypeBadge(connector: .combo, count: nil)
+                        Text("DC콤보")
+                    }
+                    Text("사용가능/전체")
+                    Spacer(minLength: 0)
+                }
+                if dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                    Text("설정에서 공공데이터포털 키를 넣으면 휴게소별 실시간 충전 기수가 나와요")
+                }
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(DriveTheme.textTertiary)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DriveTheme.card)
