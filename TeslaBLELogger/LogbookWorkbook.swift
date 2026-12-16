@@ -266,6 +266,7 @@ public enum LogbookWorkbook {
                 let existingClientKm = numericCellValue(result, ref: "G\(rowNumber)") ?? 0
                 let existingDestKm = numericCellValue(result, ref: "J\(rowNumber)") ?? 0
                 totalKm += Int((existingClientKm + existingDestKm).rounded())
+                result = setRowHeight(result, rowNumber: rowNumber, height: outingRowHeight)
                 continue
             }
             if row != nil, day <= dayCount {
@@ -313,6 +314,10 @@ public enum LogbookWorkbook {
             totalKm += rowTotal
             result = setCell(result, ref: "L\(rowNumber)", value: .formula(cached: rowTotal, fallback: "G\(rowNumber)+J\(rowNumber)"))
             result = setCell(result, ref: "M\(rowNumber)", value: .formula(cached: 0, fallback: "H\(rowNumber)+K\(rowNumber)"))
+
+            // 외근 값(C~K)이 있는 날은 행 높이 24.75, 비어 있는 날은 13.5.
+            let height = dayRowHasContent(result, rowNumber: rowNumber) ? outingRowHeight : emptyRowHeight
+            result = setRowHeight(result, rowNumber: rowNumber, height: height)
         }
 
         // 제목(A1)과 총 외근횟수(B36, B36:D36 병합 셀의 문자열).
@@ -332,6 +337,21 @@ public enum LogbookWorkbook {
         }
 
         return result
+    }
+
+    private static let outingRowHeight = "24.75"
+    private static let emptyRowHeight = "13.5"
+
+    /// 날짜 행(`<row r="...">`)의 높이(`ht`)와 사용자 지정 높이 플래그를 맞춘다.
+    private static func setRowHeight(_ xml: String, rowNumber: Int, height: String) -> String {
+        let pattern = "<row r=\"\(rowNumber)\"(?:\\s[^>]*)?/?>"
+        guard let match = LogbookXML.firstMatch(pattern, in: xml) else {
+            return xml
+        }
+        var tag = LogbookXML.substring(xml, match.range)
+        tag = LogbookXML.setAttr(tag, "ht", height)
+        tag = LogbookXML.setAttr(tag, "customHeight", "1")
+        return LogbookXML.replacing(xml, range: match.range, with: tag)
     }
 
     /// 날짜 행의 입력 칸(C~K, 수식 칸 L/M 제외)에 이미 값이 적혀 있는지 본다.
