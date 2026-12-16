@@ -499,7 +499,7 @@ struct DestinationView: View {
             .sheet(item: $csvFile) { file in ShareSheet(items: [file.url]) }
             .onAppear { model.startLocationForDestination() }
         }
-        .preferredColorScheme(.light)
+        .environment(\.colorScheme, .light)
     }
 
     // MARK: - 집/회사

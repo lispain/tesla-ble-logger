@@ -653,7 +653,7 @@ struct LogbookView: View {
                 refresh()
             }
         }
-        .preferredColorScheme(.light)
+        .environment(\.colorScheme, .light)
     }
 
     private func refresh() {

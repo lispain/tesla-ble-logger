@@ -144,7 +144,7 @@ struct DashboardView: View {
                 .padding(.horizontal, 20).padding(.vertical, 12)
             }
         }
-        .preferredColorScheme(.dark)
+        .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
         .onChange(of: model.lastSample?.date) { _ in
             guard let sample = model.lastSample else { return }
