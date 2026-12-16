@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 #if canImport(ActivityKit)
 import ActivityKit
 #endif
@@ -37,51 +38,169 @@ final class SpeedLimitService: ObservableObject {
 }
 
 #if canImport(ActivityKit)
+/// 다른 앱 위 표시(Live Activity) 관리자.
+/// 예전에는 DashboardView 구조체 안에 있어서 화면이 다시 그려질 때마다
+/// activity 참조가 끊길 수 있었고, P에서는 시작 자체를 안 했으며,
+/// 시작 실패를 try?로 조용히 버려서 이유를 알 수 없었다.
+/// 이제 싱글턴으로 두고 목적지 전송 성공/주행 시작 양쪽에서 시작을 시도하며,
+/// 실패 이유는 로그와 설정 화면 상태에 남긴다.
 @MainActor
-final class LiveActivityManager {
+final class LiveActivityManager: ObservableObject {
+    static let shared = LiveActivityManager()
+    @Published private(set) var statusText = "아직 시작 안 함"
+    var onLog: ((String) -> Void)?
+
     private var activity: Activity<DriveLogActivityAttributes>?
     private var lastUpdate: Date = .distantPast
     private var lastAlertKey = ""
+    private var lastState: DriveLogActivityAttributes.ContentState?
+    private var destinationName = ""
+    private var parkedSince: Date?
+    private var lastLoggedBlock = ""
+
+    private func log(_ message: String) { onLog?(message) }
+    private func logBlockOnce(_ key: String, _ message: String) {
+        statusText = message
+        guard lastLoggedBlock != key else { return }
+        lastLoggedBlock = key
+        log("라이브 액티비티: \(message)")
+    }
+
+    /// 목적지 전송 성공·설정 테스트처럼 앱이 앞에 있을 때 시작한다.
+    /// Live Activity는 백그라운드에서 새로 시작할 수 없어서 이 시점이 중요하다.
+    func start(destination: String, sample: VehicleSample?, reason: String) {
+        if !destination.isEmpty { destinationName = destination }
+        parkedSince = nil
+        var state = lastState ?? DriveLogActivityAttributes.ContentState(
+            speedKmh: 0, gear: "-", batteryPercent: 0, rangeKm: 0,
+            destination: destinationName, minutesToArrival: 0, kmToArrival: 0,
+            speedLimitKmh: 0)
+        if let sample { state = merged(state: state, sample: sample) }
+        if !destinationName.isEmpty { state.destination = destinationName }
+        ensure(state: state, reason: reason, force: true)
+    }
+
     func update(sample: VehicleSample, speedLimit: Int?, guide: RouteGuide?, camera: CameraAlert?) {
-        guard #available(iOS 16.1, *), ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let arrival: String
+        if let guide, !guide.destinationName.isEmpty { destinationName = guide.destinationName }
+        if let route = sample.routeDestination, !route.isEmpty, destinationName.isEmpty {
+            destinationName = route
+        }
+        var state = merged(state: lastState, sample: sample)
+        if let speedLimit { state.speedLimitKmh = speedLimit }
         if let guide {
             let f = DateFormatter(); f.dateFormat = "HH:mm"
-            arrival = f.string(from: Date().addingTimeInterval(guide.durationSec))
-        } else { arrival = "" }
-        let state = DriveLogActivityAttributes.ContentState(
-            speedKmh: Int(sample.speedKmh ?? 0), gear: sample.gear.label,
-            batteryPercent: sample.batteryPercent ?? 0, rangeKm: Int(sample.rangeKm ?? 0),
-            destination: guide?.destinationName ?? sample.routeDestination ?? "",
-            minutesToArrival: guide.map { Int($0.durationSec / 60) } ?? Int(sample.routeMinutesToArrival ?? 0),
-            kmToArrival: guide.map { $0.remainingM / 1000 } ?? sample.routeKmToArrival ?? 0,
-            speedLimitKmh: speedLimit ?? 0,
-            nextGuidance: guide?.nextGuidance ?? "",
-            nextDistanceM: guide.map { Int($0.nextDistanceM) } ?? 0,
-            arrivalTimeText: arrival,
-            cameraName: camera?.name ?? "",
-            cameraDistanceM: camera.map { Int($0.distanceM) } ?? 0,
-            cameraLimitKmh: camera?.limitKmh ?? 0,
-            cameraOverSpeed: camera?.isOverSpeed ?? false)
+            state.destination = guide.destinationName
+            state.minutesToArrival = Int(guide.durationSec / 60)
+            state.kmToArrival = guide.remainingM / 1000
+            state.nextGuidance = guide.nextGuidance
+            state.nextDistanceM = Int(guide.nextDistanceM)
+            state.arrivalTimeText = f.string(from: Date().addingTimeInterval(guide.durationSec))
+        }
+        if let camera {
+            state.cameraName = camera.name
+            state.cameraDistanceM = Int(camera.distanceM)
+            state.cameraLimitKmh = camera.limitKmh ?? 0
+            state.cameraOverSpeed = camera.isOverSpeed
+        } else if camera == nil, guide != nil {
+            state.cameraName = ""; state.cameraDistanceM = 0
+            state.cameraLimitKmh = 0; state.cameraOverSpeed = false
+        }
+        if !destinationName.isEmpty, state.destination.isEmpty {
+            state.destination = destinationName
+        }
+
         if sample.gear == .park {
-            if let activity {
-                Task { await activity.end(nil, dismissalPolicy: .immediate) }
-                self.activity = nil
+            // 목적지가 있으면 P에서도 바로 지우지 않는다. 전송 직후 홈으로 나가도
+            // 떠 있어야 하고, 5분 이상 주차하면 그때 종료한다.
+            if destinationName.isEmpty {
+                end(reason: "P·목적지 없음")
+            } else {
+                if parkedSince == nil { parkedSince = Date() }
+                if let parkedSince, Date().timeIntervalSince(parkedSince) >= 300 {
+                    destinationName = ""
+                    end(reason: "P 5분 경과")
+                    return
+                }
+                ensure(state: state, reason: "목적지 유지 중", force: false)
             }
             return
         }
+        if sample.gear.isDriving { parkedSince = nil }
         // Live Activity 갱신 예산 보호: 평소 4초 간격, 단속 경고 변화는 즉시.
         let alertKey = "\(state.cameraName)|\(state.cameraOverSpeed)|\(state.nextGuidance)"
         let urgent = alertKey != lastAlertKey
-        guard urgent || Date().timeIntervalSince(lastUpdate) >= 4 else { return }
-        lastUpdate = Date(); lastAlertKey = alertKey
-        if let activity {
-            Task { await activity.update(ActivityContent(state: state, staleDate: nil)) }
-        } else if sample.gear.isDriving {
-            activity = try? Activity.request(
-                attributes: DriveLogActivityAttributes(title: "드라이브로그"),
-                content: ActivityContent(state: state, staleDate: nil))
+        guard activity == nil || urgent || Date().timeIntervalSince(lastUpdate) >= 4 else { return }
+        lastAlertKey = alertKey
+        ensure(state: state, reason: sample.gear.isDriving ? "주행 중" : "차량 데이터", force: activity == nil)
+    }
+
+    private func merged(state: DriveLogActivityAttributes.ContentState?,
+                        sample: VehicleSample) -> DriveLogActivityAttributes.ContentState {
+        var state = state ?? DriveLogActivityAttributes.ContentState(
+            speedKmh: 0, gear: "-", batteryPercent: 0, rangeKm: 0,
+            destination: "", minutesToArrival: 0, kmToArrival: 0, speedLimitKmh: 0)
+        state.speedKmh = Int(sample.speedKmh ?? Double(state.speedKmh))
+        state.gear = sample.gear.label
+        if let battery = sample.batteryPercent { state.batteryPercent = battery }
+        if let range = sample.rangeKm { state.rangeKm = Int(range) }
+        if state.destination.isEmpty, let route = sample.routeDestination {
+            state.destination = route
         }
+        if let minutes = sample.routeMinutesToArrival { state.minutesToArrival = Int(minutes) }
+        if let km = sample.routeKmToArrival { state.kmToArrival = km }
+        return state
+    }
+
+    private func ensure(state: DriveLogActivityAttributes.ContentState, reason: String, force: Bool) {
+        guard #available(iOS 16.1, *) else {
+            logBlockOnce("ios", "iOS 16.1 이상에서만 표시돼요")
+            return
+        }
+        // 앱 재실행·화면 재생성 뒤에도 이미 떠 있는 활동을 이어받는다.
+        if activity == nil {
+            activity = Activity<DriveLogActivityAttributes>.activities.first {
+                $0.activityState == .active || $0.activityState == .stale
+            }
+            if activity != nil { log("라이브 액티비티: 기존 표시 이어받음") }
+        }
+        lastState = state
+        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(15 * 60))
+        if let activity {
+            lastUpdate = Date()
+            Task { await activity.update(content) }
+            statusText = "표시 중 (\(reason))"
+            return
+        }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            logBlockOnce("disabled", "실시간 현황이 꺼져 있어요. 설정 > 드라이브로그 > 실시간 현황을 허용해 주세요")
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else {
+            logBlockOnce("background", "백그라운드에서는 새로 시작할 수 없어요. 앱을 연 상태에서 목적지를 보내면 시작돼요")
+            return
+        }
+        do {
+            activity = try Activity.request(
+                attributes: DriveLogActivityAttributes(title: "드라이브로그"),
+                content: content)
+            lastUpdate = Date()
+            lastLoggedBlock = ""
+            statusText = "표시 중 (\(reason))"
+            log("라이브 액티비티: 시작 성공 (\(reason))")
+        } catch {
+            logBlockOnce("request-\(error.localizedDescription)",
+                         "시작 실패: \(error.localizedDescription)")
+        }
+    }
+
+    private func end(reason: String) {
+        guard let activity else { return }
+        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        self.activity = nil
+        lastState = nil
+        parkedSince = nil
+        statusText = "종료됨 (\(reason))"
+        log("라이브 액티비티: 종료 (\(reason))")
     }
 }
 #endif
@@ -95,7 +214,7 @@ struct DashboardView: View {
     @StateObject private var kakaoSafety = KakaoSafetyService()
     @StateObject private var routeGuide = RouteGuideService()
     #if canImport(ActivityKit)
-    private let liveActivity = LiveActivityManager()
+    private let liveActivity = LiveActivityManager.shared
     #endif
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10

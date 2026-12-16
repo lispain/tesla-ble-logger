@@ -114,6 +114,9 @@ final class AppModel: ObservableObject {
                 self.handleFinalizedLeg(leg)
             }
             self.isRecordingTrip = self.recorder.isRecording
+            #if canImport(ActivityKit)
+            LiveActivityManager.shared.update(sample: sample, speedLimit: nil, guide: nil, camera: nil)
+            #endif
         }
         logText = logStore.text
         service.onLog = { [weak self] message in
@@ -121,6 +124,11 @@ final class AppModel: ObservableObject {
             self.logStore.add(message)
             self.logText = self.logStore.text
         }
+        #if canImport(ActivityKit)
+        LiveActivityManager.shared.onLog = { [weak self] message in
+            self?.appendLog(message)
+        }
+        #endif
         homeName = UserDefaults.standard.string(forKey: "homeName") ?? homeName
         homeAddress = UserDefaults.standard.string(forKey: "homeAddress") ?? ""
         homeLatitudeText = UserDefaults.standard.string(forKey: "homeLatitude") ?? ""
@@ -326,6 +334,10 @@ final class AppModel: ObservableObject {
                 try await service.sendDestination(
                     vin: vin, place: stop.place, variant: preferredDestinationVariant)
                 recordSend(stop: stop, index: index, total: total)
+                #if canImport(ActivityKit)
+                LiveActivityManager.shared.start(destination: stop.place.name,
+                                                 sample: lastSample, reason: "목적지 전송")
+                #endif
                 if index < total - 1 {
                     destinationStatus = routeAutoSwitch
                         ? "\(stop.place.name) 전송 완료. 1km 전에 다음 목적지를 자동 전송해요"
@@ -448,6 +460,10 @@ final class AppModel: ObservableObject {
             do {
                 try await service.sendDestination(vin: vin, place: place, variant: variant)
                 destinationStatus = "전송 완료. 차 화면에서 바로 경로가 설정되는지 확인하세요"
+                #if canImport(ActivityKit)
+                LiveActivityManager.shared.start(destination: place.name,
+                                                 sample: lastSample, reason: "목적지 전송")
+                #endif
             } catch {
                 destinationStatus = "전송 실패: \(error.localizedDescription)"
                 service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription)")

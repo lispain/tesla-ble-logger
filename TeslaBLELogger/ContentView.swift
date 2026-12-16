@@ -37,6 +37,9 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     @AppStorage(DriveSettingsKey.googlePlacesKey) private var googlePlacesKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
+    #if canImport(ActivityKit)
+    @ObservedObject private var liveActivity = LiveActivityManager.shared
+    #endif
 
     @State private var logFile: IdentifiableURL?
     @State private var showPairing = false
@@ -316,7 +319,17 @@ struct SettingsView: View {
                     DriveBadge(text: "라이브 액티비티", background: DriveTheme.cardRaised,
                                foreground: DriveTheme.textSecondary)
                 }
-                Text("주행 중 홈이나 다른 앱으로 나가도 잠금화면·다이내믹 아일랜드에 속도, 기어, 배터리, 목적지 안내와 단속 경고가 떠요. 안 뜨면 아이폰 설정 > 드라이브로그 > 실시간 현황을 허용해 주세요. 앱을 강제 종료하거나 P에 넣으면 사라집니다.")
+                #if canImport(ActivityKit)
+                Text("상태: \(liveActivity.statusText)")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Button("지금 표시해 보기") {
+                    liveActivity.start(destination: "표시 테스트", sample: model.lastSample,
+                                       reason: "설정 테스트")
+                }
+                .font(.system(size: 15, weight: .bold))
+                #endif
+                Text("목적지를 보내거나 주행을 시작하면 홈·다른 앱·잠금화면에 속도, 기어, 배터리, 목적지 안내와 단속 경고가 떠요. 안 뜨면 위 상태와 아이폰 설정 > 드라이브로그 > 실시간 현황 허용을 확인해 주세요. 앱을 강제 종료하면 사라지고, P로 5분 이상 주차하면 종료돼요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             }
