@@ -25,19 +25,30 @@ final class TripRecorder {
     private var lastSpeedingEventAt: Date?
 
     private let legsFileURL: URL
+    private let inProgressFileURL: URL
+    /// 기어를 못 받을 때 위치 이동으로 판정하기 위한 정지 기준점/시각.
+    private var stationaryAnchor: VehicleSample?
+    private var stationarySince: Date?
+    private var lastInProgressSavedAt: Date?
+    var onLog: ((String) -> Void)?
 
     init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         legsFileURL = documents.appendingPathComponent("trip-legs.json")
+        inProgressFileURL = documents.appendingPathComponent("trip-in-progress.json")
         loadLegs()
+        restoreInProgressTrip()
     }
 
     /// 샘플 하나를 처리한다. 구간이 새로 확정되면 그 구간을 반환한다.
+    /// 기어 데이터를 못 받는 경우(fault 25 등 gear=unknown)에는 위치 이동/속도로
+    /// 시작·종료를 판정하는 폴백을 쓴다. 기어만 믿으면 구간이 통째로 사라진다.
     @discardableResult
     func handle(_ sample: VehicleSample) -> TripLeg? {
         defer { lastSample = sample }
 
         if sample.gear == .park {
+            stationaryAnchor = sample
             if isRecording {
                 if parkedSince == nil { parkedSince = sample.date }
                 if let parkedSince, sample.date.timeIntervalSince(parkedSince) >= 60 {
@@ -49,20 +60,69 @@ final class TripRecorder {
             return nil
         }
 
-        if sample.gear == .unknown {
-            if isRecording { accumulate(sample) }
+        if sample.gear.isDriving {
+            stationaryAnchor = nil
+            stationarySince = nil
+            if !isRecording {
+                startTrip(firstDrivingSample: sample)
+            } else {
+                parkedSince = nil
+            }
+            accumulate(sample)
+            saveInProgressTrip(sample: sample)
             return nil
         }
-        guard sample.gear.isDriving else { return nil }
 
+        // gear unknown/neutral: 위치 이동 폴백.
+        let speed = derivedSpeedKmh(sample)
         if !isRecording {
-            startTrip(firstDrivingSample: sample)
-        } else {
-            // 주차 대기 중 다시 출발하면 같은 구간으로 계속 기록한다.
-            parkedSince = nil
+            if stationaryAnchor == nil { stationaryAnchor = sample }
+            let movedM = distanceMeters(from: stationaryAnchor, to: sample) ?? 0
+            if (speed ?? 0) >= 5 || movedM >= 100 {
+                onLog?("구간 기록 폴백: 기어 없이 위치 이동으로 구간 시작 (이동 \(Int(movedM))m)")
+                startTrip(firstDrivingSample: sample)
+                gpsDistanceKm += movedM / 1000.0
+                accumulate(sample)
+                saveInProgressTrip(sample: sample, force: true)
+            } else if movedM < 30 {
+                // 정지 상태가 이어지면 기준점을 최신 위치로 갱신한다.
+                stationaryAnchor = sample
+                lastParkedSample = sample
+            }
+            return nil
         }
         accumulate(sample)
+        saveInProgressTrip(sample: sample)
+        let movedFromAnchor = distanceMeters(from: stationaryAnchor, to: sample) ?? 999
+        if (speed ?? 0) < 1 {
+            if stationarySince == nil || movedFromAnchor > 50 {
+                stationarySince = sample.date
+                stationaryAnchor = sample
+            }
+            if let stationarySince, sample.date.timeIntervalSince(stationarySince) >= 60 {
+                onLog?("구간 기록 폴백: 기어 없이 60초 정지로 구간 종료")
+                return finishTrip(endSample: sample, endDate: stationarySince)
+            }
+        } else {
+            stationarySince = nil
+            stationaryAnchor = nil
+        }
         return nil
+    }
+
+    /// 샘플 속도, 없으면 직전 샘플과의 위치 차이로 속도를 추정한다.
+    private func derivedSpeedKmh(_ sample: VehicleSample) -> Double? {
+        if let speed = sample.speedKmh { return speed }
+        guard let previous = lastSample,
+              let meters = distanceMeters(from: previous, to: sample) else { return nil }
+        let dt = sample.date.timeIntervalSince(previous.date)
+        guard dt > 0.5, dt < 60 else { return nil }
+        return meters / dt * 3.6
+    }
+
+    private func distanceMeters(from a: VehicleSample?, to b: VehicleSample) -> Double? {
+        guard let a, let la = location(from: a), let lb = location(from: b) else { return nil }
+        return lb.distance(from: la)
     }
 
     /// 연결이 끊기거나 앱이 종료될 때 진행 중 구간을 확정한다.
@@ -143,6 +203,8 @@ final class TripRecorder {
         isRecording = false
         parkedSince = nil
         tripStart = nil
+        stationarySince = nil
+        try? FileManager.default.removeItem(at: inProgressFileURL)
         lastParkedSample = endSample
 
         let endAt = endDate ?? endSample.date
@@ -188,6 +250,63 @@ final class TripRecorder {
     private func location(from sample: VehicleSample) -> CLLocation? {
         guard let latitude = sample.latitude, let longitude = sample.longitude else { return nil }
         return CLLocation(latitude: latitude, longitude: longitude)
+    }
+
+    // MARK: - 진행 중 구간 저장/복원 (앱이 죽어도 구간이 사라지지 않게)
+
+    private struct InProgressTrip: Codable {
+        var startAt: Date
+        var startLatitude: Double?
+        var startLongitude: Double?
+        var startOdometerKm: Double?
+        var startBattery: Int?
+        var lastAt: Date
+        var lastLatitude: Double?
+        var lastLongitude: Double?
+        var lastOdometerKm: Double?
+        var lastBattery: Int?
+        var gpsDistanceKm: Double
+    }
+
+    private func saveInProgressTrip(sample: VehicleSample, force: Bool = false) {
+        guard isRecording, let start = tripStart else { return }
+        if !force, let last = lastInProgressSavedAt,
+           sample.date.timeIntervalSince(last) < 5 { return }
+        lastInProgressSavedAt = sample.date
+        let state = InProgressTrip(
+            startAt: start.date, startLatitude: start.latitude,
+            startLongitude: start.longitude, startOdometerKm: start.odometerKm,
+            startBattery: start.batteryPercent, lastAt: sample.date,
+            lastLatitude: sample.latitude, lastLongitude: sample.longitude,
+            lastOdometerKm: sample.odometerKm, lastBattery: sample.batteryPercent,
+            gpsDistanceKm: gpsDistanceKm)
+        if let data = try? JSONEncoder().encode(state) {
+            try? data.write(to: inProgressFileURL, options: .atomic)
+        }
+    }
+
+    /// 앱 재시작 시 진행 중이던 구간이 남아 있으면 마지막 샘플 기준으로 확정한다.
+    private func restoreInProgressTrip() {
+        guard let data = try? Data(contentsOf: inProgressFileURL),
+              let state = try? JSONDecoder().decode(InProgressTrip.self, from: data)
+        else { return }
+        try? FileManager.default.removeItem(at: inProgressFileURL)
+        let duration = state.lastAt.timeIntervalSince(state.startAt)
+        var distanceKm = state.gpsDistanceKm
+        if let startOdo = state.startOdometerKm, let endOdo = state.lastOdometerKm,
+           endOdo >= startOdo {
+            distanceKm = endOdo - startOdo
+        }
+        guard duration >= 30, distanceKm >= 0.1 else { return }
+        legs.append(TripLeg(
+            id: UUID(), vehicleName: vehicleName,
+            startAt: state.startAt, endAt: state.lastAt,
+            startLatitude: state.startLatitude, startLongitude: state.startLongitude,
+            endLatitude: state.lastLatitude, endLongitude: state.lastLongitude,
+            distanceKm: distanceKm, startBattery: state.startBattery,
+            endBattery: state.lastBattery, energyKwh: nil,
+            rapidAccelCount: 0, rapidDecelCount: 0, speedingCount: 0))
+        saveLegs()
     }
 
     private func loadLegs() {

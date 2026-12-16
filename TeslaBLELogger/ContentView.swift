@@ -365,7 +365,7 @@ struct SettingsView: View {
                 }
                 DriveHairline()
                 DriveToggleRow(title: "구글 드라이브 백업",
-                               subtitle: "주행 확정 시 드라이브로그/주행기록 CSV·차계부 엑셀 자동 업데이트 (연결은 주행기록 탭에서)",
+                               subtitle: "앱 시작·주행 확정·분류 수정 시 드라이브로그/주행기록 CSV·차계부 엑셀 자동 업데이트 (연결은 주행기록 탭에서)",
                                isOn: $googleDriveAutoBackup)
             }
         }

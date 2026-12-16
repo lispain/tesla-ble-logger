@@ -104,6 +104,8 @@ final class LogbookStore: ObservableObject {
     @Published var legs: [LogbookLeg] = []
     @Published var dayLogs: [DayLog] = []
     @Published var statusText: String = ""
+    /// 분류·수정·확정·삭제가 일어날 때 날짜키와 함께 알린다(드라이브 백업 트리거).
+    var onMutate: ((String?) -> Void)?
 
     private let stateURL: URL
 
@@ -315,11 +317,14 @@ final class LogbookStore: ObservableObject {
         legs[index] = edited
         autoRegister(dateKey: edited.dateKey)
         save()
+        onMutate?(edited.dateKey)
     }
 
     func deleteLeg(id: UUID) {
+        let dateKey = legs.first(where: { $0.id == id })?.dateKey
         legs.removeAll { $0.id == id }
         save()
+        onMutate?(dateKey)
     }
 
     /// 중간 정차로 쪼개진 구간들을 하나로 합친다. 계산과 CSV에서 한 구간으로 취급한다.
@@ -330,6 +335,7 @@ final class LogbookStore: ObservableObject {
             legs[index].mergedGroupId = groupId
         }
         save()
+        onMutate?(legs.first(where: { ids.contains($0.id) })?.dateKey)
     }
 
     func unmergeLeg(id: UUID) {
@@ -338,6 +344,7 @@ final class LogbookStore: ObservableObject {
             legs[index].mergedGroupId = nil
         }
         save()
+        onMutate?(nil)
     }
 
     /// 합친 구간을 하나로 접은 목록. 계산/CSV용.
@@ -456,11 +463,14 @@ final class LogbookStore: ObservableObject {
         }
         dayLogs.sort { $0.dateKey < $1.dateKey }
         save()
+        onMutate?(edited.dateKey)
     }
 
     func deleteDayLog(id: UUID) {
+        let dateKey = dayLogs.first(where: { $0.id == id })?.dateKey
         dayLogs.removeAll { $0.id == id }
         save()
+        onMutate?(dateKey)
     }
 
     // MARK: 월별 CSV (공간 백업 형식 11열, 분류 포함)
@@ -535,25 +545,35 @@ final class LogbookStore: ObservableObject {
                 (index < row.count ? row[index] : "").trimmingCharacters(in: .whitespaces)
             }.joined(separator: "\u{1F}")
         }
-        var seen = Set(existingRows.dropFirst().map(rowKey))
-        var appended: [String] = []
+        // 같은 키(시작 일시)의 기존 행은 새 내용으로 갱신한다. 분류 수정이
+        // 백업 파일에 반영되지 않던 문제 방지. 새 행은 뒤에 붙이고,
+        // 새 CSV에 없는 기존 행은 그대로 보존한다.
+        var rows = Array(existingRows.dropFirst())
+        var indexByKey: [String: Int] = [:]
+        for (index, row) in rows.enumerated() { indexByKey[rowKey(row)] = index }
+        var changed = 0
         for row in newRows.dropFirst() {
             if row.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) { continue }
             let key = rowKey(row)
-            if seen.contains(key) { continue }
-            seen.insert(key)
-            appended.append(row.map(escapeCSV).joined(separator: ","))
+            if let index = indexByKey[key] {
+                if rows[index] != row {
+                    rows[index] = row
+                    changed += 1
+                }
+            } else {
+                indexByKey[key] = rows.count
+                rows.append(row)
+                changed += 1
+            }
         }
-        guard !appended.isEmpty else {
+        guard changed > 0 else {
             return (existingText, 0, true)
         }
-        var text = existingText
         let lineEnding = existingText.contains("\r\n") ? "\r\n" : "\n"
-        if !text.hasSuffix("\n") && !text.hasSuffix("\r") {
-            text += lineEnding
-        }
-        text += appended.joined(separator: lineEnding) + lineEnding
-        return (text, appended.count, true)
+        let allRows = [existingHeader] + rows
+        let text = allRows.map { $0.map(escapeCSV).joined(separator: ",") }
+            .joined(separator: lineEnding) + lineEnding
+        return (text, changed, true)
     }
 
     /// 기존 공간 CSV(11열)나 TesDrive 형식 CSV(17열)를 가져와 이어 쓴다.
@@ -1572,7 +1592,7 @@ struct LogbookView: View {
                     .foregroundStyle(drive.isConnected ? DriveTheme.green : DriveTheme.textSecondary)
             }
             if drive.isConnected {
-                Text("자동 백업 중이에요. 구간이 확정될 때마다 주행기록 CSV와 차계부 엑셀이 드라이브에 업데이트돼요.")
+                Text("자동 백업 중이에요. 앱 시작·구간 확정·분류 수정 때마다 주행기록 CSV와 차계부 엑셀이 드라이브에 업데이트돼요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             } else {

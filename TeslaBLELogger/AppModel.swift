@@ -68,6 +68,7 @@ final class AppModel: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var backupQueue: Task<Void, Never>?
+    private var lastLaunchBackupAt: Date?
 
     init() {
         vin = service.savedVIN ?? ""
@@ -87,6 +88,11 @@ final class AppModel: ObservableObject {
         driveSync.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        recorder.onLog = { [weak self] message in self?.appendLog(message) }
+        // 분류·수정·확정·삭제 즉시 해당 월 백업.
+        logbook.onMutate = { [weak self] dateKey in
+            self?.backupAfterEdit(dateKey: dateKey)
+        }
 
         service.onStatusChange = { [weak self] status in
             guard let self else { return }
@@ -187,6 +193,9 @@ final class AppModel: ObservableObject {
     /// - Parameter forced: 단축어처럼 사용자가 직접 부른 경우에는 설정·중지 억제를 무시한다.
     @discardableResult
     func autoStartLogging(forced: Bool = false) -> Bool {
+        // 앱 시작·포그라운드 복귀 때마다 백업부터 시도한다(10분 간격 제한).
+        // 구간 확정 때만 돌던 기존 구조에서는 확정 이벤트를 놓치면 백업이 멈췄다.
+        backupOnLaunch()
         guard vin.count == 17 else {
             if forced { statusText = "VIN 17자리를 먼저 등록해 주세요" }
             return false
@@ -492,6 +501,7 @@ final class AppModel: ObservableObject {
     func deleteLegs(at offsets: IndexSet) {
         recorder.deleteLegs(at: offsets, sortedDescending: legsDescending)
         legs = recorder.legs
+        backupAfterEdit(dateKey: nil)
     }
 
     var legsDescending: [TripLeg] {
@@ -506,7 +516,6 @@ final class AppModel: ObservableObject {
         logbook.sync(appLegs: [leg], sends: sendRecords,
                      home: homePlace, company: companyPlace)
         appendLog("주행 구간 확정: \(String(format: "%.2f", leg.distanceKm))km")
-        guard driveSync.isConnected, DriveSettings.googleDriveAutoBackup else { return }
         let ym = Self.yearMonth(for: leg.startAt)
         enqueueBackup(year: ym.year, month: ym.month, reason: "주행 확정")
     }
@@ -515,6 +524,28 @@ final class AppModel: ObservableObject {
     func syncLogbookFromRecorder() {
         logbook.sync(appLegs: legs, sends: sendRecords,
                      home: homePlace, company: companyPlace)
+    }
+
+    /// 앱 시작·포그라운드 복귀 시 백업. 데이터 있는 모든 월을 대상으로 한다.
+    func backupOnLaunch() {
+        if let last = lastLaunchBackupAt, Date().timeIntervalSince(last) < 600 { return }
+        lastLaunchBackupAt = Date()
+        syncLogbookFromRecorder()
+        for ym in backupMonths() {
+            enqueueBackup(year: ym.year, month: ym.month, reason: "앱 시작")
+        }
+    }
+
+    /// 분류·수정·확정·삭제 직후 해당 월 백업.
+    private func backupAfterEdit(dateKey: String?) {
+        if let dateKey, dateKey.count >= 7,
+           let year = Int(dateKey.prefix(4)),
+           let month = Int(dateKey.dropFirst(5).prefix(2)) {
+            enqueueBackup(year: year, month: month, reason: "분류·수정")
+        } else {
+            let ym = Self.yearMonth(for: Date())
+            enqueueBackup(year: ym.year, month: ym.month, reason: "분류·수정")
+        }
     }
 
     /// 구글 드라이브 연결 직후 드라이브로그/주행기록·차계부 폴더를 만들고
@@ -538,6 +569,16 @@ final class AppModel: ObservableObject {
 
     /// 자동 백업 Task를 순서대로 실행해 같은 파일을 동시에 쓰지 않게 한다.
     private func enqueueBackup(year: Int, month: Int, reason: String) {
+        guard DriveSettings.googleDriveAutoBackup else {
+            driveSync.statusText = "백업 꺼짐: 설정에서 구글 드라이브 백업을 켜 주세요"
+            appendLog("드라이브 백업 건너뜀(\(reason)): 자동 백업 설정 꺼짐")
+            return
+        }
+        guard driveSync.isConnected else {
+            driveSync.statusText = "백업 대기: 구글 드라이브 연결이 필요해요 (주행기록 탭에서 연결)"
+            appendLog("드라이브 백업 건너뜀(\(reason)): 구글 드라이브 미연결")
+            return
+        }
         let previous = backupQueue
         backupQueue = Task { @MainActor [weak self] in
             _ = await previous?.value
@@ -560,6 +601,9 @@ final class AppModel: ObservableObject {
                 keyColumns: ["시작 일시"]
             )
             let xlsxResult = try await uploadLogbookWorkbook(year: year, month: month, fileName: xlsxName)
+            let time = DateFormatter()
+            time.dateFormat = "HH:mm"
+            driveSync.statusText = "백업 완료 \(time.string(from: Date())) · \(csvName) \(tripsResult.summary), \(xlsxName) \(xlsxResult)"
             appendLog("드라이브 백업(\(reason)) \(csvName)/\(xlsxName): "
                 + "주행기록 \(tripsResult.summary), 차계부 \(xlsxResult)")
         } catch {
