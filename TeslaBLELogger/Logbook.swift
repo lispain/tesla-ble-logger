@@ -803,7 +803,7 @@ struct LogbookView: View {
     private var monthBar: some View {
         HStack(spacing: 10) {
             Text("\(String(year))년 \(String(month))월")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 21, weight: .bold))
                 .foregroundStyle(DriveTheme.textPrimary)
             Spacer(minLength: 8)
             monthSwitcher
@@ -811,22 +811,26 @@ struct LogbookView: View {
     }
 
     private var monthSwitcher: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 18) {
             Button { moveMonth(-1) } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(DriveTheme.textSecondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             Button { moveMonth(1) } label: {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(DriveTheme.textSecondary)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
         .background(DriveTheme.card)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
