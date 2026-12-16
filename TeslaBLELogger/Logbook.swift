@@ -10,23 +10,33 @@ import UniformTypeIdentifiers
 // - 집/회사로 복귀하지 않은 날은 최종도착지와 도착지주행거리를 비운다.
 // - 사용자가 직접 바꾼 구간/행은 자동 연결·자동 등록이 덮어쓰지 않는다.
 
-enum LegPurpose: String, Codable, CaseIterable {
+/// 구간 구분은 업무용/개인용 두 가지만 쓴다. 미분류는 없앴다.
+/// 예전 저장 데이터의 "unclassified"는 개인용(차계부 제외)으로 읽어 데이터가 깨지지 않게 한다.
+enum LegPurpose: String, CaseIterable {
     case business
     case personal
-    case unclassified
     var label: String {
         switch self {
         case .business: return "업무용"
         case .personal: return "개인용"
-        case .unclassified: return "미분류"
         }
     }
     var csvLabel: String {
         switch self {
         case .business: return "업무"
         case .personal: return "개인"
-        case .unclassified: return "미분류"
         }
+    }
+}
+
+extension LegPurpose: Codable {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = raw == LegPurpose.business.rawValue ? .business : .personal
+    }
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
@@ -42,7 +52,7 @@ struct LogbookLeg: Identifiable, Codable, Equatable {
     var toLatitude: Double?
     var toLongitude: Double?
     var distanceKm: Double
-    var purpose: LegPurpose = .unclassified
+    var purpose: LegPurpose = .personal
     /// 거래처 여부. nil이면 아직 정해지지 않음.
     var isClient: Bool?
     var clientName: String = ""
@@ -218,7 +228,7 @@ final class LogbookStore: ObservableObject {
                 fromName: fromName, toName: toName,
                 fromLatitude: appLeg.startLatitude, fromLongitude: appLeg.startLongitude,
                 toLatitude: appLeg.endLatitude, toLongitude: appLeg.endLongitude,
-                distanceKm: appLeg.distanceKm, source: "app"))
+                distanceKm: appLeg.distanceKm, included: false, source: "app"))
             added += 1
         }
         legs.sort { $0.startAt < $1.startAt }
@@ -581,12 +591,13 @@ final class LogbookStore: ObservableObject {
                     && abs(leg.distanceKm - distance) <= 0.2
             }
             if duplicate { continue }
-            var purpose: LegPurpose = .unclassified
+            var purpose: LegPurpose = .personal
+            var purposeKnown = false
             if let purposeCol, row.count > purposeCol {
                 switch row[purposeCol] {
-                case "업무": purpose = .business
-                case "개인": purpose = .personal
-                default: purpose = .unclassified
+                case "업무": purpose = .business; purposeKnown = true
+                case "개인": purpose = .personal; purposeKnown = true
+                default: break
                 }
             }
             var isClient: Bool?
@@ -597,7 +608,7 @@ final class LogbookStore: ObservableObject {
             let clientName = (clientCol != nil && row.count > clientCol!) ? row[clientCol!] : ""
             if isClient == nil, !clientName.isEmpty { isClient = true }
             let included = (includedCol != nil && row.count > includedCol!)
-                ? row[includedCol!] != "제외" : purpose != .personal
+                ? row[includedCol!] != "제외" : purpose == .business
             let fromCoord = Self.parseCoordinate(row[fromCol])
             let toCoord = Self.parseCoordinate(row[toCol])
             let toName = Self.normalizedPlaceName(row[toCol])
@@ -611,7 +622,7 @@ final class LogbookStore: ObservableObject {
                 toLatitude: toCoord?.lat, toLongitude: toCoord?.lon,
                 distanceKm: distance, purpose: purpose, isClient: isClient,
                 clientName: clientName, included: included,
-                userEdited: purpose != .unclassified, source: "import"))
+                userEdited: purposeKnown, source: "import"))
             added += 1
         }
         legs.sort { $0.startAt < $1.startAt }
@@ -620,7 +631,7 @@ final class LogbookStore: ObservableObject {
         return added
     }
 
-    private static func parseCoordinate(_ text: String) -> (lat: Double, lon: Double)? {
+    static func parseCoordinate(_ text: String) -> (lat: Double, lon: Double)? {
         let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         guard parts.count == 2, let lat = Double(parts[0]), let lon = Double(parts[1]),
               (33...39).contains(lat), (124...132).contains(lon) else { return nil }
@@ -701,6 +712,8 @@ final class LogbookStore: ObservableObject {
 
 struct LogbookView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.openURL) private var openURL
+    @State private var coordinateAddresses: [String: String] = [:]
     private var store: LogbookStore { model.logbook }
     private var drive: GoogleDriveSync { model.driveSync }
     @State private var year: Int
@@ -973,6 +986,9 @@ struct LogbookView: View {
                     }
                 }
             }
+            if needsCoordinateHelp(leg) {
+                coordinateHelp(leg)
+            }
             if expanded {
                 legControls(leg)
             }
@@ -991,7 +1007,6 @@ struct LogbookView: View {
         switch leg.purpose {
         case .business: return DriveTheme.greenDeep
         case .personal: return DriveTheme.cardRaised
-        case .unclassified: return DriveTheme.blueDeep
         }
     }
 
@@ -1010,8 +1025,6 @@ struct LogbookView: View {
             parts.append(leg.included ? "차계부 반영" : "차계부 제외")
         case .personal:
             parts.append("차계부 제외")
-        case .unclassified:
-            parts.append("미분류")
         }
         if leg.mergedGroupId != nil { parts.append("합쳐진 구간") }
         return parts.joined(separator: " · ")
@@ -1025,14 +1038,258 @@ struct LogbookView: View {
         return formatter.string(from: date)
     }
 
+
+    // MARK: 좌표 구간 추정 · 카카오맵 경로
+    // 공간 방식: 출발/도착 중 한곳이라도 좌표만 있으면 1km 안의 전송 기록·기존 구간·집/회사에서
+    // 추정 장소를 보여주고(자동 확정은 안 함, 탭하면 채움), 카카오맵 경로 보기를 제공한다.
+
+    private struct CoordinateEndpoint {
+        let isDeparture: Bool
+        let name: String
+        let latitude: Double?
+        let longitude: Double?
+        var label: String { isDeparture ? "출발지" : "도착지" }
+    }
+
+    private func isCoordinateOnlyName(_ name: String) -> Bool {
+        name.trimmingCharacters(in: .whitespaces) == "위치 미상"
+            || LogbookStore.parseCoordinate(name) != nil
+    }
+
+    private func endpointCoordinate(name: String, latitude: Double?,
+                                    longitude: Double?) -> (lat: Double, lon: Double)? {
+        if let latitude, let longitude { return (latitude, longitude) }
+        return LogbookStore.parseCoordinate(name)
+    }
+
+    private func coordinateEndpoints(_ leg: LogbookLeg) -> [CoordinateEndpoint] {
+        var endpoints: [CoordinateEndpoint] = []
+        if isCoordinateOnlyName(leg.fromName) {
+            let coord = endpointCoordinate(name: leg.fromName,
+                                           latitude: leg.fromLatitude, longitude: leg.fromLongitude)
+            endpoints.append(CoordinateEndpoint(isDeparture: true, name: leg.fromName,
+                                                latitude: coord?.lat, longitude: coord?.lon))
+        }
+        if isCoordinateOnlyName(leg.toName) {
+            let coord = endpointCoordinate(name: leg.toName,
+                                           latitude: leg.toLatitude, longitude: leg.toLongitude)
+            endpoints.append(CoordinateEndpoint(isDeparture: false, name: leg.toName,
+                                                latitude: coord?.lat, longitude: coord?.lon))
+        }
+        return endpoints
+    }
+
+    private func needsCoordinateHelp(_ leg: LogbookLeg) -> Bool {
+        !coordinateEndpoints(leg).isEmpty
+    }
+
+    /// 1km 안의 알려진 장소 후보. 전송 기록, 기존 구간의 이름, 집/회사에서 모은다.
+    private func estimateCandidates(_ endpoint: CoordinateEndpoint) -> [(name: String, meters: Double)] {
+        guard let lat = endpoint.latitude, let lon = endpoint.longitude else { return [] }
+        var best: [String: Double] = [:]
+        func add(name rawName: String, latitude: Double?, longitude: Double?) {
+            guard let latitude, let longitude else { return }
+            let name = LogbookStore.normalizedPlaceName(rawName)
+            guard !name.isEmpty, !isCoordinateOnlyName(name) else { return }
+            let meters = LogbookStore.distanceMeters(lat1: lat, lon1: lon,
+                                                     lat2: latitude, lon2: longitude)
+            guard meters <= 1000 else { return }
+            if best[name] == nil || meters < best[name]! { best[name] = meters }
+        }
+        for send in model.sendRecords {
+            add(name: send.placeName, latitude: send.latitude, longitude: send.longitude)
+        }
+        if let home = model.homePlace {
+            add(name: "집:방화동", latitude: home.latitude, longitude: home.longitude)
+        }
+        if let company = model.companyPlace {
+            add(name: "사무실", latitude: company.latitude, longitude: company.longitude)
+        }
+        for other in store.legs {
+            add(name: other.fromName, latitude: other.fromLatitude, longitude: other.fromLongitude)
+            add(name: other.toName, latitude: other.toLatitude, longitude: other.toLongitude)
+            if !other.clientName.isEmpty {
+                add(name: other.clientName, latitude: other.toLatitude, longitude: other.toLongitude)
+            }
+        }
+        return best.map { (name: $0.key, meters: $0.value) }
+            .sorted { $0.meters < $1.meters }
+            .prefix(3)
+            .map { $0 }
+    }
+
+    private func fillEstimate(_ leg: LogbookLeg, endpoint: CoordinateEndpoint, name: String) {
+        var edited = leg
+        if endpoint.isDeparture {
+            edited.fromName = name
+        } else {
+            edited.toName = name
+            if edited.isClient == true,
+               edited.clientName.isEmpty || isCoordinateOnlyName(edited.clientName) {
+                edited.clientName = name
+            }
+        }
+        store.updateLeg(edited)
+    }
+
+    private func addressKey(_ leg: LogbookLeg, _ endpoint: CoordinateEndpoint) -> String {
+        "\(leg.id.uuidString)-\(endpoint.isDeparture ? "from" : "to")"
+    }
+
+    private func loadCoordinateAddresses(_ leg: LogbookLeg) async {
+        guard !model.kakaoKey.isEmpty else { return }
+        for endpoint in coordinateEndpoints(leg) {
+            let key = addressKey(leg, endpoint)
+            guard coordinateAddresses[key] == nil,
+                  let lat = endpoint.latitude, let lon = endpoint.longitude else { continue }
+            if let address = try? await KakaoPlaceSearch.reverseAddress(
+                latitude: lat, longitude: lon, apiKey: model.kakaoKey) {
+                coordinateAddresses[key] = address
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func coordinateHelp(_ leg: LogbookLeg) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(coordinateEndpoints(leg), id: \.isDeparture) { endpoint in
+                let candidates = estimateCandidates(endpoint)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(endpoint.label) 좌표로 기록됨")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    if candidates.isEmpty {
+                        Text("1km 안에 추정할 만한 장소가 없어요")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DriveTheme.textTertiary)
+                    } else {
+                        ForEach(candidates, id: \.name) { candidate in
+                            Button {
+                                fillEstimate(leg, endpoint: endpoint, name: candidate.name)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "mappin.and.ellipse")
+                                        .font(.system(size: 12, weight: .bold))
+                                    Text("\(candidate.name) 근처로 추정 · \(Int(candidate.meters.rounded()))m")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 6)
+                                    Text("채우기")
+                                        .font(.system(size: 12, weight: .bold))
+                                }
+                                .foregroundStyle(DriveTheme.blue)
+                                .padding(.horizontal, 10)
+                                .frame(height: 36)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(DriveTheme.card)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if let address = coordinateAddresses[addressKey(leg, endpoint)] {
+                        Text("주소: \(address)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+            Button {
+                openKakaoRoute(leg)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "map")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("카카오맵에서 경로 보기")
+                        .font(.system(size: 13, weight: .bold))
+                }
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 40)
+                .background(DriveTheme.blue)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DriveTheme.cardRaised)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .task(id: leg.id) { await loadCoordinateAddresses(leg) }
+    }
+
+    /// 이름만 있는 쪽은 카카오 검색으로 좌표를 찾아 양쪽 다 좌표로 경로를 연다.
+    private func resolvedCoordinate(name: String, latitude: Double?, longitude: Double?,
+                                    near: (lat: Double, lon: Double)?) async -> (lat: Double, lon: Double)? {
+        if let coord = endpointCoordinate(name: name, latitude: latitude, longitude: longitude) {
+            return coord
+        }
+        let normalized = LogbookStore.normalizedPlaceName(name)
+        if normalized == "집:방화동", let home = model.homePlace {
+            return (home.latitude, home.longitude)
+        }
+        if normalized == "사무실", let company = model.companyPlace {
+            return (company.latitude, company.longitude)
+        }
+        guard !model.kakaoKey.isEmpty,
+              let places = try? await KakaoPlaceSearch.search(
+                keyword: normalized, apiKey: model.kakaoKey, near: near),
+              !places.isEmpty else { return nil }
+        if let near {
+            let closest = places.min { a, b in
+                LogbookStore.distanceMeters(lat1: near.lat, lon1: near.lon,
+                                            lat2: a.latitude, lon2: a.longitude)
+                    < LogbookStore.distanceMeters(lat1: near.lat, lon1: near.lon,
+                                                  lat2: b.latitude, lon2: b.longitude)
+            }
+            if let closest { return (closest.latitude, closest.longitude) }
+        }
+        return (places[0].latitude, places[0].longitude)
+    }
+
+    private func openKakaoRoute(_ leg: LogbookLeg) {
+        Task {
+            let fromKnown = endpointCoordinate(name: leg.fromName,
+                                               latitude: leg.fromLatitude, longitude: leg.fromLongitude)
+            let toKnown = endpointCoordinate(name: leg.toName,
+                                             latitude: leg.toLatitude, longitude: leg.toLongitude)
+            guard let from = await resolvedCoordinate(name: leg.fromName,
+                                                      latitude: leg.fromLatitude,
+                                                      longitude: leg.fromLongitude,
+                                                      near: toKnown),
+                  let to = await resolvedCoordinate(name: leg.toName,
+                                                    latitude: leg.toLatitude,
+                                                    longitude: leg.toLongitude,
+                                                    near: fromKnown) else {
+                store.statusText = "경로 좌표를 찾지 못했어요. 카카오 키를 확인하세요"
+                return
+            }
+            let fromText = String(format: "%.6f,%.6f", from.lat, from.lon)
+            let toText = String(format: "%.6f,%.6f", to.lat, to.lon)
+            if let appURL = URL(string: "kakaomap://route?sp=\(fromText)&ep=\(toText)&by=CAR") {
+                openURL(appURL) { accepted in
+                    if !accepted {
+                        let fromName = isCoordinateOnlyName(leg.fromName) ? "출발지" : leg.fromName
+                        let toName = isCoordinateOnlyName(leg.toName) ? "목적지" : leg.toName
+                        let encodedFrom = fromName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? fromName
+                        let encodedTo = toName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? toName
+                        if let webURL = URL(string: "https://map.kakao.com/link/from/\(encodedFrom),\(fromText)/to/\(encodedTo),\(toText)") {
+                            openURL(webURL)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: 구간 수정
 
     @ViewBuilder
     private func legControls(_ leg: LogbookLeg) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             DriveSegmented(options: [(LegPurpose.business, "업무용"),
-                                     (LegPurpose.personal, "개인용"),
-                                     (LegPurpose.unclassified, "미분류")],
+                                     (LegPurpose.personal, "개인용")],
                            tint: DriveTheme.blue,
                            selection: purposeBinding(leg))
             if leg.purpose == .business {

@@ -171,6 +171,39 @@ enum KakaoPlaceSearch {
             latitude: lat, longitude: lon)
     }
 
+    private struct CoordAddressResponse: Decodable {
+        struct Document: Decodable {
+            struct Address: Decodable { var address_name: String }
+            var road_address: Address?
+            var address: Address?
+        }
+        var documents: [Document]
+    }
+
+    /// 좌표를 주소로 바꾼다. 좌표만 남은 구간의 추정 표시에 쓴다.
+    static func reverseAddress(latitude: Double, longitude: Double, apiKey: String) async throws -> String {
+        var components = URLComponents(string: "https://dapi.kakao.com/v2/local/geo/coord2address.json")!
+        components.queryItems = [
+            URLQueryItem(name: "x", value: String(longitude)),
+            URLQueryItem(name: "y", value: String(latitude)),
+        ]
+        var request = URLRequest(url: components.url!)
+        request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw NSError(domain: "KakaoCoordAddress", code: code,
+                          userInfo: [NSLocalizedDescriptionKey: "카카오 주소 변환 실패 (HTTP \(code))"])
+        }
+        let decoded = try JSONDecoder().decode(CoordAddressResponse.self, from: data)
+        guard let doc = decoded.documents.first,
+              let name = doc.road_address?.address_name ?? doc.address?.address_name else {
+            throw NSError(domain: "KakaoCoordAddress", code: 0,
+                          userInfo: [NSLocalizedDescriptionKey: "주소를 찾지 못했어요"])
+        }
+        return name
+    }
+
     private static func fetchPage(keyword: String, apiKey: String, near: (lat: Double, lon: Double)?, page: Int) async throws -> [DestinationPlace] {
         var components = URLComponents(string: "https://dapi.kakao.com/v2/local/search/keyword.json")!
         var items = [
