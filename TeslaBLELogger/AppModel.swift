@@ -27,9 +27,9 @@ final class AppModel: ObservableObject {
     @Published var homeLatitudeText: String = "" { didSet { saveSetting(homeLatitudeText, "homeLatitude") } }
     @Published var homeLongitudeText: String = "" { didSet { saveSetting(homeLongitudeText, "homeLongitude") } }
     @Published var companyName: String = "회사" { didSet { saveSetting(companyName, "companyName") } }
-    @Published var companyAddress: String = "" { didSet { saveSetting(companyAddress, "companyAddress") } }
-    @Published var companyLatitudeText: String = "" { didSet { saveSetting(companyLatitudeText, "companyLatitude") } }
-    @Published var companyLongitudeText: String = "" { didSet { saveSetting(companyLongitudeText, "companyLongitude") } }
+    @Published var companyAddress: String = "서울시 금천구 벚꽃로 298" { didSet { saveSetting(companyAddress, "companyAddress") } }
+    @Published var companyLatitudeText: String = "37.481444" { didSet { saveSetting(companyLatitudeText, "companyLatitude") } }
+    @Published var companyLongitudeText: String = "126.883874" { didSet { saveSetting(companyLongitudeText, "companyLongitude") } }
     @Published var activeRouteText = ""
 
     private func saveSetting(_ value: String, _ key: String) {
@@ -95,9 +95,16 @@ final class AppModel: ObservableObject {
         homeLatitudeText = UserDefaults.standard.string(forKey: "homeLatitude") ?? ""
         homeLongitudeText = UserDefaults.standard.string(forKey: "homeLongitude") ?? ""
         companyName = UserDefaults.standard.string(forKey: "companyName") ?? companyName
-        companyAddress = UserDefaults.standard.string(forKey: "companyAddress") ?? ""
-        companyLatitudeText = UserDefaults.standard.string(forKey: "companyLatitude") ?? ""
-        companyLongitudeText = UserDefaults.standard.string(forKey: "companyLongitude") ?? ""
+        // 회사 주소·좌표는 기본값으로 미리 넣어 둔다. 저장된 값이 비어 있으면 기본값을 쓴다.
+        let savedCompanyAddress = UserDefaults.standard.string(forKey: "companyAddress") ?? ""
+        companyAddress = savedCompanyAddress.isEmpty ? "서울시 금천구 벚꽃로 298" : savedCompanyAddress
+        let savedCompanyLatitude = UserDefaults.standard.string(forKey: "companyLatitude") ?? ""
+        companyLatitudeText = savedCompanyLatitude.isEmpty ? "37.481444" : savedCompanyLatitude
+        let savedCompanyLongitude = UserDefaults.standard.string(forKey: "companyLongitude") ?? ""
+        companyLongitudeText = savedCompanyLongitude.isEmpty ? "126.883874" : savedCompanyLongitude
+        saveSetting(companyAddress, "companyAddress")
+        saveSetting(companyLatitudeText, "companyLatitude")
+        saveSetting(companyLongitudeText, "companyLongitude")
         sendRecords = Self.loadSendRecords()
         locationManager.onLocation = { [weak self] location in
             Task { @MainActor in self?.checkAutoSwitch(location: location) }
@@ -152,6 +159,18 @@ final class AppModel: ObservableObject {
         } catch {
             destinationStatus = error.localizedDescription
             return []
+        }
+    }
+
+    /// 주소 한 줄을 카카오 주소 검색으로 좌표로 바꾼다. 집/회사 설정에서 쓴다.
+    func geocodeAddress(_ address: String) async -> DestinationPlace? {
+        let query = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        do {
+            return try await KakaoPlaceSearch.geocode(address: query, apiKey: kakaoKey)
+        } catch {
+            destinationStatus = error.localizedDescription
+            return nil
         }
     }
 

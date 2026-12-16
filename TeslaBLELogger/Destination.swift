@@ -144,7 +144,7 @@ enum KakaoPlaceSearch {
         var documents: [Document]
     }
 
-    /// Kakao Local 키워드 검색. 페이지당 최대 15개라 2페이지를 모아 최대 30개를 거리순으로 돌려준다.
+    /// Kakao Local 키워드 검색. 페이지당 최대 15개라 2페이지를 모아 최대 30개를 일치도(정확도)순으로 돌려준다.
     static func search(keyword: String, apiKey: String, near: (lat: Double, lon: Double)?) async throws -> [DestinationPlace] {
         var all: [DestinationPlace] = []
         for page in 1...2 {
@@ -157,14 +157,71 @@ enum KakaoPlaceSearch {
         for place in all where seen.insert(place.id).inserted {
             unique.append(place)
         }
-        if let near {
-            let origin = CLLocation(latitude: near.lat, longitude: near.lon)
-            unique.sort {
-                origin.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) <
-                origin.distance(from: CLLocation(latitude: $1.latitude, longitude: $1.longitude))
-            }
+        // 일치도순: 이름 정확 일치 > 검색어로 시작 > 이름에 포함 > 주소만 매칭.
+        // 같은 등급에서는 짧은 이름 우선, 그 다음 카카오 정확도 순서 유지.
+        // 거리순 정렬은 하지 않는다(거리 표시는 화면에서만).
+        let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+        func rank(_ place: DestinationPlace) -> Int {
+            let name = place.name.replacingOccurrences(of: " ", with: "")
+            if name == query { return 0 }
+            if name.hasPrefix(query) { return 1 }
+            if name.contains(query) { return 2 }
+            let address = (place.roadAddress + place.lotAddress)
+                .replacingOccurrences(of: " ", with: "")
+            if address.contains(query) { return 3 }
+            return 4
         }
-        return Array(unique.prefix(30))
+        let sorted = unique.enumerated().sorted { a, b in
+            let ra = rank(a.element), rb = rank(b.element)
+            if ra != rb { return ra < rb }
+            if a.element.name.count != b.element.name.count {
+                return a.element.name.count < b.element.name.count
+            }
+            return a.offset < b.offset
+        }.map(\.element)
+        return Array(sorted.prefix(30))
+    }
+
+    private struct AddressResponse: Decodable {
+        struct Document: Decodable {
+            struct Address: Decodable { var address_name: String }
+            var address_name: String
+            var x: String
+            var y: String
+            var address: Address?
+            var road_address: Address?
+        }
+        var documents: [Document]
+    }
+
+    /// Kakao Local 주소 검색으로 주소 한 줄을 좌표로 바꾼다.
+    /// 집처럼 좌표를 모르는 장소도 주소만 입력하면 쓸 수 있게 한다.
+    static func geocode(address: String, apiKey: String) async throws -> DestinationPlace {
+        var components = URLComponents(string: "https://dapi.kakao.com/v2/local/search/address.json")!
+        components.queryItems = [
+            URLQueryItem(name: "query", value: address),
+            URLQueryItem(name: "size", value: "1"),
+        ]
+        var request = URLRequest(url: components.url!)
+        request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw NSError(domain: "KakaoAddressSearch", code: code,
+                          userInfo: [NSLocalizedDescriptionKey: "카카오 주소 검색 실패 (HTTP \(code)). 키를 확인하세요"])
+        }
+        let decoded = try JSONDecoder().decode(AddressResponse.self, from: data)
+        guard let doc = decoded.documents.first,
+              let lat = Double(doc.y), let lon = Double(doc.x) else {
+            throw NSError(domain: "KakaoAddressSearch", code: 0,
+                          userInfo: [NSLocalizedDescriptionKey: "주소를 찾지 못했어요. 도로명주소를 정확히 입력하세요"])
+        }
+        return DestinationPlace(
+            name: doc.address_name,
+            roadAddress: doc.road_address?.address_name ?? "",
+            lotAddress: doc.address?.address_name ?? doc.address_name,
+            latitude: lat, longitude: lon)
     }
 
     private static func fetchPage(keyword: String, apiKey: String, near: (lat: Double, lon: Double)?, page: Int) async throws -> [DestinationPlace] {
@@ -177,7 +234,7 @@ enum KakaoPlaceSearch {
         if let near {
             items.append(URLQueryItem(name: "x", value: String(near.lon)))
             items.append(URLQueryItem(name: "y", value: String(near.lat)))
-            items.append(URLQueryItem(name: "sort", value: "distance"))
+            items.append(URLQueryItem(name: "sort", value: "accuracy"))
         }
         components.queryItems = items
         var request = URLRequest(url: components.url!)
@@ -279,6 +336,7 @@ struct DestinationView: View {
     @State private var addingWaypoint = false
     @State private var csvFile: IdentifiableURL?
     @State private var showSettings = false
+    @State private var showSearchResults = false
 
     var body: some View {
         NavigationStack {
@@ -316,7 +374,7 @@ struct DestinationView: View {
                     .disabled(model.companyPlace == nil)
                 Spacer()
                 if model.homePlace == nil || model.companyPlace == nil {
-                    Text("집/회사 좌표는 아래 설정에서 입력")
+                    Text("집은 아래 설정에서 주소 입력")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -369,9 +427,11 @@ struct DestinationView: View {
                     .autocorrectionDisabled()
                 Button(searching ? "검색 중" : "검색") {
                     searching = true
+                    showSearchResults = true
                     Task {
                         results = await model.searchPlaces(keyword: keyword)
                         searching = false
+                        showSearchResults = !results.isEmpty
                     }
                 }
                 .disabled(keyword.isEmpty || model.kakaoKey.isEmpty || searching)
@@ -380,19 +440,43 @@ struct DestinationView: View {
                 Text("아래 설정에 카카오 키를 먼저 입력하세요")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(results) { place in
-                Button { select(place) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(place.name).foregroundStyle(.primary)
-                            Spacer()
-                            if let distance = model.distanceText(to: place) {
-                                Text(distance).font(.footnote).foregroundStyle(.secondary)
+            if !results.isEmpty {
+                HStack {
+                    Text("검색 결과 \(results.count)개")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(showSearchResults ? "접기" : "펼치기") {
+                        withAnimation { showSearchResults.toggle() }
+                    }
+                    .font(.footnote)
+                }
+            }
+            if showSearchResults && !results.isEmpty {
+                // 한 번에 10개 정도만 보이는 높이로 고정하고, 나머지는 이 안에서 스크롤한다.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(results) { place in
+                            Button { select(place) } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text(place.name).foregroundStyle(.primary)
+                                        Spacer()
+                                        if let distance = model.distanceText(to: place) {
+                                            Text(distance).font(.footnote).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Text(place.address).font(.footnote).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            Divider()
                         }
-                        Text(place.address).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                .frame(height: min(CGFloat(results.count) * 58, 580))
             }
             if waypoints.count < 5 {
                 Button(addingWaypoint ? "경유지 추가 취소" : "경유지 추가 (최대 5개)") {
@@ -529,26 +613,15 @@ struct DestinationView: View {
                     .autocorrectionDisabled()
                 Text("공간 설정에 넣은 카카오 키와 같은 키를 넣으면 됩니다. 키는 이 폰에만 저장돼요.")
                     .font(.footnote).foregroundStyle(.secondary)
-                placeFields(title: "집", name: $model.homeName, address: $model.homeAddress,
-                            latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
-                placeFields(title: "회사", name: $model.companyName, address: $model.companyAddress,
-                            latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
+                PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
+                                latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
+                PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
+                                latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
             }
         }
     }
 
-    private func placeFields(title: String, name: Binding<String>, address: Binding<String>,
-                             latitude: Binding<String>, longitude: Binding<String>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            TextField("\(title) 이름", text: name).autocorrectionDisabled()
-            TextField("\(title) 주소", text: address).autocorrectionDisabled()
-            HStack {
-                TextField("위도", text: latitude).keyboardType(.decimalPad)
-                TextField("경도", text: longitude).keyboardType(.decimalPad)
-            }
-        }
-    }
+
 
     // MARK: - 선택 동작
 
@@ -560,12 +633,15 @@ struct DestinationView: View {
         } else {
             finalStop = stop
         }
+        // 선택하면 검색 결과 목록은 접는다. 다시 보려면 "펼치기"를 누르면 된다.
+        withAnimation { showSearchResults = false }
     }
 
     private func selectHomeCompany(kind: StopKind) {
         let place = kind == .home ? model.homePlace : model.companyPlace
         guard let place else { return }
         finalStop = StopDraft(place: place, kind: kind, isClient: false, clientName: "")
+        withAnimation { showSearchResults = false }
     }
 
     private func reuse(_ record: SendRecord) {
@@ -573,5 +649,52 @@ struct DestinationView: View {
                               isClient: record.isClient,
                               clientName: record.clientName.isEmpty ? record.placeName : record.clientName)
         purpose = record.purpose
+        withAnimation { showSearchResults = false }
+    }
+}
+
+/// 집/회사 설정 입력란. 주소만 넣고 버튼을 누르면 카카오 주소 검색으로 좌표를 채운다.
+private struct PlaceFieldsView: View {
+    @EnvironmentObject var model: AppModel
+    let title: String
+    @Binding var name: String
+    @Binding var address: String
+    @Binding var latitude: String
+    @Binding var longitude: String
+    @State private var converting = false
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            TextField("\(title) 이름", text: $name).autocorrectionDisabled()
+            TextField("\(title) 주소", text: $address).autocorrectionDisabled()
+            HStack {
+                TextField("위도", text: $latitude).keyboardType(.decimalPad)
+                TextField("경도", text: $longitude).keyboardType(.decimalPad)
+            }
+            Button(converting ? "좌표 찾는 중" : "주소로 좌표 찾기") {
+                converting = true
+                message = ""
+                Task {
+                    if let place = await model.geocodeAddress(address) {
+                        latitude = String(format: "%.6f", place.latitude)
+                        longitude = String(format: "%.6f", place.longitude)
+                        if !place.address.isEmpty { address = place.address }
+                        message = "좌표를 채웠어요"
+                    } else {
+                        message = model.destinationStatus
+                    }
+                    converting = false
+                }
+            }
+            .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || model.kakaoKey.isEmpty || converting)
+            if model.kakaoKey.isEmpty {
+                Text("카카오 키를 넣으면 주소만으로 좌표를 찾을 수 있어요")
+                    .font(.footnote).foregroundStyle(.secondary)
+            } else if !message.isEmpty {
+                Text(message).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
     }
 }
