@@ -174,7 +174,12 @@ public enum LogbookWorkbook {
         var sharedStrings = try LogbookSharedStrings.load(entries: &entries, relsXML: &relsXML, contentTypesXML: &contentTypesXML)
 
         let targetXML = try entryString(targetPath)
-        let filledXML = fillSheet(targetXML, year: year, month: month, rows: rows, sharedStrings: &sharedStrings)
+        // 이미 그 달의 시트가 있던 경우(예: "26' 12월 초안")에는 기존 값을 보존하고
+        // 비어 있는 날짜 행만 채운다. 다른 달 시트를 복제한 경우에는 데이터를 비우고 새로 채운다.
+        let preserveExisting = clonedPath == nil
+        let filledXML = fillSheet(targetXML, year: year, month: month, rows: rows,
+                                  preserveExisting: preserveExisting,
+                                  sharedStrings: &sharedStrings)
         entries[targetEntry].data = Data(filledXML.utf8)
         sharedStrings.writeBack(entries: &entries)
 
@@ -235,7 +240,9 @@ public enum LogbookWorkbook {
         return .sharedString(sharedStrings.index(for: string))
     }
 
-    private static func fillSheet(_ xml: String, year: Int, month: Int, rows: [WorkbookDayRow], sharedStrings: inout LogbookSharedStrings) -> String {
+    private static func fillSheet(_ xml: String, year: Int, month: Int, rows: [WorkbookDayRow],
+                                  preserveExisting: Bool,
+                                  sharedStrings: inout LogbookSharedStrings) -> String {
         var result = xml
         let dayCount = daysInMonth(year: year, month: month)
 
@@ -246,9 +253,24 @@ public enum LogbookWorkbook {
         }
 
         var totalKm = 0
+        var filledDayCount = 0
         for day in 1...31 {
             let rowNumber = day + 3
             let row = byDay[day]
+
+            // 이미 값이 적힌 날짜 행은 기존 값을 지우지 않고 그대로 둔다.
+            if preserveExisting && dayRowHasContent(result, rowNumber: rowNumber) {
+                if day <= dayCount {
+                    filledDayCount += 1
+                }
+                let existingClientKm = numericCellValue(result, ref: "G\(rowNumber)") ?? 0
+                let existingDestKm = numericCellValue(result, ref: "J\(rowNumber)") ?? 0
+                totalKm += Int((existingClientKm + existingDestKm).rounded())
+                continue
+            }
+            if row != nil, day <= dayCount {
+                filledDayCount += 1
+            }
 
             if day <= dayCount {
                 let serial = excelSerial(year: year, month: month, day: day)
@@ -296,7 +318,7 @@ public enum LogbookWorkbook {
         // 제목(A1)과 총 외근횟수(B36, B36:D36 병합 셀의 문자열).
         let title = "\(year)'  \(month) 월 차  량  운  행  일  지"
         result = setCell(result, ref: "A1", value: stringCell(title, sharedStrings: &sharedStrings))
-        result = setCell(result, ref: "B36", value: stringCell("총 외근횟수: \(byDay.count)", sharedStrings: &sharedStrings))
+        result = setCell(result, ref: "B36", value: stringCell("총 외근횟수: \(filledDayCount)", sharedStrings: &sharedStrings))
 
         // 합계/지원유류대 수식은 건드리지 않고, 알려진 수식일 때만 캐시값을 맞춘다.
         result = updateCachedValue(result, ref: "L35", expectedFormula: "SUM(L4:L34)", cached: totalKm)
@@ -310,6 +332,28 @@ public enum LogbookWorkbook {
         }
 
         return result
+    }
+
+    /// 날짜 행의 입력 칸(C~K, 수식 칸 L/M 제외)에 이미 값이 적혀 있는지 본다.
+    private static func dayRowHasContent(_ xml: String, rowNumber: Int) -> Bool {
+        let columns = ["C", "D", "E", "F", "G", "H", "I", "J", "K"]
+        for column in columns {
+            let ref = "\(column)\(rowNumber)"
+            let pattern = "<c r=\"\(ref)\"(?:\\s[^>]*)?/>|<c r=\"\(ref)\"(?:\\s[^>]*)?>.*?</c>"
+            guard let match = LogbookXML.firstMatch(pattern, in: xml) else { continue }
+            let cell = LogbookXML.substring(xml, match.range)
+            for textMatch in LogbookXML.allMatches("<t(?:\\s[^>]*)?>(.*?)</t>", in: cell) {
+                let text = LogbookXML.unescape(LogbookXML.substring(cell, textMatch.range(at: 1)))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { return true }
+            }
+            if let valueMatch = LogbookXML.firstMatch("<v>([^<]*)</v>", in: cell) {
+                let value = LogbookXML.substring(cell, valueMatch.range(at: 1))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty { return true }
+            }
+        }
+        return false
     }
 
     /// 셀 하나를 교체한다. 기존 셀의 스타일(`s`) 속성과 수식 요소는 유지한다.
@@ -472,13 +516,14 @@ public enum LogbookWorkbook {
         return sheets
     }
 
-    /// "26' 10월" → (2026, 10). 연도 없는 "10월"은 템플릿 관례대로 2021년으로 본다.
+    /// "26' 10월" → (2026, 10). "26' 12월 초안"처럼 뒤에 설명이 붙은 시트도 같은 달로 본다.
+    /// 연도 없는 "10월"은 템플릿 관례대로 2021년으로 본다.
     private static func parseSheetYearMonth(_ name: String) -> (Int, Int)? {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard trimmed.hasSuffix("월") else {
+        guard let monthMark = trimmed.range(of: "월") else {
             return nil
         }
-        let body = String(trimmed.dropLast())
+        let body = String(trimmed[..<monthMark.lowerBound])
         if let apostrophe = body.firstIndex(of: "'") {
             let yearPart = String(body[..<apostrophe]).trimmingCharacters(in: .whitespaces)
             let monthPart = String(body[body.index(after: apostrophe)...]).trimmingCharacters(in: .whitespaces)
@@ -558,8 +603,15 @@ public enum LogbookWorkbook {
             for (key, value) in sheet.attrs where key != "state" {
                 tag += " \(key)=\"\(LogbookXML.escapeAttr(value))\""
             }
-            if index != targetIndex {
+            if index == targetIndex {
+                // 대상 시트는 보이게 둔다.
+            } else if sheet.parsedYear != nil && sheet.parsedMonth != nil {
+                // 다른 달 시트는 숨긴다.
                 tag += " state=\"hidden\""
+            } else if let state = sheet.attrs.first(where: { $0.0 == "state" })?.1,
+                      state != "visible" {
+                // 월 시트가 아닌 보조 시트(예: "구간 검토용")는 원래 상태를 유지한다.
+                tag += " state=\"\(LogbookXML.escapeAttr(state))\""
             }
             tag += "/>"
             sheetTags += tag

@@ -101,6 +101,25 @@ final class LogbookStore: ObservableObject {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         stateURL = documents.appendingPathComponent("logbook-state.json")
         load()
+        seedBundledBaseIfNeeded()
+    }
+
+    /// 앱에 함께 넣은 2026-12 베이스 CSV를 한 번만 반영한다.
+    /// 이미 있는 구간(같은 날짜·시작 2분 이내·거리 0.2km 이내)은 건너뛰어 중복되지 않는다.
+    private func seedBundledBaseIfNeeded() {
+        let key = "logbookBaseSeed.base-2026-12"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        guard let url = Bundle.main.url(forResource: "base-2026-12", withExtension: "csv"),
+              let data = try? Data(contentsOf: url) else { return }
+        do {
+            let added = try importCSV(data: data)
+            UserDefaults.standard.set(true, forKey: key)
+            if added > 0 {
+                statusText = "기존 주행기록 \(added)건을 불러왔어요"
+            }
+        } catch {
+            // 베이스 파일을 못 읽어도 앱 기록은 계속 동작해야 한다.
+        }
     }
 
     // MARK: 날짜/이름 유틸
@@ -439,6 +458,70 @@ final class LogbookStore: ObservableObject {
         "\(Self.monthKey(year: year, month: month)).csv"
     }
 
+    // MARK: 월별 차계부 엑셀 파일명
+
+    /// 드라이브 차계부 폴더에 저장하는 월별 엑셀 파일명 (예: 차계부_2026-12.xlsx)
+    func monthlyLogbookFileName(year: Int, month: Int) -> String {
+        "차계부_\(Self.monthKey(year: year, month: month)).xlsx"
+    }
+
+    // MARK: 기존 CSV 보존 병합
+
+    /// 드라이브에 이미 있는 CSV를 지우지 않고, 기존 헤더·행을 그대로 둔 채
+    /// 중복을 뺀 새 행만 뒤에 추가한다.
+    /// 헤더가 같지 않으면 기존 파일을 건드리지 않기 위해 headerMatches=false를 돌려준다.
+    static func mergeCSV(existingText: String, newText: String,
+                         keyColumns: [String]? = nil) -> (text: String, added: Int, headerMatches: Bool) {
+        let existingRows = parseCSV(existingText)
+        let newRows = parseCSV(newText)
+        guard let existingHeader = existingRows.first, !existingHeader.isEmpty else {
+            return (newText, max(0, newRows.count - 1), true)
+        }
+        guard let newHeader = newRows.first else {
+            return (existingText, 0, false)
+        }
+        let normalizedExisting = existingHeader.map { $0.trimmingCharacters(in: .whitespaces) }
+        let normalizedNew = newHeader.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard normalizedExisting == normalizedNew else {
+            return (existingText, 0, false)
+        }
+        let keyIndexes: [Int]
+        if let keyColumns, !keyColumns.isEmpty {
+            keyIndexes = keyColumns.compactMap { name in
+                normalizedExisting.firstIndex(of: name)
+            }
+        } else {
+            keyIndexes = []
+        }
+        func rowKey(_ row: [String]) -> String {
+            if keyIndexes.isEmpty {
+                return row.joined(separator: "\u{1F}")
+            }
+            return keyIndexes.map { index in
+                (index < row.count ? row[index] : "").trimmingCharacters(in: .whitespaces)
+            }.joined(separator: "\u{1F}")
+        }
+        var seen = Set(existingRows.dropFirst().map(rowKey))
+        var appended: [String] = []
+        for row in newRows.dropFirst() {
+            if row.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) { continue }
+            let key = rowKey(row)
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            appended.append(row.map(escapeCSV).joined(separator: ","))
+        }
+        guard !appended.isEmpty else {
+            return (existingText, 0, true)
+        }
+        var text = existingText
+        let lineEnding = existingText.contains("\r\n") ? "\r\n" : "\n"
+        if !text.hasSuffix("\n") && !text.hasSuffix("\r") {
+            text += lineEnding
+        }
+        text += appended.joined(separator: lineEnding) + lineEnding
+        return (text, appended.count, true)
+    }
+
     /// 기존 공간 CSV(11열)나 TesDrive 형식 CSV(17열)를 가져와 이어 쓴다.
     /// 이미 있는 구간(같은 날짜, 시작 2분 이내, 거리 0.2km 이내)은 건너뛴다.
     @discardableResult
@@ -594,8 +677,8 @@ final class LogbookStore: ObservableObject {
 
 struct LogbookView: View {
     @EnvironmentObject var model: AppModel
-    @StateObject private var store = LogbookStore()
-    @StateObject private var drive = GoogleDriveSync()
+    private var store: LogbookStore { model.logbook }
+    private var drive: GoogleDriveSync { model.driveSync }
     @State private var year: Int
     @State private var month: Int
     @State private var shareFile: IdentifiableURL?
@@ -1196,7 +1279,7 @@ struct LogbookView: View {
     private var driveBlock: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text("구글 드라이브 · 주행기록 월별 CSV")
+                Text("구글 드라이브 · 드라이브로그/주행기록·차계부")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(DriveTheme.textPrimary)
                 Spacer(minLength: 8)
@@ -1205,8 +1288,11 @@ struct LogbookView: View {
                     .foregroundStyle(drive.isConnected ? DriveTheme.green : DriveTheme.textSecondary)
             }
             if drive.isConnected {
-                DriveTextButton(title: "주행기록 월별 CSV를 드라이브에 저장") { saveToDrive() }
+                DriveTextButton(title: "지금 드라이브에 백업 (주행기록 CSV · 차계부 엑셀)") { saveToDrive() }
                 DriveTextButton(title: "드라이브에서 주행기록 월별 CSV 가져오기") { loadFromDrive() }
+                Text("기존 파일이 있으면 내용을 지우지 않고 중복을 뺀 새 기록·비어 있는 날짜만 채워요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
             } else {
                 TextField("구글 OAuth 클라이언트 ID", text: $driveClientId)
                     .autocorrectionDisabled()
@@ -1216,7 +1302,7 @@ struct LogbookView: View {
                                    tint: DriveTheme.blue,
                                    enabled: !driveClientId.trimmingCharacters(in: .whitespaces).isEmpty) {
                     drive.clientId = driveClientId.trimmingCharacters(in: .whitespaces)
-                    Task { await drive.connect() }
+                    Task { await model.connectGoogleDrive() }
                 }
                 DriveTextButton(title: showDriveGuide ? "설정 안내 접기" : "설정 안내 보기") {
                     showDriveGuide.toggle()
@@ -1304,26 +1390,16 @@ struct LogbookView: View {
     }
 
     private func saveToDrive() {
-        let csv = store.monthlyCSV(year: year, month: month)
-        var data = Data([0xEF, 0xBB, 0xBF])
-        data.append(Data(csv.utf8))
-        let fileName = store.monthlyCSVFileName(year: year, month: month)
-        Task {
-            do {
-                try await drive.uploadMonthlyCSV(fileName: fileName, data: data,
-                                                 folderName: "주행기록")
-            } catch {
-                drive.statusText = "드라이브 저장 실패: \(error.localizedDescription)"
-            }
-        }
+        Task { await model.uploadBackupMonth(year: year, month: month, reason: "수동 저장") }
     }
 
     private func loadFromDrive() {
         let fileName = store.monthlyCSVFileName(year: year, month: month)
         Task {
             do {
-                if let data = try await drive.downloadMonthlyCSV(fileName: fileName,
-                                                                 folderName: "주행기록") {
+                if let data = try await drive.downloadMonthlyCSV(
+                    fileName: fileName,
+                    folderName: GoogleDriveSync.tripsFolderName) {
                     let added = try store.importCSV(data: data)
                     store.statusText = "드라이브 CSV에서 구간 \(added)개를 가져왔어요"
                 } else {

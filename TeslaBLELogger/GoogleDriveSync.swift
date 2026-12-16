@@ -38,7 +38,29 @@ enum GoogleDriveSyncError: LocalizedError {
     }
 }
 
-/// 월별 차계부 CSV(예: 2026-12.csv)를 구글 드라이브의 별도 폴더에 저장/덮어쓰기하고,
+/// 드라이브 CSV 병합 결과.
+enum GoogleDriveMergeResult {
+    /// 드라이브에 파일이 없어 새로 저장함.
+    case created
+    /// 기존 파일에 중복이 아닌 행을 이만큼 추가함.
+    case merged(addedRows: Int)
+    /// 기존 파일에 이미 모든 기록이 있어 변경 없음.
+    case unchanged
+    /// 기존 파일과 새 CSV의 헤더(열 형식)가 달라 기존 파일을 건드리지 않음.
+    case headerMismatch
+
+    var summary: String {
+        switch self {
+        case .created: return "새로 저장"
+        case .merged(let addedRows): return "새 기록 \(addedRows)건 추가"
+        case .unchanged: return "변경 없음"
+        case .headerMismatch: return "열 형식이 달라 건드리지 않음"
+        }
+    }
+}
+
+/// 월별 주행기록 CSV(예: 2026-12.csv)와 차계부 엑셀(예: 차계부_2026-12.xlsx)을 구글 드라이브
+/// `드라이브로그/주행기록`, `드라이브로그/차계부` 폴더에 보존·병합 저장하고,
 /// 기존 CSV를 가져와 이어쓰기 위한 동기화 객체.
 ///
 /// 방식:
@@ -89,16 +111,25 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
     8. "구글 드라이브 연결" 버튼을 눌러 본인 계정으로 로그인하고 동의를 마칩니다.
 
     주의:
-    - 저장 폴더(예: 주행기록)는 첫 업로드 때 앱이 자동으로 만듭니다. 드라이브에서 미리 만들어 둔 동명 폴더는 앱 권한(drive.file)으로 보이지 않아, 앱이 같은 이름의 폴더를 따로 만들 수 있습니다. 기존 CSV를 이어쓰려면 앱이 만든 폴더 안의 파일이어야 합니다.
+    - 저장 폴더는 드라이브 최상위의 '드라이브로그'와 그 아래 '주행기록'·'차계부' 폴더로, 첫 연결/저장 때 앱이 자동으로 만듭니다. 드라이브에서 미리 만들어 둔 동명 폴더는 앱 권한(drive.file)으로 보이지 않아, 앱이 같은 이름의 폴더를 따로 만들 수 있습니다. 기존 CSV를 이어쓰려면 앱이 만든 폴더 안의 파일이어야 합니다.
+    - 기존 CSV 파일이 있으면 내용을 지우지 않고, 기존 헤더와 행은 그대로 둔 채 중복을 뺀 새 기록만 뒤에 덧붙입니다(병합).
     - 공유 시트로 드라이브 앱에 수동 저장한 CSV는 백업용일 뿐, 앱이 다시 내려받아 이어쓸 수 없습니다.
     - 클라이언트 ID는 비밀값이 아니지만, 토큰은 앱이 키체인에 보관합니다. 연결을 끊으면 토큰이 기기에서 지워집니다.
     """
+
+    /// 드라이브 최상위 폴더 이름.
+    static let rootFolderName = "드라이브로그"
+    /// 드라이브로그 하위 주행기록 폴더 이름.
+    static let tripsFolderName = "주행기록"
+    /// 드라이브로그 하위 차계부 폴더 이름.
+    static let logbookFolderName = "차계부"
 
     private static let clientIdDefaultsKey = "googleDriveClientId"
     private static let tokenKeychainAccount = "googleDriveTokens"
     private static let scope = "https://www.googleapis.com/auth/drive.file"
     private static let folderMimeType = "application/vnd.google-apps.folder"
     private static let csvMimeType = "text/csv"
+    static let xlsxMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     /// 로그인 세션이 끝나기 전에 해제되지 않도록 붙잡아 둔다.
     private var authSession: ASWebAuthenticationSession?
@@ -261,8 +292,22 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
 
     // MARK: - 업로드 / 다운로드
 
-    /// 폴더가 없으면 만들고, 같은 이름 파일이 있으면 덮어쓰고 없으면 새로 만든다.
-    func uploadMonthlyCSV(fileName: String, data: Data, folderName: String) async throws {
+    /// 드라이브 최상위 '드라이브로그' 아래 '주행기록'·'차계부' 폴더를 찾거나 만든다.
+    /// 연결 직후 폴더를 바로 만들어 두기 위해 공개 메서드로 둔다.
+    @discardableResult
+    func ensureBackupFolders() async throws -> (rootId: String, tripsId: String, logbookId: String) {
+        let rootId = try await ensureRootFolderId()
+        let tripsId = try await ensureSubfolderId(name: Self.tripsFolderName, rootId: rootId)
+        let logbookId = try await ensureSubfolderId(name: Self.logbookFolderName, rootId: rootId)
+        return (rootId, tripsId, logbookId)
+    }
+
+    /// 같은 이름 파일이 없으면 새로 만들고, 있으면 기존 내용(헤더·행)을 보존한 채
+    /// 중복을 뺀 새 행만 뒤에 덧붙인다(덮어쓰기로 지우지 않는다).
+    /// 기존 파일의 헤더와 새 CSV의 헤더가 다르면 기존 파일을 건드리지 않고 .headerMismatch를 돌려준다.
+    @discardableResult
+    func mergeMonthlyCSV(fileName: String, data: Data, folderName: String,
+                         keyColumns: [String]? = nil) async throws -> GoogleDriveMergeResult {
         let name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
         let folder = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !folder.isEmpty else {
@@ -270,25 +315,87 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
         }
         statusText = "구글 드라이브에 저장 중…"
         do {
-            let folderId = try await ensureFolderId(name: folder)
+            let rootId = try await ensureRootFolderId()
+            let folderId = try await ensureSubfolderId(name: folder, rootId: rootId)
             let existingFileId = try await findFileId(name: name, folderId: folderId)
+            let newText = Self.decodeCSVText(data) ?? ""
+            if let existingFileId {
+                let existingData = try await downloadFile(id: existingFileId)
+                let existingText = Self.decodeCSVText(existingData) ?? ""
+                let merged = LogbookStore.mergeCSV(existingText: existingText,
+                                                    newText: newText,
+                                                    keyColumns: keyColumns)
+                guard merged.headerMatches else {
+                    isConnected = true
+                    statusText = "\(Self.rootFolderName)/\(folder)/\(name): 기존 파일과 열 형식이 달라 건드리지 않았습니다."
+                    return .headerMismatch
+                }
+                guard merged.added > 0 else {
+                    isConnected = true
+                    statusText = "\(Self.rootFolderName)/\(folder)/\(name) 새 기록 없음"
+                    return .unchanged
+                }
+                let mergedData = Self.csvData(merged.text, includeBOM: Self.hasBOM(existingData))
+                _ = try await uploadMultipart(
+                    fileName: name,
+                    data: mergedData,
+                    folderId: folderId,
+                    existingFileId: existingFileId
+                )
+                isConnected = true
+                statusText = "\(Self.rootFolderName)/\(folder)/\(name)에 새 기록 \(merged.added)건 추가"
+                return .merged(addedRows: merged.added)
+            }
             _ = try await uploadMultipart(
                 fileName: name,
                 data: data,
                 folderId: folderId,
-                existingFileId: existingFileId
+                existingFileId: nil
             )
             isConnected = true
-            statusText = "\(folder)/\(name) 저장 완료"
+            statusText = "\(Self.rootFolderName)/\(folder)/\(name) 새로 저장"
+            return .created
         } catch {
             statusText = "저장 실패: \(error.localizedDescription)"
             throw error
         }
     }
 
-    /// 폴더나 파일이 없으면 nil을 돌려준다(다운로드에서는 폴더를 새로 만들지 않는다).
+    /// 폴더(`드라이브로그/<folderName>`)에 파일을 저장한다.
+    /// 같은 이름 파일이 있으면 내용을 교체(PATCH), 없으면 새로 만든다(POST).
+    /// xlsx처럼 호출 쪽에서 기존 내용을 병합해 새 데이터를 만든 경우에 쓴다.
+    func uploadBackupFile(fileName: String, data: Data, folderName: String,
+                          mimeType: String) async throws {
+        let name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folder = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !folder.isEmpty else {
+            throw GoogleDriveSyncError.invalidInput("파일 이름과 폴더 이름이 필요합니다.")
+        }
+        statusText = "구글 드라이브에 저장 중…"
+        do {
+            let rootId = try await ensureRootFolderId()
+            let folderId = try await ensureSubfolderId(name: folder, rootId: rootId)
+            let existingFileId = try await findFileId(name: name, folderId: folderId)
+            _ = try await uploadMultipart(
+                fileName: name,
+                data: data,
+                folderId: folderId,
+                existingFileId: existingFileId,
+                mimeType: mimeType
+            )
+            isConnected = true
+            statusText = "\(Self.rootFolderName)/\(folder)/\(name) \(existingFileId == nil ? "새로 저장" : "업데이트 완료")"
+        } catch {
+            statusText = "저장 실패: \(error.localizedDescription)"
+            throw error
+        }
+    }
+
+    /// 드라이브로그/차계부 같은 하위 폴더에 있는 파일을 내려받는다(없으면 nil).
+    /// 먼저 `드라이브로그/<folder>/<name>`을 찾고, 없으면 예전 구조인
+    /// 최상위 `<folder>/<name>` 폴더도 폴백으로 살펴본다.
     /// drive.file 권한이라 앱이 만든 폴더/파일만 찾을 수 있다.
-    func downloadMonthlyCSV(fileName: String, folderName: String) async throws -> Data? {
+    func downloadBackupFile(fileName: String, folderName: String) async throws -> Data? {
         let name = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
         let folder = folderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !folder.isEmpty else {
@@ -296,29 +403,45 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
         }
         statusText = "구글 드라이브에서 가져오는 중…"
         do {
-            guard let folderId = try await findFolderId(name: folder) else {
-                statusText = "드라이브에 \(folder) 폴더가 없습니다."
+            var targetFileId: String?
+            if let rootId = try await findFolderId(name: Self.rootFolderName, parentId: "root"),
+               let folderId = try await findFolderId(name: folder, parentId: rootId) {
+                targetFileId = try await findFileId(name: name, folderId: folderId)
+            }
+            // 예전 최상위 폴더 구조 폴백
+            if targetFileId == nil,
+               let legacyFolderId = try await findFolderId(name: folder, parentId: "root") {
+                targetFileId = try await findFileId(name: name, folderId: legacyFolderId)
+            }
+            guard let fileId = targetFileId else {
+                statusText = "드라이브에 \(Self.rootFolderName)/\(folder)/\(name) 파일이 없습니다."
                 return nil
             }
-            guard let fileId = try await findFileId(name: name, folderId: folderId) else {
-                statusText = "드라이브에 \(folder)/\(name) 파일이 없습니다."
-                return nil
-            }
-            let url = try Self.makeURL(
-                "https://www.googleapis.com/drive/v3/files/\(Self.encodePathComponent(fileId))",
-                queryItems: [URLQueryItem(name: "alt", value: "media")]
-            )
-            let data = try await driveRequest {
-                var request = URLRequest(url: url)
-                request.httpMethod = "GET"
-                return request
-            }
+            let data = try await downloadFile(id: fileId)
             isConnected = true
-            statusText = "\(folder)/\(name) 가져오기 완료"
+            statusText = "\(Self.rootFolderName)/\(folder)/\(name) 가져오기 완료"
             return data
         } catch {
             statusText = "가져오기 실패: \(error.localizedDescription)"
             throw error
+        }
+    }
+
+    /// 주행기록 월별 CSV 전용 별칭.
+    func downloadMonthlyCSV(fileName: String, folderName: String) async throws -> Data? {
+        try await downloadBackupFile(fileName: fileName, folderName: folderName)
+    }
+
+    /// 파일 ID로 파일 내용을 내려받는다.
+    private func downloadFile(id: String) async throws -> Data {
+        let url = try Self.makeURL(
+            "https://www.googleapis.com/drive/v3/files/\(Self.encodePathComponent(id))",
+            queryItems: [URLQueryItem(name: "alt", value: "media")]
+        )
+        return try await driveRequest {
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            return request
         }
     }
 
@@ -490,9 +613,11 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
         throw GoogleDriveSyncError.invalidResponse
     }
 
-    private func findFolderId(name: String) async throws -> String? {
+    /// 지정한 부모(`root` 또는 폴더 ID) 바로 아래의 폴더를 이름으로 찾는다.
+    private func findFolderId(name: String, parentId: String) async throws -> String? {
         let query = "name = '\(Self.escapeQueryLiteral(name))' "
-            + "and mimeType = '\(Self.folderMimeType)' and trashed = false"
+            + "and mimeType = '\(Self.folderMimeType)' and trashed = false "
+            + "and '\(Self.escapeQueryLiteral(parentId))' in parents"
         let url = try Self.makeURL(
             "https://www.googleapis.com/drive/v3/files",
             queryItems: [
@@ -511,15 +636,17 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
         return Self.firstFileId(in: data)
     }
 
-    private func ensureFolderId(name: String) async throws -> String {
-        if let existing = try await findFolderId(name: name) {
-            return existing
-        }
+    /// 부모 아래에 폴더를 만든다. (`parents: [parentId]`)
+    private func createFolder(name: String, parentId: String) async throws -> String {
         let url = try Self.makeURL(
             "https://www.googleapis.com/drive/v3/files",
             queryItems: [URLQueryItem(name: "fields", value: "id")]
         )
-        let metadata: [String: Any] = ["name": name, "mimeType": Self.folderMimeType]
+        let metadata: [String: Any] = [
+            "name": name,
+            "mimeType": Self.folderMimeType,
+            "parents": [parentId],
+        ]
         let body = try JSONSerialization.data(withJSONObject: metadata)
         let data = try await driveRequest {
             var request = URLRequest(url: url)
@@ -532,6 +659,22 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
             throw GoogleDriveSyncError.invalidResponse
         }
         return id
+    }
+
+    /// 드라이브 최상위의 '드라이브로그' 폴더를 찾거나 만든다.
+    private func ensureRootFolderId() async throws -> String {
+        if let existing = try await findFolderId(name: Self.rootFolderName, parentId: "root") {
+            return existing
+        }
+        return try await createFolder(name: Self.rootFolderName, parentId: "root")
+    }
+
+    /// '드라이브로그' 아래의 하위 폴더(주행기록/차계부)를 찾거나 만든다.
+    private func ensureSubfolderId(name: String, rootId: String) async throws -> String {
+        if let existing = try await findFolderId(name: name, parentId: rootId) {
+            return existing
+        }
+        return try await createFolder(name: name, parentId: rootId)
     }
 
     private func findFileId(name: String, folderId: String) async throws -> String? {
@@ -560,9 +703,10 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
         fileName: String,
         data: Data,
         folderId: String,
-        existingFileId: String?
+        existingFileId: String?,
+        mimeType: String = Self.csvMimeType
     ) async throws -> Data {
-        var metadata: [String: Any] = ["name": fileName, "mimeType": Self.csvMimeType]
+        var metadata: [String: Any] = ["name": fileName, "mimeType": mimeType]
         if existingFileId == nil {
             metadata["parents"] = [folderId]
         }
@@ -575,7 +719,7 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
         body.append(Data("Content-Type: application/json; charset=UTF-8\r\n\r\n".utf8))
         body.append(Data("\(metadataJSON)\r\n".utf8))
         body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Type: \(Self.csvMimeType)\r\n\r\n".utf8))
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
         body.append(data)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
 
@@ -608,6 +752,23 @@ final class GoogleDriveSync: NSObject, ObservableObject, ASWebAuthenticationPres
     }
 
     // MARK: - 작은 도우미
+
+    private static func decodeCSVText(_ data: Data) -> String? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        // BOM 문자(U+FEFF)는 따로 hasBOM으로 판단하므로 본문에서는 뗀다.
+        return text.hasPrefix("\u{FEFF}") ? String(text.dropFirst()) : text
+    }
+
+    private static func hasBOM(_ data: Data) -> Bool {
+        guard data.count >= 3 else { return false }
+        return [UInt8](data.prefix(3)) == [0xEF, 0xBB, 0xBF]
+    }
+
+    private static func csvData(_ text: String, includeBOM: Bool) -> Data {
+        var data = includeBOM ? Data([0xEF, 0xBB, 0xBF]) : Data()
+        data.append(Data(text.utf8))
+        return data
+    }
 
     private static func makeURL(_ base: String, queryItems: [URLQueryItem]) throws -> URL {
         var components = URLComponents(string: base)

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Combine
 import CoreLocation
 
 @MainActor
@@ -56,7 +57,12 @@ final class AppModel: ObservableObject {
     let recorder = TripRecorder()
     let locationManager = LocationManager()
     let logStore = LogStore()
+    let logbook = LogbookStore()
+    let driveSync = GoogleDriveSync()
     @Published var logText: String = ""
+
+    private var cancellables = Set<AnyCancellable>()
+    private var backupQueue: Task<Void, Never>?
 
     init() {
         vin = service.savedVIN ?? ""
@@ -68,6 +74,14 @@ final class AppModel: ObservableObject {
         }
         legs = recorder.legs
         recorder.vehicleName = vehicleName
+
+        // 로그북·드라이브 상태가 바뀌면 이 모델을 보고 있는 화면도 다시 그린다.
+        logbook.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        driveSync.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
 
         service.onStatusChange = { [weak self] status in
             guard let self else { return }
@@ -90,8 +104,9 @@ final class AppModel: ObservableObject {
                 sample.longitude = location.coordinate.longitude
             }
             self.lastSample = sample
-            if self.recorder.handle(sample) != nil {
+            if let leg = self.recorder.handle(sample) {
                 self.legs = self.recorder.legs
+                self.handleFinalizedLeg(leg)
             }
             self.isRecordingTrip = self.recorder.isRecording
         }
@@ -151,8 +166,9 @@ final class AppModel: ObservableObject {
         if isLogging {
             service.stopLogging()
             locationManager.stop()
-            if recorder.finishCurrentTrip() != nil {
+            if let leg = recorder.finishCurrentTrip() {
                 legs = recorder.legs
+                handleFinalizedLeg(leg)
             }
             isRecordingTrip = false
             isLogging = false
@@ -429,6 +445,146 @@ final class AppModel: ObservableObject {
 
     var legsDescending: [TripLeg] {
         legs.sorted { $0.startAt > $1.startAt }
+    }
+
+    // MARK: - 구글 드라이브 자동 백업
+
+    /// 주행 구간이 새로 확정되면 로그북에 반영하고,
+    /// 구글 드라이브 연결 + 자동 백업 설정이 켜져 있으면 해당 월의 두 CSV를 백그라운드로 병합 업로드한다.
+    private func handleFinalizedLeg(_ leg: TripLeg) {
+        logbook.sync(appLegs: [leg], sends: sendRecords,
+                     home: homePlace, company: companyPlace)
+        appendLog("주행 구간 확정: \(String(format: "%.2f", leg.distanceKm))km")
+        guard driveSync.isConnected, DriveSettings.googleDriveAutoBackup else { return }
+        let ym = Self.yearMonth(for: leg.startAt)
+        enqueueBackup(year: ym.year, month: ym.month, reason: "주행 확정")
+    }
+
+    /// 기록기(recorder)에 쌓인 앱 주행 구간 중 아직 로그북에 없는 구간을 모두 반영한다.
+    func syncLogbookFromRecorder() {
+        logbook.sync(appLegs: legs, sends: sendRecords,
+                     home: homePlace, company: companyPlace)
+    }
+
+    /// 구글 드라이브 연결 직후 드라이브로그/주행기록·차계부 폴더를 만들고
+    /// 현재 월과 데이터가 있는 월의 CSV 두 개를 바로 만들어 올린다.
+    func connectGoogleDrive() async {
+        await driveSync.connect()
+        guard driveSync.isConnected else { return }
+        appendLog("구글 드라이브 연결 성공 - 백업 폴더/CSV 준비")
+        syncLogbookFromRecorder()
+        do {
+            _ = try await driveSync.ensureBackupFolders()
+        } catch {
+            driveSync.statusText = "백업 폴더 준비 실패: \(error.localizedDescription)"
+            appendLog("드라이브 폴더 준비 실패: \(error.localizedDescription)")
+            return
+        }
+        for ym in backupMonths() {
+            await uploadBackupMonth(year: ym.year, month: ym.month, reason: "연결 직후")
+        }
+    }
+
+    /// 자동 백업 Task를 순서대로 실행해 같은 파일을 동시에 쓰지 않게 한다.
+    private func enqueueBackup(year: Int, month: Int, reason: String) {
+        let previous = backupQueue
+        backupQueue = Task { @MainActor [weak self] in
+            _ = await previous?.value
+            guard let self else { return }
+            await self.uploadBackupMonth(year: year, month: month, reason: reason)
+        }
+    }
+
+    /// 해당 연/월의 주행기록 CSV(기존 행 보존 + 새 행 병합)와
+    /// 차계부 엑셀(기존 파일/셀 값 보존 + 빈 날짜만 채움)을 드라이브에 저장한다.
+    /// 실패해도 주행 기록/앱 동작은 막지 않고 statusText와 로그에만 남긴다.
+    func uploadBackupMonth(year: Int, month: Int, reason: String) async {
+        let csvName = logbook.monthlyCSVFileName(year: year, month: month)
+        let xlsxName = logbook.monthlyLogbookFileName(year: year, month: month)
+        do {
+            let tripsResult = try await driveSync.mergeMonthlyCSV(
+                fileName: csvName,
+                data: Self.csvData(logbook.monthlyCSV(year: year, month: month)),
+                folderName: GoogleDriveSync.tripsFolderName,
+                keyColumns: ["시작 일시"]
+            )
+            let xlsxResult = try await uploadLogbookWorkbook(year: year, month: month, fileName: xlsxName)
+            appendLog("드라이브 백업(\(reason)) \(csvName)/\(xlsxName): "
+                + "주행기록 \(tripsResult.summary), 차계부 \(xlsxResult)")
+        } catch {
+            driveSync.statusText = "드라이브 백업 실패: \(error.localizedDescription)"
+            appendLog("드라이브 백업 실패(\(reason)) \(csvName)/\(xlsxName): \(error.localizedDescription)")
+        }
+    }
+
+    /// 차계부 엑셀을 만든다. 드라이브에 같은 달 파일이 있으면 그 파일을 양식으로 써서
+    /// 기존 시트/셀 값을 보존한 채 비어 있는 날짜 행만 채우고, 없으면 앱 번들 양식으로 새로 만든다.
+    private func uploadLogbookWorkbook(year: Int, month: Int, fileName: String) async throws -> String {
+        let existing = try await driveSync.downloadBackupFile(
+            fileName: fileName, folderName: GoogleDriveSync.logbookFolderName)
+        let templateData: Data
+        if let existing {
+            templateData = existing
+        } else {
+            guard let templateURL = Bundle.main.url(forResource: "logbook-template", withExtension: "xlsx"),
+                  let bundled = try? Data(contentsOf: templateURL) else {
+                throw GoogleDriveSyncError.invalidInput("엑셀 양식 파일을 찾지 못했습니다.")
+            }
+            templateData = bundled
+        }
+        let rows = logbook.dayLogs(year: year, month: month).map { dayLog -> WorkbookDayRow in
+            let day = Int(dayLog.dateKey.split(separator: "-").last ?? "") ?? 1
+            return WorkbookDayRow(day: day, departure: dayLog.departure,
+                                  clients: dayLog.clients, clientKm: dayLog.clientKm,
+                                  destName: dayLog.destName, destKm: dayLog.destKm)
+        }
+        let workbook = try LogbookWorkbook.makeWorkbook(template: templateData,
+                                                        year: year, month: month, rows: rows)
+        if let existing, existing == workbook {
+            driveSync.statusText = "\(GoogleDriveSync.rootFolderName)/\(GoogleDriveSync.logbookFolderName)/\(fileName) 변경 없음"
+            return "변경 없음"
+        }
+        try await driveSync.uploadBackupFile(fileName: fileName, data: workbook,
+                                             folderName: GoogleDriveSync.logbookFolderName,
+                                             mimeType: GoogleDriveSync.xlsxMimeType)
+        return existing == nil ? "새로 저장" : "기존 값 보존 후 업데이트"
+    }
+
+    /// 현재 월과 로그북에 데이터가 있는 월 목록(오름차순).
+    private func backupMonths() -> [(year: Int, month: Int)] {
+        var keys = Set<String>()
+        for leg in logbook.legs { keys.insert(String(leg.dateKey.prefix(7))) }
+        for dayLog in logbook.dayLogs { keys.insert(String(dayLog.dateKey.prefix(7))) }
+        keys.insert(Self.monthKey(for: Date()))
+        return keys.compactMap { key -> (year: Int, month: Int)? in
+            let parts = key.split(separator: "-")
+            guard parts.count == 2,
+                  let year = Int(parts[0]), let month = Int(parts[1]) else { return nil }
+            return (year, month)
+        }.sorted { ($0.year, $0.month) < ($1.year, $1.month) }
+    }
+
+    private static func yearMonth(for date: Date) -> (year: Int, month: Int) {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Seoul") ?? .current
+        let components = calendar.dateComponents([.year, .month], from: date)
+        return (components.year ?? 2000, components.month ?? 1)
+    }
+
+    private static func monthKey(for date: Date) -> String {
+        let ym = yearMonth(for: date)
+        return String(format: "%04d-%02d", ym.year, ym.month)
+    }
+
+    private static func csvData(_ csv: String) -> Data {
+        var data = Data([0xEF, 0xBB, 0xBF])
+        data.append(Data(csv.utf8))
+        return data
+    }
+
+    private func appendLog(_ message: String) {
+        logStore.add(message)
+        logText = logStore.text
     }
 
 }

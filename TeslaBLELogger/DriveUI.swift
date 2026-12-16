@@ -39,6 +39,7 @@ enum DriveSettingsKey {
     static let voiceGuide = "settings.voiceGuide"
     static let alertSound = "settings.alertSound"
     static let overSpeedPercent = "settings.overSpeedPercent"
+    static let googleDriveAutoBackup = "settings.googleDriveAutoBackup"
 }
 
 enum DriveSettings {
@@ -54,6 +55,10 @@ enum DriveSettings {
     /// 제한속도 대비 초과 비율(%). 기본 10%.
     static var overSpeedPercent: Int {
         UserDefaults.standard.object(forKey: DriveSettingsKey.overSpeedPercent) as? Int ?? 10
+    }
+    /// 주행이 확정될 때 구글 드라이브로 CSV를 자동 백업할지. 기본값 true.
+    static var googleDriveAutoBackup: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.googleDriveAutoBackup) as? Bool ?? true
     }
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {

@@ -33,6 +33,7 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.voiceGuide) private var voiceGuide = true
     @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
+    @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
 
     @State private var logFile: IdentifiableURL?
     @State private var showPairing = false
@@ -299,12 +300,9 @@ struct SettingsView: View {
                                     latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
                 }
                 DriveHairline()
-                DriveInfoRow(title: "구글 드라이브 백업",
-                             subtitle: "주행기록 월별 CSV(YYYY-MM.csv) 저장") {
-                    Text("주행기록 탭")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(DriveTheme.textSecondary)
-                }
+                DriveToggleRow(title: "구글 드라이브 백업",
+                               subtitle: "주행 확정 시 드라이브로그/주행기록 CSV·차계부 엑셀 자동 업데이트 (연결은 주행기록 탭에서)",
+                               isOn: $googleDriveAutoBackup)
             }
         }
     }
