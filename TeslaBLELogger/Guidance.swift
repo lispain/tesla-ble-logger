@@ -53,7 +53,8 @@ final class SpeedCameraService: ObservableObject {
     private var prevLat: Double?, prevLon: Double?
     private var heading: Double?
 
-    func update(lat: Double, lon: Double, speedKmh: Double?, roadLimitKmh: Int?) {
+    func update(lat: Double, lon: Double, speedKmh: Double?, roadLimitKmh: Int?,
+                overSpeedFactor: Double = DriveSettings.overSpeedFactor) {
         if let pLat = prevLat, let pLon = prevLon,
            GeoMath.distanceM(lat1: pLat, lon1: pLon, lat2: lat, lon2: lon) > 15 {
             heading = GeoMath.bearing(lat1: pLat, lon1: pLon, lat2: lat, lon2: lon)
@@ -67,7 +68,8 @@ final class SpeedCameraService: ObservableObject {
             lastFetch = Date(); fetchLat = lat; fetchLon = lon
             fetchCameras(lat: lat, lon: lon)
         }
-        recompute(lat: lat, lon: lon, speedKmh: speedKmh, roadLimitKmh: roadLimitKmh)
+        recompute(lat: lat, lon: lon, speedKmh: speedKmh, roadLimitKmh: roadLimitKmh,
+                  overSpeedFactor: overSpeedFactor)
     }
 
     private func fetchCameras(lat: Double, lon: Double) {
@@ -90,7 +92,8 @@ final class SpeedCameraService: ObservableObject {
         }
     }
 
-    private func recompute(lat: Double, lon: Double, speedKmh: Double?, roadLimitKmh: Int?) {
+    private func recompute(lat: Double, lon: Double, speedKmh: Double?, roadLimitKmh: Int?,
+                           overSpeedFactor: Double) {
         var best: (Camera, Double)?
         for camera in cameras {
             let distance = GeoMath.distanceM(lat1: lat, lon1: lon, lat2: camera.lat, lon2: camera.lon)
@@ -107,7 +110,7 @@ final class SpeedCameraService: ObservableObject {
             return
         }
         let limit = camera.limitKmh ?? roadLimitKmh
-        let over = limit.map { (speedKmh ?? 0) > Double($0) + 3 } ?? false
+        let over = limit.map { (speedKmh ?? 0) > Double($0) * overSpeedFactor } ?? false
         alert = CameraAlert(distanceM: distance, limitKmh: limit, name: camera.name, isOverSpeed: over)
         AlertSound.shared.cameraApproach(name: camera.name, limitKmh: limit, distanceM: distance)
         if over, distance < 600 {

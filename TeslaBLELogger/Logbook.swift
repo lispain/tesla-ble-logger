@@ -590,14 +590,7 @@ final class LogbookStore: ObservableObject {
     }
 }
 
-// MARK: - 주행 기록 화면 (공간 주행 기록 탭과 같은 구성)
-
-private extension Color {
-    static let logBackground = Color(red: 0.95, green: 0.95, blue: 0.97)
-    static let logAccent = Color(red: 0.0, green: 0.48, blue: 1.0)
-    static let logGray = Color(red: 0.44, green: 0.44, blue: 0.47)
-    static let logInner = Color(red: 0.95, green: 0.95, blue: 0.97)
-}
+// MARK: - 주행기록·차계부 탭 (시안 2: 월 요약 · 날짜별 구간 · 내보내기)
 
 struct LogbookView: View {
     @EnvironmentObject var model: AppModel
@@ -612,6 +605,13 @@ struct LogbookView: View {
     @State private var editingDayLog: DayLog?
     @State private var showDriveGuide = false
     @State private var driveClientId = ""
+    @State private var showDayLogs = true
+
+    private struct LegDay: Identifiable {
+        var id: String { dateKey }
+        let dateKey: String
+        let legs: [LogbookLeg]
+    }
 
     init() {
         let now = Date()
@@ -622,22 +622,35 @@ struct LogbookView: View {
 
     private var monthLegs: [LogbookLeg] { store.legs(year: year, month: month) }
     private var monthDayLogs: [DayLog] { store.dayLogs(year: year, month: month) }
+    /// 합쳐진 구간을 하나로 접은 목록. 요약 숫자는 이 기준으로 센다.
+    private var effectiveLegs: [LogbookLeg] { store.effectiveLegs(monthLegs) }
+    private var businessLegs: [LogbookLeg] {
+        effectiveLegs.filter { $0.purpose == .business && $0.included }
+    }
+    private var businessKm: Double {
+        businessLegs.reduce(0) { $0 + $1.distanceKm }
+    }
+    private var driveDays: Int {
+        Set(effectiveLegs.map { $0.dateKey }).count
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 14) {
-                    monthSection
-                    updateSection
-                    dayLogSection
-                    legSection
-                    fileSection
-                    driveSection
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    monthBar
+                    recordSection
+                    logbookSection
+                    statusMessage
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 30)
             }
-            .background(Color.logBackground)
-            .navigationTitle("주행 기록")
+            .background(DriveTheme.background.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom) { mergeBar }
             .sheet(item: $shareFile) { file in ShareSheet(items: [file.url]) }
             .sheet(item: $editingDayLog) { dayLog in
                 DayLogEditView(dayLog: dayLog) { edited in
@@ -653,7 +666,7 @@ struct LogbookView: View {
                 refresh()
             }
         }
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, .dark)
     }
 
     private func refresh() {
@@ -664,25 +677,41 @@ struct LogbookView: View {
         }
     }
 
-    // MARK: 월 선택 / 업데이트
+    // MARK: 머리말 · 월 이동
 
-    private var monthSection: some View {
-        card {
-            HStack {
-                Button { moveMonth(-1) } label: {
-                    Image(systemName: "chevron.left").font(.system(size: 20, weight: .bold))
-                }
-                Spacer()
-                Text("\(year)년 \(month)월")
-                    .font(.system(size: 22, weight: .bold))
-                Spacer()
-                Button { moveMonth(1) } label: {
-                    Image(systemName: "chevron.right").font(.system(size: 20, weight: .bold))
-                }
-            }
-            Text("구간 \(monthLegs.count)개 · 차계부 \(monthDayLogs.count)일")
-                .font(.footnote).foregroundStyle(Color.logGray)
+    private var header: some View {
+        DriveScreenHeader(title: "주행기록", subtitle: "모든 구간은 주행기록, 업무용만 차계부로 정리해요")
+    }
+
+    private var monthBar: some View {
+        HStack(spacing: 10) {
+            Text("\(year)년 \(month)월")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(DriveTheme.textPrimary)
+            Spacer(minLength: 8)
+            monthSwitcher
         }
+    }
+
+    private var monthSwitcher: some View {
+        HStack(spacing: 12) {
+            Button { moveMonth(-1) } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+            .buttonStyle(.plain)
+            Button { moveMonth(1) } label: {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(DriveTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func moveMonth(_ delta: Int) {
@@ -692,206 +721,310 @@ struct LogbookView: View {
         if newMonth > 12 { newMonth = 1; newYear += 1 }
         month = newMonth
         year = newYear
+        mergeSelection = []
+        expandedLegs = []
     }
 
-    private var updateSection: some View {
-        card {
-            Button {
-                refresh()
-                store.autoRegisterAll()
-                store.statusText = "차계부를 업데이트했어요"
-            } label: {
-                Text("지금 차계부 업데이트")
-                    .font(.system(size: 20, weight: .bold))
-                    .frame(maxWidth: .infinity, minHeight: 54)
-                    .foregroundStyle(.white)
-                    .background(Color.logAccent)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+    // MARK: 주행기록 (원본 구간) / 차계부 (업무용 정리)
+
+    private var totalKm: Double {
+        effectiveLegs.reduce(0) { $0 + $1.distanceKm }
+    }
+
+    private var recordSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("주행기록", subtitle: "업무·개인 구분 없이 기록한 모든 구간")
+            HStack(spacing: 8) {
+                DriveStatTile(value: "\(monthLegs.count)건", label: "전체 구간")
+                DriveStatTile(value: String(format: "%.1f km", totalKm), label: "총 주행거리")
+                DriveStatTile(value: "\(driveDays)일", label: "운행 일수")
             }
-            .buttonStyle(.plain)
-            if !store.statusText.isEmpty {
-                Text(store.statusText)
-                    .font(.footnote).foregroundStyle(Color.logGray)
-            }
+            legList
+            recordFileCard
         }
     }
 
-    // MARK: 차계부 행
-
-    private var dayLogSection: some View {
-        card {
-            Text("차계부")
-                .font(.system(size: 20, weight: .bold))
-            if monthDayLogs.isEmpty {
-                Text("아직 차계부 행이 없어요. 업무용 구간에 거래처를 지정하면 자동으로 만들어져요.")
-                    .font(.footnote).foregroundStyle(Color.logGray)
+    private var logbookSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("차계부", subtitle: "업무용 구간만 거래처·거리로 정리")
+            HStack(spacing: 8) {
+                DriveStatTile(value: String(format: "%.1f km", businessKm), label: "업무 거리")
+                DriveStatTile(value: "\(businessLegs.count)건", label: "업무 구간")
+                DriveStatTile(value: "\(monthDayLogs.count)일", label: "차계부 행")
             }
-            ForEach(monthDayLogs) { dayLog in
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(dayLogTitle(dayLog))
-                            .font(.system(size: 17, weight: .bold))
-                        Text(dayLog.routeText)
-                            .font(.system(size: 16))
-                        Text(dayLogDetail(dayLog))
-                            .font(.footnote).foregroundStyle(Color.logGray)
-                    }
-                    Spacer(minLength: 0)
-                    VStack(spacing: 6) {
-                        Button("수정") { editingDayLog = dayLog }
-                        Button(dayLog.confirmed ? "확정됨" : "확정") {
-                            var edited = dayLog
-                            edited.confirmed.toggle()
-                            store.saveDayLog(edited)
-                        }
-                        Button("삭제", role: .destructive) { store.deleteDayLog(id: dayLog.id) }
-                    }
-                    .font(.system(size: 15, weight: .semibold))
-                }
-                .padding(.vertical, 6)
-                if dayLog.id != monthDayLogs.last?.id { Divider() }
-            }
-            Button("차계부 행 직접 추가") {
-                editingDayLog = DayLog(dateKey: LogbookStore.dateKey(for: Date()),
-                                       departure: "집:방화동", clients: [""],
-                                       clientKm: nil, destName: "", destKm: nil)
-            }
-            .font(.system(size: 16, weight: .semibold))
+            dayLogCard
+            excelCard
         }
     }
 
-    private func dayLogTitle(_ dayLog: DayLog) -> String {
-        let parts = dayLog.dateKey.split(separator: "-")
-        guard parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]) else {
-            return dayLog.dateKey
+    private func sectionHeader(_ title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 18, weight: .heavy))
+                .foregroundStyle(DriveTheme.textPrimary)
+            Text(subtitle)
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
         }
-        return "\(month)/\(day)"
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 6)
     }
 
-    private func dayLogDetail(_ dayLog: DayLog) -> String {
-        var parts: [String] = []
-        if let clientKm = dayLog.clientKm { parts.append("거래처까지 \(clientKm)km") }
-        if let destKm = dayLog.destKm { parts.append("이후 \(destKm)km") }
-        if let total = dayLog.totalKm { parts.append("합계 \(total)km") }
-        parts.append(dayLog.confirmed ? "확정" : "초안")
-        return parts.joined(separator: " · ")
-    }
+    // MARK: 날짜별 주행 구간
 
-    // MARK: 구간 목록
-
-    private var legSection: some View {
-        card {
-            HStack {
-                Text("주행 구간")
-                    .font(.system(size: 20, weight: .bold))
-                Spacer()
-                if mergeSelection.count >= 2 {
-                    Button("선택 구간 합치기") {
-                        store.mergeLegs(ids: mergeSelection)
-                        mergeSelection = []
-                        store.autoRegisterAll()
-                    }
-                    .font(.system(size: 15, weight: .bold))
-                }
+    private var dayGroups: [LegDay] {
+        let sorted = monthLegs.sorted { $0.startAt > $1.startAt }
+        var keys: [String] = []
+        var map: [String: [LogbookLeg]] = [:]
+        for leg in sorted {
+            if map[leg.dateKey] == nil {
+                keys.append(leg.dateKey)
+                map[leg.dateKey] = []
             }
-            if monthLegs.isEmpty {
-                Text("이 달 구간이 없어요. 상태 탭에서 기록을 시작하거나 기존 CSV를 가져오세요.")
-                    .font(.footnote).foregroundStyle(Color.logGray)
-            }
-            ForEach(monthLegs) { leg in
-                legRow(leg)
-                if leg.id != monthLegs.last?.id { Divider() }
-            }
+            map[leg.dateKey]?.append(leg)
         }
+        return keys.map { LegDay(dateKey: $0, legs: map[$0] ?? []) }
     }
 
     @ViewBuilder
-    private func legRow(_ leg: LogbookLeg) -> some View {
-        let collapsed = leg.purpose == .personal && !expandedLegs.contains(leg.id)
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Button {
-                    if mergeSelection.contains(leg.id) { mergeSelection.remove(leg.id) }
-                    else { mergeSelection.insert(leg.id) }
-                } label: {
-                    Image(systemName: mergeSelection.contains(leg.id)
-                          ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 20))
-                        .foregroundStyle(Color.logAccent)
-                }
-                .buttonStyle(.plain)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(leg.fromName) → \(leg.toName)")
-                        .font(.system(size: 17, weight: .bold))
-                        .lineLimit(collapsed ? 1 : 2)
-                    Text(legSubtitle(leg))
-                        .font(.footnote).foregroundStyle(Color.logGray)
-                }
-                Spacer(minLength: 0)
-                if leg.mergedGroupId != nil {
-                    Button("합치기 취소") {
-                        store.unmergeLeg(id: leg.id)
-                        store.autoRegisterAll()
-                    }
+    private var legList: some View {
+        if monthLegs.isEmpty {
+            DriveCard(spacing: 6) {
+                Text("이 달 주행기록이 없어요")
                     .font(.system(size: 14, weight: .semibold))
-                }
+                    .foregroundStyle(DriveTheme.textSecondary)
+                Text("주행 탭에서 기록을 시작하면 기어 P → D/R 구간이 자동으로 주행기록에 쌓여요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
             }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if leg.purpose == .personal {
-                    if expandedLegs.contains(leg.id) { expandedLegs.remove(leg.id) }
-                    else { expandedLegs.insert(leg.id) }
+        } else {
+            VStack(alignment: .leading, spacing: 16) {
+                ForEach(dayGroups) { group in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(dayTitle(group.dateKey))
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                        ForEach(group.legs) { leg in
+                            legCard(leg)
+                        }
+                    }
                 }
-            }
-            if !collapsed {
-                legControls(leg)
             }
         }
-        .padding(.vertical, 6)
     }
 
-    private func legSubtitle(_ leg: LogbookLeg) -> String {
+    private func dayTitle(_ dateKey: String) -> String {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.timeZone = TimeZone(identifier: "Asia/Seoul")
+        parser.dateFormat = "yyyy-MM-dd"
+        guard let date = parser.date(from: dateKey) else { return dateKey }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ko_KR")
         formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
-        formatter.dateFormat = "M/d HH:mm"
-        var text = "\(formatter.string(from: leg.startAt)) · \(String(format: "%.1f", leg.distanceKm))km · \(leg.purpose.label)"
-        if leg.mergedGroupId != nil { text += " · 합쳐진 구간" }
-        return text
+        formatter.dateFormat = "M월 d일 (E)"
+        return formatter.string(from: date)
     }
+
+    private func legCard(_ leg: LogbookLeg) -> some View {
+        let expanded = expandedLegs.contains(leg.id)
+        let mergeSelected = mergeSelection.contains(leg.id)
+        let dimmed = leg.purpose == .personal
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    DriveBadge(text: leg.purpose.label,
+                               background: badgeColor(leg),
+                               foreground: dimmed ? DriveTheme.textSecondary : Color.white)
+                    Text("\(leg.fromName) → \(leg.toName)")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(dimmed ? Color.white.opacity(0.72) : DriveTheme.textPrimary)
+                        .lineLimit(expanded ? 3 : 1)
+                    Spacer(minLength: 6)
+                    Text(String(format: "%.1f km", leg.distanceKm))
+                        .font(.system(size: 15, weight: .heavy))
+                        .foregroundStyle(dimmed ? Color.white.opacity(0.72) : DriveTheme.textPrimary)
+                        .lineLimit(1)
+                }
+                Text(legDetail(leg))
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .lineLimit(2)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if expanded {
+                        expandedLegs.remove(leg.id)
+                    } else {
+                        expandedLegs.insert(leg.id)
+                    }
+                }
+            }
+            if expanded {
+                legControls(leg)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DriveTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(mergeSelected ? DriveTheme.blue : Color.clear, lineWidth: 1.5)
+        )
+    }
+
+    private func badgeColor(_ leg: LogbookLeg) -> Color {
+        switch leg.purpose {
+        case .business: return DriveTheme.greenDeep
+        case .personal: return DriveTheme.cardRaised
+        case .unclassified: return DriveTheme.blueDeep
+        }
+    }
+
+    private func legDetail(_ leg: LogbookLeg) -> String {
+        var parts = ["\(clockText(leg.startAt)) 출발", "\(clockText(leg.endAt)) 도착"]
+        switch leg.purpose {
+        case .business:
+            if leg.isHomeOrCompanyArrival {
+                parts.append("거리만 포함")
+            } else if leg.isClient == true {
+                let name = leg.clientName.trimmingCharacters(in: .whitespaces)
+                parts.append(name.isEmpty ? "거래처" : "거래처 \(name)")
+            } else {
+                parts.append("단순 경유")
+            }
+            parts.append(leg.included ? "차계부 반영" : "차계부 제외")
+        case .personal:
+            parts.append("차계부 제외")
+        case .unclassified:
+            parts.append("미분류")
+        }
+        if leg.mergedGroupId != nil { parts.append("합쳐진 구간") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func clockText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
+    // MARK: 구간 수정
 
     @ViewBuilder
     private func legControls(_ leg: LogbookLeg) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("업무 구분", selection: purposeBinding(leg)) {
-                Text("업무용").tag(LegPurpose.business)
-                Text("개인용").tag(LegPurpose.personal)
-                Text("미분류").tag(LegPurpose.unclassified)
-            }
-            .pickerStyle(.segmented)
+            DriveSegmented(options: [(LegPurpose.business, "업무용"),
+                                     (LegPurpose.personal, "개인용"),
+                                     (LegPurpose.unclassified, "미분류")],
+                           tint: DriveTheme.blue,
+                           selection: purposeBinding(leg))
             if leg.purpose == .business {
-                Picker("거래처 여부", selection: clientBinding(leg)) {
-                    Text("거래처").tag(true)
-                    Text("단순 경유").tag(false)
-                }
-                .pickerStyle(.segmented)
+                DriveSegmented(options: [(true, "거래처"), (false, "단순 경유")],
+                               tint: DriveTheme.green,
+                               selection: clientBinding(leg))
                 if leg.isClient == true {
                     TextField("거래처명", text: clientNameBinding(leg))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 17))
+                        .autocorrectionDisabled()
+                        .driveField()
                 }
             }
-            HStack(spacing: 10) {
-                TextField("출발지", text: fromNameBinding(leg))
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 16))
-                Toggle("포함", isOn: includedBinding(leg))
-                    .fixedSize()
+            TextField("출발지", text: fromNameBinding(leg))
+                .autocorrectionDisabled()
+                .driveField()
+            DriveToggleRow(title: "차계부 포함",
+                           subtitle: "포함해야 엑셀·CSV에 들어가요",
+                           isOn: includedBinding(leg))
+            HStack(spacing: 8) {
+                Button {
+                    toggleMerge(leg)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: mergeSelection.contains(leg.id)
+                              ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 12, weight: .bold))
+                        Text(mergeSelection.contains(leg.id) ? "합치기 선택됨" : "합치기 선택")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundStyle(mergeSelection.contains(leg.id)
+                                     ? DriveTheme.blue : DriveTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 8)
+                if leg.mergedGroupId != nil {
+                    Button {
+                        store.unmergeLeg(id: leg.id)
+                        store.autoRegisterAll()
+                    } label: {
+                        Text("합치기 취소")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    store.deleteLeg(id: leg.id)
+                    mergeSelection.remove(leg.id)
+                } label: {
+                    Text("구간 삭제")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DriveTheme.red)
+                }
+                .buttonStyle(.plain)
             }
-            Button("구간 삭제", role: .destructive) {
-                store.deleteLeg(id: leg.id)
+        }
+        .padding(.top, 2)
+    }
+
+    private func toggleMerge(_ leg: LogbookLeg) {
+        withAnimation(.easeInOut(duration: 0.15)) {
+            if mergeSelection.contains(leg.id) {
+                mergeSelection.remove(leg.id)
+            } else {
+                mergeSelection.insert(leg.id)
             }
-            .font(.system(size: 15, weight: .semibold))
+        }
+    }
+
+    @ViewBuilder
+    private var mergeBar: some View {
+        if mergeSelection.count >= 2 {
+            HStack(spacing: 12) {
+                Text("구간 \(mergeSelection.count)개 선택")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                Spacer(minLength: 8)
+                Button("선택 해제") {
+                    withAnimation { mergeSelection = [] }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DriveTheme.textSecondary)
+                .buttonStyle(.plain)
+                Button {
+                    store.mergeLegs(ids: mergeSelection)
+                    mergeSelection = []
+                    store.autoRegisterAll()
+                } label: {
+                    Text("합치기")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 36)
+                        .background(DriveTheme.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(DriveTheme.cardRaised)
+            .overlay(alignment: .top) {
+                Rectangle().fill(DriveTheme.stroke).frame(height: 1)
+            }
         }
     }
 
@@ -938,22 +1071,180 @@ struct LogbookView: View {
         })
     }
 
-    // MARK: 파일 (엑셀/CSV)
+    // MARK: 차계부 행 (엑셀용)
 
-    private var fileSection: some View {
-        card {
-            Text("차계부 파일")
-                .font(.system(size: 20, weight: .bold))
-            Button("엑셀 차계부 내보내기") { exportExcel() }
-                .font(.system(size: 17, weight: .bold))
-            Button("월별 CSV 내보내기 (\(store.monthlyCSVFileName(year: year, month: month)))") {
+    private var dayLogCard: some View {
+        DriveCard(spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { showDayLogs.toggle() }
+            } label: {
+                DriveDisclosureRow(title: "차계부 행",
+                                   subtitle: "엑셀에 들어가는 업무용 날짜별 정리",
+                                   isExpanded: showDayLogs)
+            }
+            .buttonStyle(.plain)
+            if showDayLogs {
+                if monthDayLogs.isEmpty {
+                    Text("아직 차계부 행이 없어요. 업무용 구간에 거래처를 지정하면 자동으로 만들어져요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                }
+                ForEach(monthDayLogs) { dayLog in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(dayLogTitle(dayLog))
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(DriveTheme.textPrimary)
+                            Text(dayLog.routeText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(DriveTheme.textPrimary)
+                                .lineLimit(2)
+                            Text(dayLogDetail(dayLog))
+                                .font(.system(size: 11))
+                                .foregroundStyle(DriveTheme.textSecondary)
+                        }
+                        Spacer(minLength: 8)
+                        VStack(alignment: .trailing, spacing: 6) {
+                            Button("수정") { editingDayLog = dayLog }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(DriveTheme.blue)
+                                .buttonStyle(.plain)
+                            Button(dayLog.confirmed ? "확정됨" : "확정") {
+                                var edited = dayLog
+                                edited.confirmed.toggle()
+                                store.saveDayLog(edited)
+                            }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(dayLog.confirmed ? DriveTheme.green : DriveTheme.textSecondary)
+                            .buttonStyle(.plain)
+                            Button("삭제") { store.deleteDayLog(id: dayLog.id) }
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(DriveTheme.red)
+                                .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    DriveHairline()
+                }
+                DriveTextButton(title: "차계부 행 직접 추가") {
+                    editingDayLog = DayLog(dateKey: LogbookStore.dateKey(for: Date()),
+                                           departure: "집:방화동", clients: [""],
+                                           clientKm: nil, destName: "", destKm: nil)
+                }
+            }
+        }
+    }
+
+    private func dayLogTitle(_ dayLog: DayLog) -> String {
+        let parts = dayLog.dateKey.split(separator: "-")
+        guard parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]) else {
+            return dayLog.dateKey
+        }
+        return "\(month)/\(day)"
+    }
+
+    private func dayLogDetail(_ dayLog: DayLog) -> String {
+        var parts: [String] = []
+        if let clientKm = dayLog.clientKm { parts.append("거래처까지 \(clientKm)km") }
+        if let destKm = dayLog.destKm { parts.append("이후 \(destKm)km") }
+        if let total = dayLog.totalKm { parts.append("합계 \(total)km") }
+        parts.append(dayLog.confirmed ? "확정" : "초안")
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: 주행기록 파일 (월별 CSV)
+
+    private var recordFileCard: some View {
+        DriveCard(spacing: 8) {
+            Text("주행기록 파일")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(DriveTheme.textPrimary)
+            DriveTextButton(title: "월별 CSV 내보내기 (\(store.monthlyCSVFileName(year: year, month: month)))") {
                 exportMonthlyCSV()
             }
-            .font(.system(size: 17, weight: .semibold))
-            Button("기존 차계부 CSV 가져오기") { importingCSV = true }
-                .font(.system(size: 17, weight: .semibold))
-            Text("기존 공간 CSV를 가져오면 그 뒤부터 앱에서 이어서 작성해요. 월별 CSV는 한 달에 파일 하나만 유지해요.")
-                .font(.footnote).foregroundStyle(Color.logGray)
+            DriveTextButton(title: "기존 주행기록 CSV 가져오기") { importingCSV = true }
+            Text("주행기록은 업무·개인 구분 없이 11열·한 달에 CSV 하나(YYYY-MM.csv)로 유지해요.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+            DriveHairline()
+            driveBlock
+        }
+    }
+
+    // MARK: 차계부 엑셀
+
+    private var excelCard: some View {
+        DriveCard(spacing: 8) {
+            Text("차계부 엑셀")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(DriveTheme.textPrimary)
+            DrivePrimaryButton(title: "엑셀 차계부 내보내기", tint: DriveTheme.blue) {
+                exportExcel()
+            }
+            DriveTextButton(title: "지금 차계부 업데이트") {
+                refresh()
+                store.autoRegisterAll()
+                store.statusText = "차계부를 업데이트했어요"
+            }
+            Text("업무용 구간 중 거래처·거리를 날짜별로 정리한 엑셀(차계부_YYYY-MM.xlsx)을 만들어요. 주행기록 CSV와는 별개 파일이에요.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+        }
+    }
+
+    @ViewBuilder
+    private var driveBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("구글 드라이브 · 주행기록 월별 CSV")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                Text(drive.isConnected ? "연결됨" : "연결 안 됨")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(drive.isConnected ? DriveTheme.green : DriveTheme.textSecondary)
+            }
+            if drive.isConnected {
+                DriveTextButton(title: "주행기록 월별 CSV를 드라이브에 저장") { saveToDrive() }
+                DriveTextButton(title: "드라이브에서 주행기록 월별 CSV 가져오기") { loadFromDrive() }
+            } else {
+                TextField("구글 OAuth 클라이언트 ID", text: $driveClientId)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .driveField()
+                DrivePrimaryButton(title: "구글 드라이브 연결",
+                                   tint: DriveTheme.blue,
+                                   enabled: !driveClientId.trimmingCharacters(in: .whitespaces).isEmpty) {
+                    drive.clientId = driveClientId.trimmingCharacters(in: .whitespaces)
+                    Task { await drive.connect() }
+                }
+                DriveTextButton(title: showDriveGuide ? "설정 안내 접기" : "설정 안내 보기") {
+                    showDriveGuide.toggle()
+                }
+                if showDriveGuide {
+                    Text(GoogleDriveSync.setupGuide)
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                }
+                Text("연결 전에는 주행기록 월별 CSV 내보내기로 드라이브 앱에 직접 저장할 수 있어요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+            }
+            if !drive.statusText.isEmpty {
+                Text(drive.statusText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusMessage: some View {
+        if !store.statusText.isEmpty {
+            Text(store.statusText)
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -1012,46 +1303,6 @@ struct LogbookView: View {
         }
     }
 
-    // MARK: 구글 드라이브
-
-    private var driveSection: some View {
-        card {
-            Text("구글 드라이브")
-                .font(.system(size: 20, weight: .bold))
-            if drive.isConnected {
-                Button("월별 CSV 드라이브에 저장") { saveToDrive() }
-                    .font(.system(size: 17, weight: .bold))
-                Button("드라이브에서 월별 CSV 가져오기") { loadFromDrive() }
-                    .font(.system(size: 17, weight: .semibold))
-            } else {
-                TextField("구글 OAuth 클라이언트 ID", text: $driveClientId)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                Button("구글 드라이브 연결") {
-                    drive.clientId = driveClientId.trimmingCharacters(in: .whitespaces)
-                    Task { await drive.connect() }
-                }
-                .font(.system(size: 17, weight: .bold))
-                .disabled(driveClientId.trimmingCharacters(in: .whitespaces).isEmpty)
-                Button(showDriveGuide ? "설정 안내 접기" : "설정 안내 보기") {
-                    showDriveGuide.toggle()
-                }
-                .font(.system(size: 15, weight: .semibold))
-                if showDriveGuide {
-                    Text(GoogleDriveSync.setupGuide)
-                        .font(.footnote).foregroundStyle(Color.logGray)
-                }
-                Text("연결 전에는 월별 CSV 내보내기로 드라이브 앱에 직접 저장할 수 있어요.")
-                    .font(.footnote).foregroundStyle(Color.logGray)
-            }
-            if !drive.statusText.isEmpty {
-                Text(drive.statusText)
-                    .font(.footnote).foregroundStyle(Color.logGray)
-            }
-        }
-    }
-
     private func saveToDrive() {
         let csv = store.monthlyCSV(year: year, month: month)
         var data = Data([0xEF, 0xBB, 0xBF])
@@ -1082,15 +1333,6 @@ struct LogbookView: View {
                 drive.statusText = "드라이브 가져오기 실패: \(error.localizedDescription)"
             }
         }
-    }
-
-    private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) { content() }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(Color.white)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
     }
 }
 
@@ -1134,8 +1376,12 @@ private struct DayLogEditView: View {
                 }
                 Section {
                     Toggle("확정", isOn: $draft.confirmed)
+                        .tint(DriveTheme.green)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(DriveTheme.background)
+            .tint(DriveTheme.blue)
             .navigationTitle("차계부 행 수정")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1152,6 +1398,7 @@ private struct DayLogEditView: View {
                 }
             }
         }
+        .environment(\.colorScheme, .dark)
     }
 
     private func clientBinding(_ index: Int) -> Binding<String> {

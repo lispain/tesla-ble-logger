@@ -86,6 +86,8 @@ final class LiveActivityManager {
 }
 #endif
 
+// MARK: - 주행 탭 (시안 3: 속도 게이지 · 목적지 안내 · 배터리)
+
 struct DashboardView: View {
     @EnvironmentObject var model: AppModel
     @StateObject private var speedLimit = SpeedLimitService()
@@ -95,53 +97,32 @@ struct DashboardView: View {
     #if canImport(ActivityKit)
     private let liveActivity = LiveActivityManager()
     #endif
-
-    private let bg = Color(red: 0.04, green: 0.06, blue: 0.09)
-    private let green = Color(red: 0.1, green: 0.85, blue: 0.45)
-    private let orange = Color(red: 1.0, green: 0.65, blue: 0.1)
+    @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
+    @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
 
     var body: some View {
         ZStack {
-            bg.ignoresSafeArea()
+            DriveTheme.background.ignoresSafeArea()
             ScrollView {
-                VStack(spacing: 18) {
-                    topBar
-                    if let camera = kakaoSafety.alert ?? speedCamera.alert {
+                VStack(spacing: 16) {
+                    statusLine
+                    if cameraAlerts, let camera = kakaoSafety.alert ?? speedCamera.alert {
                         cameraCard(camera)
                     }
+                    destinationCard
                     gauge(sample: model.lastSample)
                     if let sample = model.lastSample {
                         batteryRow(sample)
-                        if let guide = routeGuide.guide {
-                            guideCard(guide, sample: sample)
-                        } else if let destination = sample.routeDestination {
-                            routeCard(destination, sample: sample)
-                        }
-                        HStack {
-                            Text("누적거리 \(sample.odometerKm.map { String(format: "%.1f km", $0) } ?? "-")")
-                            Spacer()
-                            Text(model.isRecordingTrip ? "구간 기록 중" : "주차/대기")
-                            if let power = sample.powerKw { Text("· \(power) kW") }
-                        }
-                        .font(.footnote).foregroundStyle(.white.opacity(0.55))
+                        tripSummaryCard(sample)
                     } else {
-                        Text("아직 차량 데이터가 없습니다")
-                            .foregroundStyle(.white.opacity(0.55))
+                        emptyCard
                     }
-                    Text(model.statusText).font(.footnote).foregroundStyle(.white.opacity(0.55))
-                        .multilineTextAlignment(.center)
-                    if !kakaoSafety.statusText.isEmpty {
-                        Text(kakaoSafety.statusText).font(.footnote).foregroundStyle(.white.opacity(0.55))
-                    } else if model.kakaoNativeKey.isEmpty {
-                        Text("카카오 단속 안내는 목적지 설정에서 네이티브 앱 키를 넣으면 켜져요. 지금은 지도 데이터로 안내 중이에요.")
-                            .font(.footnote).foregroundStyle(.white.opacity(0.55))
-                            .multilineTextAlignment(.center)
-                    }
-                    Button(model.isLogging ? "기록 중지" : "기록 시작") { model.toggleLogging() }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                        .disabled(model.vin.isEmpty && !model.isLogging)
+                    loggingButton
+                    footer
                 }
-                .padding(.horizontal, 20).padding(.vertical, 12)
+                .padding(.horizontal, 18)
+                .padding(.top, 6)
+                .padding(.bottom, 28)
             }
         }
         .environment(\.colorScheme, .dark)
@@ -152,7 +133,8 @@ struct DashboardView: View {
                 kakaoSafety.startIfNeeded(nativeKey: model.kakaoNativeKey)
                 speedLimit.update(lat: lat, lon: lon)
                 speedCamera.update(lat: lat, lon: lon, speedKmh: sample.speedKmh,
-                                   roadLimitKmh: speedLimit.limitKmh)
+                                   roadLimitKmh: speedLimit.limitKmh,
+                                   overSpeedFactor: overSpeedFactorValue)
                 if let destination = latestDestination() {
                     routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
                                       destLat: destination.latitude, destLon: destination.longitude,
@@ -163,171 +145,430 @@ struct DashboardView: View {
             }
             #if canImport(ActivityKit)
             liveActivity.update(sample: sample, speedLimit: speedLimit.limitKmh,
-                                guide: routeGuide.guide, camera: kakaoSafety.alert ?? speedCamera.alert)
+                                guide: routeGuide.guide,
+                                camera: cameraAlerts ? (kakaoSafety.alert ?? speedCamera.alert) : nil)
             #endif
         }
     }
 
-    private var topBar: some View {
-        HStack {
-            HStack(spacing: 8) {
-                Text("모델Y").font(.headline.bold()).foregroundStyle(.white)
-                Text("·").foregroundStyle(.white.opacity(0.5))
-                HStack(alignment: .bottom, spacing: 2) {
-                    ForEach(0..<4, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(model.lastSample != nil ? green : Color.white.opacity(0.25))
-                            .frame(width: 4, height: CGFloat(6 + i * 4))
-                    }
-                }
-            }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .overlay(Capsule().stroke(Color.white.opacity(0.25)))
-            Spacer()
-            if model.isLogging {
-                HStack(spacing: 6) {
-                    Circle().fill(green).frame(width: 8, height: 8)
-                    Text("기록 중").font(.subheadline).foregroundStyle(.white.opacity(0.8))
-                }
+    // MARK: 상단 상태
+
+    private var statusLine: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(model.lastSample != nil ? DriveTheme.green : Color.white.opacity(0.25))
+                .frame(width: 6, height: 6)
+            Text("\(model.statusText) · \(model.isRecordingTrip ? "구간 기록 중" : "대기 중")")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(DriveTheme.textSecondary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if let limit = speedLimit.limitKmh {
+                Text("제한 \(limit)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textTertiary)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    // MARK: 목적지 / 경로 안내 카드
+
+    @ViewBuilder
+    private var destinationCard: some View {
+        if let guide = routeGuide.guide {
+            guideDestinationCard(guide)
+        } else if let sample = model.lastSample, let destination = sample.routeDestination {
+            routeDestinationCard(destination, sample: sample)
+        } else {
+            emptyDestinationCard
+        }
+    }
+
+    private func guideDestinationCard(_ guide: RouteGuide) -> some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Color.white.opacity(0.18))
+                    Image(systemName: guidanceIcon(guide.nextGuidance))
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(Color.white)
+                }
+                .frame(width: 46, height: 46)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(distanceText(guide.nextDistanceM))
+                        .font(.system(size: 26, weight: .heavy))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                    Text(guide.nextGuidance)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("목적지")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.7))
+                    Text(guide.destinationName)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.trailing)
+                }
+                .frame(maxWidth: 96, alignment: .trailing)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .background(DriveTheme.blue)
+
+            HStack(spacing: 8) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.22))
+                }
+                Image(systemName: guidanceIcon(guide.nextGuidance))
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DriveTheme.orange)
+                Spacer(minLength: 8)
+                Text("\(arrivalText(guide.durationSec / 60)) 도착 · \(String(format: "%.1f km", guide.remainingM / 1000))")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(DriveTheme.card)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private func routeDestinationCard(_ destination: String, sample: VehicleSample) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(Color.white.opacity(0.18))
+                Image(systemName: "location.north.fill")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(Color.white)
+            }
+            .frame(width: 46, height: 46)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(destination)
+                    .font(.system(size: 19, weight: .heavy))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    if let km = sample.routeKmToArrival {
+                        Text(String(format: "%.1f km 남음", km))
+                    }
+                    if let minutes = sample.routeMinutesToArrival {
+                        Text("\(arrivalText(minutes)) 도착")
+                    }
+                    if let energy = sample.routeEnergyAtArrival {
+                        Text(String(format: "도착 배터리 %.0f%%", energy))
+                    }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(Color.white.opacity(0.8))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DriveTheme.blue)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var emptyDestinationCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(DriveTheme.cardRaised)
+                Image(systemName: "location.north.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(DriveTheme.textTertiary)
+            }
+            .frame(width: 42, height: 42)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("목적지 없음")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Text("목적지 탭에서 보내면 안내가 여기에 떠요")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DriveTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    // MARK: 속도 게이지
 
     private func gauge(sample: VehicleSample?) -> some View {
         let speed = sample?.speedKmh ?? 0
         let over = sample.map(isOverLimit) ?? false
+        let progress = min(max(speed / 200, 0.004), 1)
         return ZStack {
-            Circle().stroke(Color.white.opacity(0.12), lineWidth: 10)
             Circle()
-                .trim(from: 0, to: min(max(speed / 200, 0.004), 1))
-                .stroke(over ? Color.red : Color.blue,
-                        style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 14, lineCap: .round))
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(over ? DriveTheme.red : DriveTheme.blue,
+                        style: StrokeStyle(lineWidth: 14, lineCap: .round))
                 .rotationEffect(.degrees(90))
-            VStack(spacing: 6) {
-                HStack(spacing: 22) {
+            VStack(spacing: 2) {
+                HStack(spacing: 20) {
                     ForEach(["P", "R", "N", "D"], id: \.self) { gear in
                         Text(gear)
-                            .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(sample?.gear.label == gear ? green : Color.white.opacity(0.35))
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(gearLabel(sample) == gear ? DriveTheme.green : Color.white.opacity(0.28))
                     }
                 }
                 Text("\(Int(speed))")
-                    .font(.system(size: 130, weight: .bold))
-                    .foregroundStyle(over ? .red : .white)
-                    .minimumScaleFactor(0.6).lineLimit(1)
-                Text("km/h").font(.title3).foregroundStyle(.white.opacity(0.5))
+                    .font(.system(size: 112, weight: .heavy))
+                    .foregroundStyle(over ? DriveTheme.red : Color.white)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                Text("km/h")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
             }
-            .padding(30)
-            // 제한속도 빨간 원은 단속 구간에 진입했을 때만 속도 우측 하단에 표시
-            if let camera = kakaoSafety.alert ?? speedCamera.alert,
+            .padding(.horizontal, 24)
+            // 제한속도 표시는 단속 구간에 들어갔을 때만 속도 우측 하단에 붙인다.
+            if cameraAlerts,
+               let camera = kakaoSafety.alert ?? speedCamera.alert,
                let limit = camera.limitKmh {
                 VStack(spacing: 0) {
-                    Text("\(limit)").font(.system(size: 22, weight: .bold))
-                    Text("제한").font(.system(size: 10, weight: .semibold))
+                    Text("\(limit)").font(.system(size: 20, weight: .heavy))
+                    Text("제한").font(.system(size: 10, weight: .bold))
                 }
-                .foregroundStyle(.white)
-                .frame(width: 58, height: 58)
-                .background(Circle().fill(Color.red))
-                .overlay(Circle().stroke(Color.white, lineWidth: 3))
+                .foregroundStyle(Color.white)
+                .frame(width: 54, height: 54)
+                .background(Circle().fill(DriveTheme.red))
+                .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(.trailing, 18).padding(.bottom, 18)
+                .padding(.trailing, 16).padding(.bottom, 30)
             }
         }
         .aspectRatio(1, contentMode: .fit)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 10)
     }
+
+    // MARK: 배터리 · 주행가능
 
     private func batteryRow(_ sample: VehicleSample) -> some View {
         let percent = sample.batteryPercent ?? 0
         let low = percent <= 20
-        return HStack(alignment: .center, spacing: 0) {
-            VStack(spacing: 4) {
-                HStack(alignment: .center, spacing: 10) {
+        let barColor = low ? DriveTheme.orange : DriveTheme.green
+        return HStack(spacing: 0) {
+            VStack(spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
                     Text(sample.batteryPercent.map { "\($0)%" } ?? "-")
-                        .font(.system(size: 44, weight: .bold))
-                        .foregroundStyle(low ? orange : .white)
+                        .font(.system(size: 38, weight: .heavy))
+                        .foregroundStyle(low ? DriveTheme.orange : Color.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                     HStack(spacing: 3) {
-                        ForEach(0..<5, id: \.self) { i in
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(i < Int(ceil(Double(percent) / 20)) ? (low ? orange : green) : Color.white.opacity(0.15))
-                                .frame(width: 9, height: 30)
+                        ForEach(0..<5, id: \.self) { index in
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(index < Int(ceil(Double(percent) / 20))
+                                      ? barColor : Color.white.opacity(0.14))
+                                .frame(width: 7, height: 26)
                         }
                     }
                 }
-                Text("배터리").foregroundStyle(.white.opacity(0.55))
+                Text("배터리")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
             }
             .frame(maxWidth: .infinity)
-            Rectangle().fill(Color.white.opacity(0.2)).frame(width: 1, height: 64)
-            VStack(spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
+
+            Rectangle()
+                .fill(DriveTheme.stroke)
+                .frame(width: 1, height: 58)
+
+            VStack(spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(sample.rangeKm.map { String(format: "%.0f", $0) } ?? "-")
-                        .font(.system(size: 44, weight: .bold)).foregroundStyle(.white)
-                    Text("km").font(.title3).foregroundStyle(.white.opacity(0.6))
+                        .font(.system(size: 38, weight: .heavy))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text("km")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textSecondary)
                 }
-                Text("주행가능").foregroundStyle(.white.opacity(0.55))
+                Text("주행가능")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
             }
             .frame(maxWidth: .infinity)
         }
+        .padding(.vertical, 6)
     }
+
+    // MARK: 이번 구간 · 주행 시간 · 누적거리
+
+    private func tripSummaryCard(_ sample: VehicleSample) -> some View {
+        HStack(spacing: 0) {
+            summaryItem(value: lastTripDistance, label: "이번 구간")
+            Rectangle().fill(DriveTheme.stroke).frame(width: 1, height: 34)
+            summaryItem(value: lastTripDuration, label: "주행 시간")
+            Rectangle().fill(DriveTheme.stroke).frame(width: 1, height: 34)
+            summaryItem(value: odometerText(sample), label: "누적거리")
+        }
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity)
+        .background(DriveTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func summaryItem(value: String, label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 15, weight: .heavy))
+                .foregroundStyle(DriveTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(DriveTheme.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: 단속 카메라 카드
 
     private func cameraCard(_ camera: CameraAlert) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: "camera.fill").font(.title)
+            ZStack {
+                Circle().fill(Color.white.opacity(0.2))
+                Image(systemName: "camera.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Color.white)
+            }
+            .frame(width: 38, height: 38)
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(camera.name) \(distanceText(camera.distanceM)) 앞")
-                    .font(.headline).lineLimit(1)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
                 if let limit = camera.limitKmh {
                     Text(camera.isOverSpeed ? "제한속도 \(limit) 초과 — 속도를 줄이세요" : "제한속도 \(limit)")
-                        .font(.subheadline)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.85))
                 }
                 if let avg = camera.sectionAvgSpeedKmh {
-                    Text("구간 평균속도 \(avg) km/h").font(.subheadline)
+                    Text("구간 평균속도 \(avg) km/h")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.white.opacity(0.85))
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .foregroundStyle(.white).padding()
-        .background(camera.isOverSpeed ? Color.red : Color.orange)
-        .cornerRadius(20)
-    }
-
-    private func guideCard(_ guide: RouteGuide, sample: VehicleSample) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: guidanceIcon(guide.nextGuidance))
-                    .font(.system(size: 40, weight: .bold))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(distanceText(guide.nextDistanceM))
-                        .font(.system(size: 40, weight: .bold, design: .rounded))
-                    Text(guide.nextGuidance).font(.headline).lineLimit(1)
-                }
-                Spacer()
-            }
-            .foregroundStyle(.white).padding().background(Color.blue)
-            HStack {
-                Text("\(arrivalText(guide.durationSec / 60)) 도착 · \(String(format: "%.1f km", guide.remainingM / 1000))")
-                    .font(.subheadline.bold())
-                Spacer()
-                Text(guide.destinationName).font(.subheadline).lineLimit(1)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal).padding(.vertical, 10)
-            .background(Color.white.opacity(0.08))
-        }
-        .cornerRadius(20).clipped()
-    }
-
-    private func routeCard(_ destination: String, sample: VehicleSample) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(destination).font(.title3.bold()).foregroundStyle(.white).lineLimit(1)
-            HStack {
-                if let km = sample.routeKmToArrival { Text(String(format: "남은 거리 %.1f km", km)) }
-                if let minutes = sample.routeMinutesToArrival { Text("도착 \(arrivalText(minutes))") }
-                if let energy = sample.routeEnergyAtArrival { Text(String(format: "도착 배터리 %.0f%%", energy)) }
-            }.font(.subheadline).foregroundStyle(.white.opacity(0.65))
-        }
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding().background(Color.white.opacity(0.08)).cornerRadius(20)
+        .background(camera.isOverSpeed ? DriveTheme.red : DriveTheme.orange)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: 기록 시작/중지
+
+    private var loggingButton: some View {
+        let disabled = model.vin.isEmpty && !model.isLogging
+        return Button {
+            model.toggleLogging()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: model.isLogging ? "stop.circle.fill" : "play.circle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                Text(model.isLogging ? "기록 중지" : "기록 시작")
+                    .font(.system(size: 15, weight: .bold))
+            }
+            .foregroundStyle(model.isLogging ? DriveTheme.red : Color.white)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(DriveTheme.cardRaised)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+    }
+
+    private var emptyCard: some View {
+        VStack(spacing: 6) {
+            Text("아직 차량 데이터가 없습니다")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(DriveTheme.textSecondary)
+            Text("설정에서 VIN과 키를 등록하고 기록을 시작하면 속도·배터리가 표시돼요")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 18)
+        .background(DriveTheme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var footer: some View {
+        VStack(spacing: 4) {
+            if model.vin.isEmpty {
+                Text("설정 탭에서 VIN과 키를 등록하면 기록이 시작돼요")
+            } else if !kakaoSafety.statusText.isEmpty {
+                Text(kakaoSafety.statusText)
+            } else if model.kakaoNativeKey.isEmpty {
+                Text("카카오 단속 안내는 설정에서 네이티브 앱 키를 넣으면 켜져요. 지금은 지도 데이터로 안내 중이에요.")
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(DriveTheme.textTertiary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: 값 계산
+
+    private var overSpeedFactorValue: Double {
+        1 + Double(max(0, overSpeedPercent)) / 100
+    }
+
+    private var lastLeg: TripLeg? {
+        model.legs.max { $0.startAt < $1.startAt }
+    }
+
+    private var lastTripDistance: String {
+        guard let leg = lastLeg else { return "-" }
+        return String(format: "%.1f km", leg.distanceKm)
+    }
+
+    private var lastTripDuration: String {
+        guard let leg = lastLeg else { return "-" }
+        let seconds = max(0, Int(leg.endAt.timeIntervalSince(leg.startAt)))
+        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private func odometerText(_ sample: VehicleSample) -> String {
+        guard let km = sample.odometerKm else { return "-" }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 1
+        formatter.maximumFractionDigits = 1
+        formatter.locale = Locale(identifier: "ko_KR")
+        return formatter.string(from: NSNumber(value: km)) ?? String(format: "%.1f", km)
+    }
+
+    private func gearLabel(_ sample: VehicleSample?) -> String {
+        sample?.gear.label ?? "-"
     }
 
     private func latestDestination() -> SendRecord? {
@@ -337,9 +578,11 @@ struct DashboardView: View {
             .filter { $0.groupId == latest.groupId }
             .max { $0.stopIndex < $1.stopIndex }
     }
+
     private func distanceText(_ meters: Double) -> String {
         meters >= 1000 ? String(format: "%.1f km", meters / 1000) : "\(Int(meters.rounded())) m"
     }
+
     private func guidanceIcon(_ guidance: String) -> String {
         if guidance.contains("유턴") { return "arrow.uturn.left" }
         if guidance.contains("좌회전") || guidance.contains("왼쪽") { return "arrow.turn.up.left" }
@@ -347,10 +590,12 @@ struct DashboardView: View {
         if guidance.contains("목적지") { return "mappin.and.ellipse" }
         return "arrow.up"
     }
+
     private func isOverLimit(_ sample: VehicleSample) -> Bool {
         guard let limit = speedLimit.limitKmh, let speed = sample.speedKmh else { return false }
-        return speed > Double(limit) + 3
+        return speed > Double(limit) * overSpeedFactorValue
     }
+
     private func arrivalText(_ minutes: Double) -> String {
         let date = Date().addingTimeInterval(minutes * 60)
         let formatter = DateFormatter(); formatter.dateFormat = "HH:mm"

@@ -335,70 +335,7 @@ enum NavigationActionEncoder {
     }
 }
 
-// MARK: - 공간(차계부 허브) 스타일 색상/공통 UI
-
-private extension Color {
-    static let hubBackground = Color(red: 0.95, green: 0.95, blue: 0.97)  // #f2f2f7
-    static let hubCard = Color.white
-    static let hubInner = Color(red: 0.95, green: 0.95, blue: 0.97)       // #f2f2f7
-    static let hubAccent = Color(red: 0.0, green: 0.48, blue: 1.0)        // #007aff
-    static let hubGray = Color(red: 0.44, green: 0.44, blue: 0.47)        // #707078
-    static let hubBorder = Color(red: 0.85, green: 0.85, blue: 0.87)
-}
-
-/// 둘 중 하나를 고르는 큰 segmented control. 선택된 쪽이 흰 배경으로 뜬다.
-private struct HubSegmented<T: Hashable>: View {
-    let options: [(value: T, label: String)]
-    @Binding var selection: T
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { selection = option.value }
-                } label: {
-                    Text(option.label)
-                        .font(.system(size: 19, weight: .bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .foregroundStyle(selection == option.value ? Color.primary : Color.hubGray)
-                        .background(selection == option.value ? Color.white : Color.clear)
-                        .shadow(color: selection == option.value ? Color.black.opacity(0.12) : Color.clear, radius: 3, y: 1)
-                        .clipShape(RoundedRectangle(cornerRadius: 11))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(4)
-        .background(Color.hubInner)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-    }
-}
-
-private struct HubCard<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(Color.hubCard)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
-    }
-}
-
-private extension View {
-    func hubTextField() -> some View {
-        self
-            .font(.system(size: 18))
-            .foregroundStyle(.primary)
-            .tint(.hubAccent)
-            .padding(14)
-            .background(Color.hubInner)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-}
+// MARK: - 목적지 탭 (시안 1: 검색 · 집/회사 · 업무/거래처 · 검색 결과)
 
 struct DestinationView: View {
     @EnvironmentObject var model: AppModel
@@ -415,12 +352,13 @@ struct DestinationView: View {
     @State private var showSearchResults = false
     @State private var editingKakaoKey = false
     @State private var showAllRecent = false
+    @State private var showDiagnosis = false
+    @State private var testVariant: TeslaBLEService.DestinationVariant?
     @State private var scrollRequest: String?
     @State private var highlightedWaypointID: UUID?
     @FocusState private var searchFocused: Bool
 
     /// 최하단에 고정 표시하는 경로 요약.
-    /// 경유지가 없으면 "목적지: 어디", 있으면 "경유지: 어디 → 목적지: 어디".
     private var routeSummaryText: String? {
         guard let finalStop else { return nil }
         if waypoints.isEmpty {
@@ -435,32 +373,50 @@ struct DestinationView: View {
         return parts.joined(separator: " → ")
     }
 
+    private var searchEnabled: Bool {
+        !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !model.kakaoKey.isEmpty && !searching
+    }
+
+    private var homeSubtitle: String {
+        model.homePlace == nil ? "주소 설정 필요" : "저장된 주소"
+    }
+
+    private var companySubtitle: String {
+        var address = model.companyAddress.trimmingCharacters(in: .whitespaces)
+        guard !address.isEmpty else { return "주소 설정 필요" }
+        if address.hasPrefix("서울시 ") {
+            address.removeFirst("서울시 ".count)
+        }
+        return address
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 14) {
-                        homeCompanySection
+                    VStack(spacing: 16) {
+                        DriveScreenHeader(title: "목적지", subtitle: "검색해서 차량으로 바로 전송해요")
                         if model.hasActiveRoute {
-                            activeRouteSection
+                            activeRouteCard
                         }
-                        searchSection
+                        searchCard
                             .id("search")
-                        if let finalStop {
-                            finalSection(finalStop)
-                                .id("final")
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-                        waypointSection
+                        homeCompanyRow
+                        selectedStopBlock
+                        waypointCards
+                        searchResultsSection
                         sendSection
-                            .id("send")
                         recentSection
                         settingsSection
                     }
-                    .padding(18)
-                    .animation(.easeInOut(duration: 0.25), value: waypoints.count)
-                    .animation(.easeInOut(duration: 0.25), value: finalStop?.id)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 30)
+                    .animation(.easeInOut(duration: 0.22), value: waypoints.count)
+                    .animation(.easeInOut(duration: 0.22), value: finalStop?.id)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .onChange(of: scrollRequest) { target in
                     guard let target else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -471,368 +427,577 @@ struct DestinationView: View {
                     }
                 }
             }
-            .background(Color.hubBackground)
-            .safeAreaInset(edge: .bottom) {
-                if let routeSummaryText {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
-                            .foregroundStyle(Color.hubAccent)
-                        Text(routeSummaryText)
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.hubCard)
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(Color.hubBorder).frame(height: 1)
-                    }
-                    .shadow(color: Color.black.opacity(0.08), radius: 6, y: -2)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.easeInOut(duration: 0.25), value: routeSummaryText)
-            .navigationTitle("목적지 전송")
+            .background(DriveTheme.background.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom) { routeSummaryBar }
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $csvFile) { file in ShareSheet(items: [file.url]) }
             .onAppear { model.startLocationForDestination() }
         }
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, .dark)
     }
 
-    // MARK: - 집/회사
+    // MARK: - 진행 중 경로
 
-    private var homeCompanySection: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                homeCompanyButton(title: "집", kind: .home, enabled: model.homePlace != nil)
-                homeCompanyButton(title: "회사", kind: .company, enabled: model.companyPlace != nil)
+    private var activeRouteCard: some View {
+        DriveCard(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DriveTheme.blue)
+                Text("진행 중 경로")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
             }
-            if model.homePlace == nil || model.companyPlace == nil {
-                Text("집은 아래 설정에서 주소 입력")
-                    .font(.footnote).foregroundStyle(Color.hubGray)
+            Text(model.activeRouteText)
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+            DrivePrimaryButton(title: "다음 목적지 전송",
+                               tint: DriveTheme.blue,
+                               enabled: !model.isSendingDestination) {
+                model.sendNextStop()
+            }
+            DriveTextButton(title: "경로 취소", tint: DriveTheme.red) {
+                model.cancelRoute()
             }
         }
-    }
-
-    private func homeCompanyButton(title: String, kind: StopKind, enabled: Bool) -> some View {
-        Button { selectHomeCompany(kind: kind) } label: {
-            Text(title)
-                .font(.system(size: 22, weight: .bold))
-                .frame(maxWidth: .infinity, minHeight: 60)
-                .foregroundStyle(enabled ? Color.primary : Color.hubGray)
-                .background(Color.hubCard)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
     }
 
     // MARK: - 검색
 
-    private var searchSection: some View {
-        HubCard {
+    private var searchCard: some View {
+        DriveCard(spacing: 10) {
             if addingWaypoint {
                 HStack(spacing: 8) {
                     Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 13, weight: .bold))
                     Text("경유지 추가 중 — 검색해서 경유지를 선택하세요")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 13, weight: .bold))
                         .lineLimit(2)
                     Spacer(minLength: 0)
                 }
-                .foregroundStyle(.white)
-                .padding(12)
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.hubAccent)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .background(DriveTheme.blue)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             HStack(spacing: 8) {
-                TextField(addingWaypoint ? "경유지 검색" : "예: 행신역, 화성휴게소", text: $keyword)
-                    .focused($searchFocused)
-                    .autocorrectionDisabled()
-                    .font(.system(size: 18))
-                    .lineLimit(1)
-                    .foregroundStyle(.primary)
-                    .tint(.hubAccent)
-                    .padding(15)
-                    .background(Color.hubInner)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                Button(searching ? "검색 중" : "검색") {
-                    searching = true
-                    showSearchResults = true
-                    Task {
-                        results = await model.searchPlaces(keyword: keyword)
-                        searching = false
-                        showSearchResults = !results.isEmpty
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                    TextField(addingWaypoint ? "경유지 검색" : "장소·주소 검색", text: $keyword)
+                        .focused($searchFocused)
+                        .autocorrectionDisabled()
+                        .font(.system(size: 15))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                        .tint(DriveTheme.blue)
+                        .submitLabel(.search)
+                        .onSubmit { runSearch() }
+                    if !keyword.isEmpty {
+                        Button {
+                            keyword = ""
+                            results = []
+                            showSearchResults = false
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 14))
+                                .foregroundStyle(DriveTheme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .font(.system(size: 18, weight: .bold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .frame(minHeight: 54)
-                .background(Color.hubAccent)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 14)
+                .frame(height: 48)
+                .background(DriveTheme.field)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                Button {
+                    runSearch()
+                } label: {
+                    Text(searching ? "검색 중" : "검색")
+                        .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                        .foregroundStyle(searchEnabled ? Color.white : DriveTheme.textTertiary)
+                        .padding(.horizontal, 14)
+                        .frame(height: 48)
+                        .background(searchEnabled ? DriveTheme.blue : DriveTheme.cardRaised)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
                 .buttonStyle(.plain)
-                .disabled(keyword.isEmpty || model.kakaoKey.isEmpty || searching)
-                .opacity(keyword.isEmpty || model.kakaoKey.isEmpty || searching ? 0.5 : 1)
+                .disabled(!searchEnabled)
             }
             if model.kakaoKey.isEmpty {
-                Text("아래 설정에 카카오 키를 먼저 입력하세요")
-                    .font(.footnote).foregroundStyle(Color.hubGray)
-            }
-            if !results.isEmpty {
-                HStack {
-                    Spacer()
-                    Button(showSearchResults ? "접기" : "펼치기") {
-                        withAnimation { showSearchResults.toggle() }
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(Color.hubGray)
-                }
-            }
-            if showSearchResults && !results.isEmpty {
-                // 한 번에 10개 정도만 보이는 높이로 고정하고, 나머지는 이 안에서 스크롤한다.
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(results) { place in
-                            Button { select(place) } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text(place.name).foregroundStyle(.primary)
-                                        Spacer()
-                                        if let distance = model.distanceText(to: place) {
-                                            Text(distance).font(.footnote).foregroundStyle(Color.hubGray)
-                                        }
-                                    }
-                                    Text(place.address).font(.footnote).foregroundStyle(Color.hubGray)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 8)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Divider()
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-                .frame(height: min(CGFloat(results.count) * 58, 580))
-                .background(Color.hubInner)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                Text("설정에서 카카오 REST 키를 먼저 넣어 주세요")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
             }
             if waypoints.count < 5 {
                 Button {
                     toggleAddingWaypoint()
                 } label: {
-                    Label(addingWaypoint ? "경유지 추가 취소" : "경유지 추가 (최대 5개)",
-                          systemImage: addingWaypoint ? "xmark.circle.fill" : "plus.circle.fill")
-                        .font(.system(size: 17, weight: .bold))
-                        .frame(maxWidth: .infinity, minHeight: 50)
-                        .foregroundStyle(addingWaypoint ? Color.white : Color.hubAccent)
-                        .background(addingWaypoint ? Color.hubAccent : Color.hubInner)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14)
-                                .stroke(Color.hubAccent, lineWidth: addingWaypoint ? 0 : 1)
-                        )
+                    HStack(spacing: 6) {
+                        Image(systemName: addingWaypoint ? "xmark.circle.fill" : "plus.circle.fill")
+                            .font(.system(size: 13, weight: .bold))
+                        Text(addingWaypoint ? "경유지 추가 취소" : "경유지 추가 (최대 5개)")
+                            .font(.system(size: 13, weight: .bold))
+                    }
+                    .foregroundStyle(addingWaypoint ? Color.white : DriveTheme.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background(addingWaypoint ? DriveTheme.cardRaised : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(addingWaypoint ? Color.clear : DriveTheme.stroke, lineWidth: 1)
+                    )
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
-    // MARK: - 경유지 / 최종 목적지
+    private func runSearch() {
+        let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !model.kakaoKey.isEmpty, !searching else { return }
+        searchFocused = false
+        searching = true
+        Task {
+            let found = await model.searchPlaces(keyword: trimmed)
+            results = found
+            searching = false
+            showSearchResults = !found.isEmpty
+            if !found.isEmpty {
+                scrollRequest = "results"
+            }
+        }
+    }
+
+    // MARK: - 집/회사
+
+    private var homeCompanyRow: some View {
+        HStack(spacing: 10) {
+            homeCompanyCard(title: "집", subtitle: homeSubtitle, systemImage: "house.fill",
+                            tint: DriveTheme.green, kind: .home, enabled: model.homePlace != nil)
+            homeCompanyCard(title: "회사", subtitle: companySubtitle, systemImage: "building.2.fill",
+                            tint: DriveTheme.blue, kind: .company, enabled: model.companyPlace != nil)
+        }
+    }
+
+    private func homeCompanyCard(title: String, subtitle: String, systemImage: String,
+                                 tint: Color, kind: StopKind, enabled: Bool) -> some View {
+        Button {
+            selectHomeCompany(kind: kind)
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(tint.opacity(0.16))
+                    Image(systemName: systemImage)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(tint)
+                }
+                .frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DriveTheme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
+    }
+
+    // MARK: - 선택한 목적지 · 업무/거래처
 
     @ViewBuilder
-    private var waypointSection: some View {
+    private var selectedStopBlock: some View {
+        if let stop = finalStop {
+            VStack(spacing: 8) {
+                DriveSegmented(options: [(TripPurpose.business, "업무용"),
+                                         (TripPurpose.personal, "개인용")],
+                               tint: DriveTheme.blue,
+                               selection: $purpose)
+                if purpose == .business && stop.kind == .place {
+                    clientPicker(for: finalBinding)
+                }
+            }
+            destinationSummary(stop)
+        }
+    }
+
+    @ViewBuilder
+    private func clientPicker(for binding: Binding<StopDraft>) -> some View {
+        VStack(spacing: 8) {
+            DriveSegmented(options: [(true, "거래처"), (false, "단순 경유")],
+                           tint: DriveTheme.green,
+                           selection: binding.isClient)
+            if binding.wrappedValue.isClient {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 4) {
+                        Text("거래처")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                        Text("(차계부에 기록)")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(DriveTheme.blue)
+                    }
+                    TextField("예: 대륙정공", text: binding.clientName)
+                        .autocorrectionDisabled()
+                        .driveField()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func destinationSummary(_ stop: StopDraft) -> some View {
+        DriveCard(spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: kindIcon(stop.kind))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(DriveTheme.blue)
+                Text(kindTitle(stop.kind))
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                Spacer(minLength: 8)
+                Button("해제") {
+                    withAnimation(.easeInOut(duration: 0.2)) { finalStop = nil }
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DriveTheme.textTertiary)
+                .buttonStyle(.plain)
+            }
+            Text(stop.place.name)
+                .font(.system(size: 20, weight: .heavy))
+                .foregroundStyle(DriveTheme.textPrimary)
+                .lineLimit(2)
+            Text(stop.place.address)
+                .font(.system(size: 13))
+                .foregroundStyle(DriveTheme.textSecondary)
+                .lineLimit(2)
+        }
+    }
+
+    private func kindIcon(_ kind: StopKind) -> String {
+        switch kind {
+        case .home: return "house.fill"
+        case .company: return "building.2.fill"
+        case .place: return "mappin"
+        }
+    }
+
+    private func kindTitle(_ kind: StopKind) -> String {
+        switch kind {
+        case .home: return "집"
+        case .company: return "회사"
+        case .place: return "목적지"
+        }
+    }
+
+    // MARK: - 경유지
+
+    @ViewBuilder
+    private var waypointCards: some View {
         ForEach(Array(waypoints.enumerated()), id: \.element.id) { index, stop in
-            HubCard {
-                HStack {
+            DriveCard(spacing: 8) {
+                HStack(spacing: 8) {
                     Text("경유지 \(index + 1)")
-                        .font(.footnote.bold()).foregroundStyle(Color.hubGray)
-                    Spacer()
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(DriveTheme.green)
+                    Spacer(minLength: 8)
                     if index > 0 {
                         Button("위로") { waypoints.swapAt(index, index - 1) }
-                            .font(.footnote).foregroundStyle(Color.hubGray)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                            .buttonStyle(.plain)
                     }
-                    Button("삭제") { waypoints.removeAll { $0.id == stop.id } }
-                        .font(.footnote).foregroundStyle(.red)
+                    Button("삭제") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            waypoints.removeAll { $0.id == stop.id }
+                        }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DriveTheme.red)
+                    .buttonStyle(.plain)
                 }
                 Text(stop.place.name)
-                    .font(.system(size: 22, weight: .bold)).foregroundStyle(.primary)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                    .lineLimit(2)
                 Text(stop.place.address)
-                    .font(.subheadline).foregroundStyle(Color.hubGray)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .lineLimit(2)
                 if purpose == .business {
                     clientPicker(for: stopBinding(id: stop.id))
                 }
             }
             .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .stroke(Color.hubAccent,
-                            lineWidth: highlightedWaypointID == stop.id ? 2.5 : 0)
+                RoundedRectangle(cornerRadius: DriveTheme.radius, style: .continuous)
+                    .stroke(DriveTheme.blue, lineWidth: highlightedWaypointID == stop.id ? 2 : 0)
             )
             .id("waypoint-\(stop.id.uuidString)")
             .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
-    private func finalSection(_ stop: StopDraft) -> some View {
-        HubCard {
-            Text("목적지")
-                .font(.footnote.bold()).foregroundStyle(Color.hubGray)
-            Text(stop.place.name)
-                .font(.system(size: 22, weight: .bold)).foregroundStyle(.primary)
-            Text(stop.place.address)
-                .font(.subheadline).foregroundStyle(Color.hubGray)
-            HubSegmented(options: [(TripPurpose.business, "업무용"), (TripPurpose.personal, "개인용")],
-                           selection: $purpose)
-            if purpose == .business && stop.kind == .place {
-                clientPicker(for: finalBinding)
-            }
-        }
-    }
+    // MARK: - 검색 결과
 
-    private func clientPicker(for binding: Binding<StopDraft>) -> some View {
-        VStack(spacing: 12) {
-            HubSegmented(options: [(true, "거래처"), (false, "단순 경유")],
-                           selection: binding.isClient)
-            if binding.wrappedValue.isClient {
-                TextField("거래처명", text: binding.clientName)
-                    .autocorrectionDisabled()
-                    .hubTextField()
-            }
-        }
-    }
-
-    private var finalBinding: Binding<StopDraft> {
-        Binding(
-            get: { finalStop ?? StopDraft(place: DestinationPlace(
-                name: "", roadAddress: "", lotAddress: "", latitude: 0, longitude: 0)) },
-            set: { finalStop = $0 }
-        )
-    }
-
-    private func stopBinding(id: UUID) -> Binding<StopDraft> {
-        Binding(
-            get: { waypoints.first { $0.id == id } ?? StopDraft(place: DestinationPlace(
-                name: "", roadAddress: "", lotAddress: "", latitude: 0, longitude: 0)) },
-            set: { newValue in
-                if let index = waypoints.firstIndex(where: { $0.id == id }) {
-                    waypoints[index] = newValue
+    @ViewBuilder
+    private var searchResultsSection: some View {
+        if showSearchResults && !results.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("검색 결과 \(results.count)")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    Spacer(minLength: 8)
+                    Button("접기") {
+                        withAnimation(.easeInOut(duration: 0.2)) { showSearchResults = false }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .buttonStyle(.plain)
                 }
+                VStack(spacing: 0) {
+                    ForEach(Array(results.enumerated()), id: \.element.id) { index, place in
+                        Button {
+                            select(place)
+                        } label: {
+                            searchResultRow(place)
+                        }
+                        .buttonStyle(.plain)
+                        if index < results.count - 1 {
+                            Rectangle()
+                                .fill(DriveTheme.stroke)
+                                .frame(height: 1)
+                                .padding(.leading, 60)
+                        }
+                    }
+                }
+                .background(DriveTheme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-        )
+            .id("results")
+        }
+    }
+
+    private func searchResultRow(_ place: DestinationPlace) -> some View {
+        let selected = finalStop?.place.id == place.id
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? DriveTheme.blue : DriveTheme.cardRaised)
+                Image(systemName: "mappin")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(selected ? Color.white : DriveTheme.blue)
+            }
+            .frame(width: 36, height: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(place.name)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                Text(place.address)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.6))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if let distance = model.distanceText(to: place) {
+                Text(distance)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.85))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? DriveTheme.blue.opacity(0.22) : Color.clear)
+        .contentShape(Rectangle())
     }
 
     // MARK: - 전송
 
     private var sendSection: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if !waypoints.isEmpty {
-                HubSegmented(options: [(true, "1km 전 자동 전환"), (false, "자동 전환 없이 경유")],
+                DriveSegmented(options: [(true, "1km 전 자동 전환"), (false, "수동 전환")],
+                               tint: DriveTheme.blue,
                                selection: $autoSwitch)
             }
-            Button {
+            DrivePrimaryButton(title: waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송",
+                               tint: DriveTheme.blue,
+                               enabled: finalStop != nil && !model.isSendingDestination) {
                 guard let finalStop else { return }
                 model.sendRoute(waypoints: waypoints, final: finalStop,
                                 purpose: purpose, autoSwitch: autoSwitch)
-            } label: {
-                Text(waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송")
-                    .font(.system(size: 24, weight: .heavy))
-                    .frame(maxWidth: .infinity, minHeight: 64)
-                    .foregroundStyle(.white)
-                    .background(Color.hubAccent)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
             }
-            .buttonStyle(.plain)
-            .disabled(finalStop == nil || model.isSendingDestination)
-            .opacity(finalStop == nil || model.isSendingDestination ? 0.5 : 1)
             if !model.destinationStatus.isEmpty {
                 Text(model.destinationStatus)
-                    .font(.footnote).foregroundStyle(Color.hubGray)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let finalStop {
-                DisclosureGroup("자동 시작·이름 유지 진단") {
-                VStack(spacing: 8) {
-                    Text("한 번씩만 눌러 추가 터치 없이 바로 설정되고, 집/회사 이름이 근처 건물명으로 바뀌지 않는지 확인하세요. 둘 다 되는 형식이 있으면 그 아래 버튼으로 기본값으로 저장하세요.")
-                        .font(.footnote).foregroundStyle(Color.hubGray)
-                    Text("현재 기본 형식: \(model.preferredDestinationVariant.label)")
-                        .font(.footnote.weight(.bold)).foregroundStyle(Color.hubGray)
-                    ForEach(Array(TeslaBLEService.DestinationVariant.diagnosticVariants.enumerated()), id: \.offset) { index, variant in
-                        diagnosticButton("진단 \(index + 1): \(variant.label)", place: finalStop.place,
-                                         variant: variant)
-                        Button("진단 \(index + 1)이 자동 시작+이름 유지됐어요 — 기본값으로 저장") {
-                            model.setPreferredDestinationVariant(variant)
-                        }
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.hubAccent)
-                        .disabled(model.preferredDestinationVariant == variant)
-                    }
-                }
-                }
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.hubGray)
+            if finalStop != nil {
+                diagnosisCard
             }
         }
     }
 
-    private func diagnosticButton(_ title: String, place: DestinationPlace,
-                                  variant: TeslaBLEService.DestinationVariant) -> some View {
-        Button(title) { model.sendDestination(place, variant: variant) }
-            .font(.system(size: 16, weight: .semibold))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color.hubInner)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+    // 실차에서 9가지 전송 형식을 하나씩 테스트하기 위한 임시 메뉴.
+    // 테스트가 끝나면 이 카드와 testVariant 상태를 지우면 된다.
+    private var diagnosisCard: some View {
+        DriveCard(spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { showDiagnosis.toggle() }
+            } label: {
+                DriveDisclosureRow(title: "목적지 전송 형식",
+                                   subtitle: "현재 기본값: \(model.preferredDestinationVariant.label)",
+                                   isExpanded: showDiagnosis)
+            }
             .buttonStyle(.plain)
-            .disabled(model.isSendingDestination)
+            if showDiagnosis {
+                HStack(spacing: 8) {
+                    variantMenu
+                    Spacer(minLength: 4)
+                    Button {
+                        if let place = finalStop?.place {
+                            model.sendDestination(place, variant: activeTestVariant)
+                        }
+                    } label: {
+                        Text("테스트 전송")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background(DriveTheme.blue)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(finalStop == nil || model.isSendingDestination)
+                    .opacity(finalStop == nil ? 0.45 : 1)
+                    Button {
+                        model.setPreferredDestinationVariant(activeTestVariant)
+                    } label: {
+                        Text("기본값 저장")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(activeTestVariant == model.preferredDestinationVariant
+                                             ? DriveTheme.textTertiary : DriveTheme.blue)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(activeTestVariant == model.preferredDestinationVariant)
+                }
+                Text(activeTestVariant.label)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                    .lineLimit(2)
+                if finalStop == nil {
+                    Text("테스트하려면 먼저 목적지를 선택하세요")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                }
+            }
+        }
     }
 
-    private var activeRouteSection: some View {
-        HubCard {
-            Text("진행 중 경로").font(.headline).foregroundStyle(.primary)
-            Text(model.activeRouteText)
-                .font(.footnote).foregroundStyle(Color.hubGray)
-            Button("다음 목적지 전송") { model.sendNextStop() }
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .background(Color.hubAccent)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .buttonStyle(.plain)
-                .disabled(model.isSendingDestination)
-            Button("경로 취소") { model.cancelRoute() }
-                .foregroundStyle(.red)
+    /// 지금 테스트할 형식. 아직 고르지 않았으면 현재 기본값을 그대로 쓴다.
+    private var activeTestVariant: TeslaBLEService.DestinationVariant {
+        testVariant ?? model.preferredDestinationVariant
+    }
+
+    private var testVariantNumber: Int? {
+        TeslaBLEService.DestinationVariant.diagnosticVariants
+            .firstIndex(of: activeTestVariant)
+            .map { $0 + 1 }
+    }
+
+    private var variantMenu: some View {
+        Menu {
+            ForEach(Array(TeslaBLEService.DestinationVariant.diagnosticVariants.enumerated()),
+                    id: \.offset) { index, variant in
+                Button {
+                    testVariant = variant
+                } label: {
+                    if activeTestVariant == variant {
+                        Label("진단 \(index + 1) · \(variant.label)", systemImage: "checkmark")
+                    } else {
+                        Text("진단 \(index + 1) · \(variant.label)")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(testVariantNumber.map { "진단 \($0)" } ?? "형식 선택")
+                    .font(.system(size: 13, weight: .bold))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .foregroundStyle(DriveTheme.blue)
+            .padding(.horizontal, 12)
+            .frame(height: 34)
+            .background(DriveTheme.field)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 
     // MARK: - 최근 전송
 
     private var recentSection: some View {
-        HubCard {
-            Text("최근 전송").font(.headline).foregroundStyle(.primary)
+        DriveCard(spacing: 10) {
+            HStack(spacing: 8) {
+                Text("최근 전송")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                Button("CSV") {
+                    csvFile = model.makeSendRecordCSVFile().map(IdentifiableURL.init)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(model.sendRecords.isEmpty ? DriveTheme.textTertiary : DriveTheme.blue)
+                .buttonStyle(.plain)
+                .disabled(model.sendRecords.isEmpty)
+            }
             if model.sendRecords.isEmpty {
-                Text("아직 전송 기록이 없습니다").foregroundStyle(Color.hubGray)
+                Text("아직 전송 기록이 없습니다")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
             }
             ForEach(Array((showAllRecent ? model.sendRecordsDescending
-                                           : Array(model.sendRecordsDescending.prefix(5))).enumerated()),
+                                         : Array(model.sendRecordsDescending.prefix(5))).enumerated()),
                     id: \.element.id) { index, record in
                 HStack(alignment: .top, spacing: 8) {
-                    Button { reuse(record) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(record.placeName).foregroundStyle(.primary)
-                                Spacer()
+                    Button {
+                        reuse(record)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Text(record.placeName)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(DriveTheme.textPrimary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
                                 Text(record.sentAt, format: .dateTime.month().day().hour().minute())
-                                    .font(.footnote).foregroundStyle(Color.hubGray)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(DriveTheme.textTertiary)
                             }
                             Text(recentDetail(record))
-                                .font(.footnote).foregroundStyle(Color.hubGray)
+                                .font(.system(size: 11))
+                                .foregroundStyle(DriveTheme.textSecondary)
+                                .lineLimit(1)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -841,11 +1006,14 @@ struct DestinationView: View {
                     Button {
                         model.deleteSendRecords(at: IndexSet(integer: index))
                     } label: {
-                        Image(systemName: "trash").foregroundStyle(Color.hubGray)
+                        Image(systemName: "trash")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DriveTheme.textTertiary)
                     }
                     .buttonStyle(.plain)
                 }
-                Divider()
+                .padding(.vertical, 6)
+                DriveHairline()
             }
             if model.sendRecords.count > 5 {
                 Button {
@@ -854,20 +1022,15 @@ struct DestinationView: View {
                     HStack(spacing: 4) {
                         Text(showAllRecent ? "접기" : "더 보기 (\(model.sendRecords.count - 5)개 더)")
                         Image(systemName: showAllRecent ? "chevron.up" : "chevron.down")
-                            .font(.footnote)
+                            .font(.system(size: 10, weight: .bold))
                     }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DriveTheme.blue)
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.hubAccent)
             }
-            Button("전송 기록 CSV 내보내기") {
-                csvFile = model.makeSendRecordCSVFile().map(IdentifiableURL.init)
-            }
-            .foregroundStyle(Color.hubAccent)
-            .disabled(model.sendRecords.isEmpty)
-            .opacity(model.sendRecords.isEmpty ? 0.5 : 1)
         }
     }
 
@@ -882,52 +1045,80 @@ struct DestinationView: View {
         return parts.joined(separator: " · ")
     }
 
-    // MARK: - 설정
+    // MARK: - 집/회사 · 카카오 키 설정
 
     private var settingsSection: some View {
-        HubCard {
-            DisclosureGroup(model.kakaoKey.isEmpty ? "카카오 키 · 집/회사" : "집/회사 설정",
-                            isExpanded: $showSettings) {
-                VStack(alignment: .leading, spacing: 14) {
-                    if model.kakaoKey.isEmpty || editingKakaoKey {
-                        SecureField("Kakao REST API 키", text: $model.kakaoKey)
-                            .autocorrectionDisabled()
-                            .hubTextField()
-                        Text("공간 설정에 넣은 카카오 키와 같은 키를 넣으면 됩니다. 키는 이 폰에만 저장돼요.")
-                            .font(.footnote).foregroundStyle(Color.hubGray)
-                        if editingKakaoKey && !model.kakaoKey.isEmpty {
-                            Button("입력 완료") { editingKakaoKey = false }
-                                .foregroundStyle(Color.hubAccent)
-                        }
-                    } else {
-                        HStack {
-                            Text("카카오 키 입력됨").foregroundStyle(Color.hubGray)
-                            Spacer()
-                            Button("키 변경") { editingKakaoKey = true }
-                                .font(.footnote).foregroundStyle(Color.hubAccent)
-                        }
-                    }
-                    SecureField("카카오 네이티브 앱 키 (단속 안내용)", text: $model.kakaoNativeKey)
-                        .autocorrectionDisabled()
-                        .hubTextField()
-                    Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
-                        .font(.footnote).foregroundStyle(Color.hubGray)
-                    PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
-                                    latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
-                    PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
-                                    latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
-                }
-                .padding(.top, 10)
+        DriveCard(spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { showSettings.toggle() }
+            } label: {
+                DriveDisclosureRow(title: "집/회사 · 카카오 키",
+                                   subtitle: model.kakaoKey.isEmpty
+                                    ? "카카오 REST 키를 넣어야 검색이 돼요"
+                                    : "주소와 키는 이 폰에만 저장돼요",
+                                   isExpanded: showSettings)
             }
-            .foregroundStyle(.primary)
-            .tint(Color.hubGray)
+            .buttonStyle(.plain)
+            if showSettings {
+                if model.kakaoKey.isEmpty || editingKakaoKey {
+                    SecureField("Kakao REST API 키", text: $model.kakaoKey)
+                        .autocorrectionDisabled()
+                        .driveField()
+                    Text("카카오디벨로퍼스 REST API 키를 넣으면 검색과 경로 안내가 켜져요. 키는 이 폰에만 저장됩니다.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    if editingKakaoKey && !model.kakaoKey.isEmpty {
+                        DriveTextButton(title: "입력 완료") { editingKakaoKey = false }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Text("카카오 키 입력됨")
+                            .font(.system(size: 13))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                        Spacer(minLength: 8)
+                        Button("키 변경") { editingKakaoKey = true }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DriveTheme.blue)
+                            .buttonStyle(.plain)
+                    }
+                }
+                PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
+                                latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
+                DriveHairline()
+                PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
+                                latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
+            }
+        }
+    }
+
+    // MARK: - 하단 고정 경로 요약
+
+    @ViewBuilder
+    private var routeSummaryBar: some View {
+        if let routeSummaryText {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DriveTheme.blue)
+                Text(routeSummaryText)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DriveTheme.cardRaised)
+            .overlay(alignment: .top) {
+                Rectangle().fill(DriveTheme.stroke).frame(height: 1)
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
     // MARK: - 선택 동작
 
-    /// 경유지 추가 버튼 반응: 안내 배너를 띄우고, 검색란을 비우고 포커스를 주며
-    /// 검색 카드로 스크롤한다. 다시 누르면 취소된다.
     private func toggleAddingWaypoint() {
         withAnimation(.easeInOut(duration: 0.25)) {
             addingWaypoint.toggle()
@@ -949,7 +1140,6 @@ struct DestinationView: View {
 
     private func select(_ place: DestinationPlace) {
         let stop = StopDraft(place: place, kind: .place, isClient: true, clientName: place.name)
-        // 선택하면 검색 결과 목록은 접는다. 다시 보려면 "펼치기"를 누르면 된다.
         if addingWaypoint {
             guard waypoints.count < 5 else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
@@ -959,7 +1149,6 @@ struct DestinationView: View {
                 highlightedWaypointID = stop.id
             }
             searchFocused = false
-            // 목적지 박스 바로 아래에 뜬 경유지 박스로 스크롤해 보여준다.
             scrollRequest = "waypoint-\(stop.id.uuidString)"
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
                 if highlightedWaypointID == stop.id {
@@ -982,7 +1171,7 @@ struct DestinationView: View {
             finalStop = StopDraft(place: place, kind: kind, isClient: false, clientName: "")
             showSearchResults = false
         }
-        scrollRequest = "final"
+        searchFocused = false
     }
 
     private func reuse(_ record: SendRecord) {
@@ -993,12 +1182,31 @@ struct DestinationView: View {
             purpose = record.purpose
             showSearchResults = false
         }
-        scrollRequest = "final"
+    }
+
+    private var finalBinding: Binding<StopDraft> {
+        Binding(
+            get: { finalStop ?? StopDraft(place: DestinationPlace(
+                name: "", roadAddress: "", lotAddress: "", latitude: 0, longitude: 0)) },
+            set: { finalStop = $0 }
+        )
+    }
+
+    private func stopBinding(id: UUID) -> Binding<StopDraft> {
+        Binding(
+            get: { waypoints.first { $0.id == id } ?? StopDraft(place: DestinationPlace(
+                name: "", roadAddress: "", lotAddress: "", latitude: 0, longitude: 0)) },
+            set: { newValue in
+                if let index = waypoints.firstIndex(where: { $0.id == id }) {
+                    waypoints[index] = newValue
+                }
+            }
+        )
     }
 }
 
 /// 집/회사 설정 입력란. 주소만 넣고 버튼을 누르면 카카오 주소 검색으로 좌표를 채운다.
-private struct PlaceFieldsView: View {
+struct PlaceFieldsView: View {
     @EnvironmentObject var model: AppModel
     let title: String
     @Binding var name: String
@@ -1010,14 +1218,24 @@ private struct PlaceFieldsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline).foregroundStyle(.primary)
-            TextField("\(title) 이름", text: $name).autocorrectionDisabled().hubTextField()
-            TextField("\(title) 주소", text: $address).autocorrectionDisabled().hubTextField()
+            Text(title)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(DriveTheme.textPrimary)
+            TextField("\(title) 이름", text: $name)
+                .autocorrectionDisabled()
+                .driveField()
+            TextField("\(title) 주소", text: $address)
+                .autocorrectionDisabled()
+                .driveField()
             HStack(spacing: 8) {
-                TextField("위도", text: $latitude).keyboardType(.decimalPad).hubTextField()
-                TextField("경도", text: $longitude).keyboardType(.decimalPad).hubTextField()
+                TextField("위도", text: $latitude)
+                    .keyboardType(.decimalPad)
+                    .driveField()
+                TextField("경도", text: $longitude)
+                    .keyboardType(.decimalPad)
+                    .driveField()
             }
-            Button(converting ? "좌표 찾는 중" : "주소로 좌표 찾기") {
+            Button {
                 converting = true
                 message = ""
                 Task {
@@ -1031,15 +1249,24 @@ private struct PlaceFieldsView: View {
                     }
                     converting = false
                 }
+            } label: {
+                Text(converting ? "좌표 찾는 중" : "주소로 좌표 찾기")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.blue)
+                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .foregroundStyle(Color.hubAccent)
+            .buttonStyle(.plain)
             .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || model.kakaoKey.isEmpty || converting)
             .opacity(address.trimmingCharacters(in: .whitespaces).isEmpty || model.kakaoKey.isEmpty || converting ? 0.5 : 1)
             if model.kakaoKey.isEmpty {
                 Text("카카오 키를 넣으면 주소만으로 좌표를 찾을 수 있어요")
-                    .font(.footnote).foregroundStyle(Color.hubGray)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
             } else if !message.isEmpty {
-                Text(message).font(.footnote).foregroundStyle(Color.hubGray)
+                Text(message)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
             }
         }
     }

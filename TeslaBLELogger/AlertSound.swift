@@ -76,6 +76,8 @@ final class AlertSound {
     // MARK: 비프 합성
 
     private func beep(frequency: Double, count: Int, duration: Double, gap: Double) {
+        // 설정에서 단속 경고음을 끄면(또는 단속 경고 자체를 끄면) 비프를 울리지 않는다.
+        guard DriveSettings.alertSound, DriveSettings.cameraAlerts else { return }
         guard prepareEngine(), let buffer = makeBuffer(frequency: frequency, count: count,
                                                        duration: duration, gap: gap) else { return }
         player.scheduleBuffer(buffer, at: nil, options: [])
@@ -121,6 +123,8 @@ final class AlertSound {
     // MARK: 음성 안내
 
     private func speak(_ text: String) {
+        // 설정에서 음성 안내 멘트를 끄면 말하지 않는다.
+        guard DriveSettings.voiceGuide, DriveSettings.cameraAlerts else { return }
         _ = prepareEngine()
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "ko-KR")

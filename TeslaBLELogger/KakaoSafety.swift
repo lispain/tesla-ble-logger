@@ -99,7 +99,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
     nonisolated func guidance(_ aGuidance: KNGuidance, shouldPlayVoiceGuide aVoiceGuide: KNGuide_Voice,
                               replaceSndData aNewData: AutoreleasingUnsafeMutablePointer<NSData?>?) -> Bool {
-        true
+        // 설정에서 음성 안내 멘트를 끄면 SDK 음성 안내를 재생하지 않는다.
+        // (경로 안내와 단속 안내가 같은 델리게이트로 오므로 이 설정 하나로 함께 조절한다)
+        DriveSettings.voiceGuide
     }
 
     nonisolated func guidance(_ aGuidance: KNGuidance, willPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {}

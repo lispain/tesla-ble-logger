@@ -6,102 +6,361 @@ struct ContentView: View {
     var body: some View {
         TabView {
             NavigationStack { DashboardView() }
-                .tabItem { Label("상태", systemImage: "car.fill") }
+                .tabItem { Label("주행", systemImage: "car.fill") }
             DestinationView()
-                .tabItem { Label("목적지", systemImage: "location.fill") }
+                .tabItem { Label("목적지", systemImage: "location.north.fill") }
             LogbookView()
-                .tabItem { Label("주행 기록", systemImage: "list.bullet") }
-            PairingView()
-                .tabItem { Label("페어링/설정", systemImage: "key.fill") }
+                .tabItem { Label("주행기록", systemImage: "list.bullet") }
+            SettingsView()
+                .tabItem { Label("설정", systemImage: "key.fill") }
         }
+        .tint(DriveTheme.blue)
+        .environment(\.colorScheme, .dark)
     }
 }
 
-struct StatusView: View {
-    @EnvironmentObject var model: AppModel
+// MARK: - 설정 탭 (시안: 설정 상단·하단)
+//
+// 연결 상태와 안내 방식을 한 화면에서 정한다.
+// - 구간 자동 기록 = 실제 기록 시작/중지와 연결
+// - 과속 단속 경고 · 음성 안내 멘트 · 단속 경고음 · 과속 경고 기준 = 저장되는 설정으로,
+//   주행 화면/단속 안내가 이 값을 읽는다. 기본값은 기존 동작과 같다.
+// - 플로팅 팝업은 앱에 아직 없는 기능이라 '준비 중'으로 표시한다.
 
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("연결") {
-                    Text(model.statusText)
-                    Button(model.isLogging ? "기록 중지" : "기록 시작") {
-                        model.toggleLogging()
-                    }
-                    .disabled(model.vin.isEmpty && !model.isLogging)
-                    if model.vin.isEmpty {
-                        Text("페어링/설정 탭에서 VIN을 먼저 입력하세요")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Section("현재 차량") {
-                    if let sample = model.lastSample {
-                        LabeledContent("기어", value: sample.gear.label)
-                        LabeledContent("속도", value: sample.speedKmh.map { String(format: "%.0f km/h", $0) } ?? "-")
-                        LabeledContent("배터리", value: sample.batteryPercent.map { "\($0)%" } ?? "-")
-                        LabeledContent("누적거리", value: sample.odometerKm.map { String(format: "%.1f km", $0) } ?? "-")
-                        LabeledContent("구간 기록", value: model.isRecordingTrip ? "기록 중" : "주차/대기")
-                    } else {
-                        Text("아직 차량 데이터가 없습니다")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("드라이브로그")
-        }
-    }
-}
-
-struct PairingView: View {
+struct SettingsView: View {
     @EnvironmentObject var model: AppModel
+    @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
+    @AppStorage(DriveSettingsKey.voiceGuide) private var voiceGuide = true
+    @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
+    @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
+
     @State private var logFile: IdentifiableURL?
+    @State private var showPairing = false
+    @State private var showKakaoKeys = false
+    @State private var showPlaces = false
+
+    private let overSpeedChoices = [0, 5, 10, 15, 20]
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("차량") {
-                    TextField("VIN (17자리)", text: $model.vin)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                    TextField("차량 이름 (CSV용)", text: $model.vehicleName)
-                    TextField("배터리 용량 kWh (선택, 에너지 계산용)", text: $model.batteryCapacityText)
-                        .keyboardType(.decimalPad)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    DriveScreenHeader(title: "설정", subtitle: "연결과 안내 방식을 정해요")
+                    vehicleSection
+                    navigationSection
+                    floatingSection
+                    logbookSection
+                    appSection
                 }
-                Section("페어링") {
-                    Text("1. 차량 근처에서 아래 버튼을 누르세요.\n2. 차량 화면에 키 추가 안내가 뜨면 카드키를 센터콘솔에 대고 승인하세요.\n3. 승인 후 상태 탭에서 기록을 시작하세요.")
-                        .font(.footnote)
-                    Toggle("소유자 권한으로 등록", isOn: $model.pairAsOwner)
-                    Button("차량에 키 등록 요청") {
-                        model.requestPairing()
-                    }
-                    .disabled(model.vin.isEmpty)
-                    Text(model.statusText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Section("앱 정보") {
-                    LabeledContent("버전", value: appVersion)
-                }
-                Section {
-                    DisclosureGroup("고급") {
-                        Button("로그 공유") { logFile = model.makeLogFile().map(IdentifiableURL.init) }
-                            .disabled(model.logText.isEmpty)
-                        Button("로그 지우기", role: .destructive) { model.clearLog() }
-                    }
-                }
-                Section("키 관리") {
-                    Button("저장된 키 삭제", role: .destructive) {
-                        model.resetKey()
-                    }
-                    Text("키를 지우면 차량 설정에서도 이 키를 삭제해야 합니다.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-            .navigationTitle("페어링/설정")
+            .background(DriveTheme.background.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $logFile) { file in ShareSheet(items: [file.url]) }
         }
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: 차량 연결
+
+    private var vehicleSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "차량 연결")
+            DriveCard(spacing: 14) {
+                DriveInfoRow(title: "블루투스 (\(model.vehicleName))",
+                             subtitle: model.vin.isEmpty ? "VIN을 넣고 키를 등록하세요" : "키 등록 완료 · 자동 연결") {
+                    Text(bluetoothState.text)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(bluetoothState.color)
+                }
+                DriveHairline()
+                DriveToggleRow(title: "구간 자동 기록",
+                               subtitle: "기어 D/R에서 시작, P에서 저장",
+                               isOn: bindingForLogging)
+                DriveHairline()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showPairing.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "차량 등록 · 페어링",
+                                       subtitle: "VIN, 차량 이름, 키 등록",
+                                       isExpanded: showPairing)
+                }
+                .buttonStyle(.plain)
+                if showPairing {
+                    pairingFields
+                }
+            }
+        }
+    }
+
+    private var pairingFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("VIN (17자리)", text: $model.vin)
+                .textInputAutocapitalization(.characters)
+                .autocorrectionDisabled()
+                .driveField()
+            TextField("차량 이름 (CSV용)", text: $model.vehicleName)
+                .autocorrectionDisabled()
+                .driveField()
+            TextField("배터리 용량 kWh (선택, 에너지 계산용)", text: $model.batteryCapacityText)
+                .keyboardType(.decimalPad)
+                .driveField()
+            Toggle("소유자 권한으로 등록", isOn: $model.pairAsOwner)
+                .tint(DriveTheme.green)
+                .font(.system(size: 14))
+                .foregroundStyle(DriveTheme.textSecondary)
+            DrivePrimaryButton(title: "차량에 키 등록 요청",
+                               tint: DriveTheme.blue,
+                               enabled: !model.vin.isEmpty) {
+                model.requestPairing()
+            }
+            Text("1. 차량 근처에서 위 버튼을 누르세요.\n2. 차량 화면에 키 추가 안내가 뜨면 카드키를 센터콘솔에 대고 승인하세요.\n3. 승인 후 설정에서 구간 자동 기록을 켜면 기록이 시작됩니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+            Text(model.statusText)
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+            Button(role: .destructive) {
+                model.resetKey()
+            } label: {
+                Text("저장된 키 삭제")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DriveTheme.red)
+            }
+            .buttonStyle(.plain)
+            Text("키를 지우면 차량 설정에서도 이 키를 삭제해야 합니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
+        }
+        .padding(.top, 4)
+    }
+
+    // MARK: 네비 · 단속 안내
+
+    private var navigationSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "네비 · 단속 안내")
+            DriveCard(spacing: 14) {
+                DriveInfoRow(title: "카카오내비 연동",
+                             subtitle: model.kakaoNativeKey.isEmpty
+                                ? "네이티브 앱 키를 넣으면 경로·단속 안내가 켜져요"
+                                : "네이티브 앱 키 입력됨 · 경로/단속 수신") {
+                    Text(kakaoState.text)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(kakaoState.color)
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showKakaoKeys.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "카카오 키 입력",
+                                       subtitle: "REST 키 · 네이티브 앱 키",
+                                       isExpanded: showKakaoKeys)
+                }
+                .buttonStyle(.plain)
+                if showKakaoKeys {
+                    kakaoKeyFields
+                }
+                DriveHairline()
+                destinationVariantRow
+                DriveHairline()
+                DriveToggleRow(title: "과속 단속 경고",
+                               subtitle: "카메라 800m 전부터 안내",
+                               isOn: $cameraAlerts)
+                DriveHairline()
+                DriveToggleRow(title: "음성 안내 멘트",
+                               subtitle: "카카오 단속·경로 안내 멘트 재생",
+                               isOn: $voiceGuide)
+                DriveHairline()
+                DriveToggleRow(title: "단속 경고음",
+                               subtitle: "카카오 경고음 · 제한속도 초과 시 반복",
+                               isOn: $alertSound)
+                DriveHairline()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("과속 경고 기준")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                        Text("제한속도 대비 초과 비율")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                    }
+                    Spacer(minLength: 8)
+                    Menu {
+                        ForEach(overSpeedChoices, id: \.self) { value in
+                            Button("+\(value)%") { overSpeedPercent = value }
+                        }
+                    } label: {
+                        Text("+\(overSpeedPercent)%")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(DriveTheme.blue)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 목적지 전송 형식 기본값을 고르는 줄 (실차 테스트 뒤 제거할 임시 항목).
+    /// 실제 테스트 전송은 목적지 탭의 '목적지 전송 형식' 카드에서 한다.
+    private var destinationVariantRow: some View {
+        DriveInfoRow(title: "목적지 전송 형식",
+                     subtitle: model.preferredDestinationVariant.label) {
+            Menu {
+                ForEach(Array(TeslaBLEService.DestinationVariant.diagnosticVariants.enumerated()),
+                        id: \.offset) { index, variant in
+                    Button {
+                        model.setPreferredDestinationVariant(variant)
+                    } label: {
+                        if model.preferredDestinationVariant == variant {
+                            Label("진단 \(index + 1) · \(variant.label)", systemImage: "checkmark")
+                        } else {
+                            Text("진단 \(index + 1) · \(variant.label)")
+                        }
+                    }
+                }
+            } label: {
+                Text("변경")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DriveTheme.blue)
+            }
+        }
+    }
+
+    private var kakaoKeyFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SecureField("Kakao REST API 키", text: $model.kakaoKey)
+                .autocorrectionDisabled()
+                .driveField()
+            Text("목적지 검색·경로 안내에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+            SecureField("카카오 네이티브 앱 키 (단속 안내용)", text: $model.kakaoNativeKey)
+                .autocorrectionDisabled()
+                .driveField()
+            Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+        }
+        .padding(.top, 4)
+    }
+
+    // MARK: 플로팅 팝업
+
+    private var floatingSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "플로팅 팝업")
+            DriveCard(spacing: 10) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("다른 앱 위에 표시")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                        Text("홈으로 나가도 속도·안내가 떠요")
+                            .font(.system(size: 12))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                    }
+                    Spacer(minLength: 8)
+                    DriveBadge(text: "준비 중", background: DriveTheme.cardRaised,
+                               foreground: DriveTheme.textSecondary)
+                }
+                Text("플로팅 팝업은 아직 앱에 연결되지 않았어요. 주행 화면과 잠금화면 라이브 액티비티에서 속도·남은 거리를 볼 수 있습니다.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+            }
+        }
+    }
+
+    // MARK: 주소 · 백업
+
+    private var logbookSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "주소 · 백업")
+            DriveCard(spacing: 14) {
+                DriveInfoRow(title: "집 / 회사 주소",
+                             subtitle: "차계부 거래처 칸 제외 · 주행기록 자동 매칭") {
+                    Text(placesReady ? "저장됨" : "설정 필요")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(placesReady ? DriveTheme.textPrimary : DriveTheme.orange)
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showPlaces.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "주소 설정",
+                                       subtitle: "주소만 넣으면 좌표를 찾아 채워요",
+                                       isExpanded: showPlaces)
+                }
+                .buttonStyle(.plain)
+                if showPlaces {
+                    PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
+                                    latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
+                    Divider().overlay(DriveTheme.stroke)
+                    PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
+                                    latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
+                }
+                DriveHairline()
+                DriveInfoRow(title: "구글 드라이브 백업",
+                             subtitle: "주행기록 월별 CSV(YYYY-MM.csv) 저장") {
+                    Text("주행기록 탭")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                }
+            }
+        }
+    }
+
+    // MARK: 앱 정보
+
+    private var appSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "앱 정보")
+            DriveCard(spacing: 12) {
+                DriveInfoRow(title: "버전", subtitle: "드라이브로그") {
+                    Text(appVersion)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                }
+                DriveHairline()
+                DriveTextButton(title: "진단 로그 공유",
+                                enabled: !model.logText.isEmpty) {
+                    logFile = model.makeLogFile().map(IdentifiableURL.init)
+                }
+                DriveTextButton(title: "진단 로그 지우기",
+                                tint: DriveTheme.red,
+                                enabled: !model.logText.isEmpty) {
+                    model.clearLog()
+                }
+            }
+        }
+    }
+
+    // MARK: 바인딩 · 상태
+
+    private var bindingForLogging: Binding<Bool> {
+        Binding(
+            get: { model.isLogging },
+            set: { newValue in
+                guard newValue != model.isLogging else { return }
+                model.toggleLogging()
+            }
+        )
+    }
+
+    private var bluetoothState: (text: String, color: Color) {
+        if model.isLogging { return ("연결됨", DriveTheme.green) }
+        if model.vin.isEmpty { return ("미등록", DriveTheme.textTertiary) }
+        return ("대기", DriveTheme.textSecondary)
+    }
+
+    private var kakaoState: (text: String, color: Color) {
+        if model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty {
+            return ("키 필요", DriveTheme.orange)
+        }
+        return ("연동됨", DriveTheme.green)
+    }
+
+    private var placesReady: Bool {
+        model.homePlace != nil && model.companyPlace != nil
     }
 }
 
