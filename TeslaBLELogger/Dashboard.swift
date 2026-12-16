@@ -102,6 +102,12 @@ struct DashboardView: View {
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
     @State private var routePanelExpanded = false
+    /// P로 바꾼 시각. 5분이 지나면 경로 안내를 지운다(앱 재실행 뒤에도 이어지게 저장).
+    @AppStorage("guidanceParkedAt") private var guidanceParkedAt = 0.0
+    /// 5분 경과로 안내를 지운 전송 그룹. 다시 출발하면 이어서 안내할지 묻는다.
+    @AppStorage("guidanceExpiredGroupId") private var guidanceExpiredGroupId = ""
+    @State private var resumePrompt: SendRecord?
+    @AppStorage("guidanceResumeDismissedGroupId") private var guidanceResumeDismissedGroupId = ""
 
     var body: some View {
         ZStack {
@@ -141,19 +147,40 @@ struct DashboardView: View {
         }
         .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
+        .alert(item: $resumePrompt) { destination in
+            Alert(title: Text("이어서 안내할까요?"),
+                  message: Text("\(destination.placeName) 경로 안내가 5분 주차로 종료됐어요."),
+                  primaryButton: .default(Text("이어서 안내")) {
+                      guidanceExpiredGroupId = ""
+                      resumePrompt = nil
+                      if let sample = model.lastSample,
+                         let lat = sample.latitude, let lon = sample.longitude {
+                          routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
+                                            destLat: destination.latitude, destLon: destination.longitude,
+                                            apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
+                      }
+                  },
+                  secondaryButton: .cancel(Text("안내 종료")) {
+                      guidanceResumeDismissedGroupId = destination.groupId.uuidString
+                      resumePrompt = nil
+                  })
+        }
         .onChange(of: routeGuide.guide == nil) { isNil in
             // 경로 안내가 끊기면 펼친 상세도 같이 접는다.
             if isNil { routePanelExpanded = false }
         }
         .onChange(of: model.lastSample?.date) { _ in
             guard let sample = model.lastSample else { return }
+            updateGuidanceExpiry(sample: sample)
             if let lat = sample.latitude, let lon = sample.longitude {
                 kakaoSafety.startIfNeeded(nativeKey: model.kakaoNativeKey)
                 speedLimit.update(lat: lat, lon: lon)
                 speedCamera.update(lat: lat, lon: lon, speedKmh: sample.speedKmh,
                                    roadLimitKmh: speedLimit.limitKmh,
                                    overSpeedFactor: overSpeedFactorValue)
-                if let destination = latestDestination() {
+                if let destination = latestDestination(),
+                   guidanceExpiredGroupId != destination.groupId.uuidString,
+                   resumePrompt == nil {
                     routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
                                       destLat: destination.latitude, destLon: destination.longitude,
                                       apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
@@ -196,7 +223,8 @@ struct DashboardView: View {
     private var destinationCard: some View {
         if let guide = routeGuide.guide {
             guideDestinationCard(guide)
-        } else if let sample = model.lastSample, let destination = sample.routeDestination {
+        } else if guidanceExpiredGroupId.isEmpty,
+                  let sample = model.lastSample, let destination = sample.routeDestination {
             routeDestinationCard(destination, sample: sample)
         } else {
             emptyDestinationCard
@@ -818,6 +846,37 @@ struct DashboardView: View {
 
     private func gearLabel(_ sample: VehicleSample?) -> String {
         sample?.gear.label ?? "-"
+    }
+
+    /// P 상태가 5분 이상 이어지면 경로 안내를 지우고, 다시 출발할 때 이어서 안내할지 묻는다.
+    private func updateGuidanceExpiry(sample: VehicleSample) {
+        let destination = latestDestination()
+        if sample.gear == .park {
+            if guidanceParkedAt == 0 { guidanceParkedAt = sample.date.timeIntervalSince1970 }
+            if sample.date.timeIntervalSince1970 - guidanceParkedAt >= 300,
+               let destination,
+               guidanceExpiredGroupId != destination.groupId.uuidString {
+                guidanceExpiredGroupId = destination.groupId.uuidString
+                routeGuide.clear()
+            }
+        } else if sample.gear.isDriving {
+            let parkedLongEnough = guidanceParkedAt > 0 &&
+                sample.date.timeIntervalSince1970 - guidanceParkedAt >= 300
+            if parkedLongEnough, let destination,
+               guidanceExpiredGroupId == destination.groupId.uuidString,
+               guidanceResumeDismissedGroupId != destination.groupId.uuidString,
+               resumePrompt == nil {
+                resumePrompt = destination
+            }
+            guidanceParkedAt = 0
+        }
+        // 새 목적지를 보내면 이전 만료 상태는 적용하지 않는다.
+        if let destination, !guidanceExpiredGroupId.isEmpty,
+           guidanceExpiredGroupId != destination.groupId.uuidString {
+            guidanceExpiredGroupId = ""
+            guidanceResumeDismissedGroupId = ""
+            resumePrompt = nil
+        }
     }
 
     private func latestDestination() -> SendRecord? {
