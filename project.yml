@@ -23,6 +23,7 @@ targets:
       - package: TeslaBLEKeyKit
       - package: KNSDK
       - target: DriveLogWidget
+        embed: true
     info:
       path: TeslaBLELogger/Info.plist
       properties:
@@ -56,19 +57,9 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lispain.teslablelogger
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.7.7"
-        CURRENT_PROJECT_VERSION: "36"
+        MARKETING_VERSION: "0.7.8"
+        CURRENT_PROJECT_VERSION: "37"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-schemes:
-  TeslaBLELogger:
-    build:
-      targets:
-        TeslaBLELogger: all
-    run:
-      config: Debug
-    archive:
-      config: Release
-
   DriveLogWidget:
     type: app-extension
     platform: iOS
@@ -86,5 +77,14 @@ schemes:
         PRODUCT_BUNDLE_IDENTIFIER: com.lispain.teslablelogger.widget
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.7.7"
-        CURRENT_PROJECT_VERSION: "36"
+        MARKETING_VERSION: "0.7.8"
+        CURRENT_PROJECT_VERSION: "37"
+schemes:
+  TeslaBLELogger:
+    build:
+      targets:
+        TeslaBLELogger: all
+    run:
+      config: Debug
+    archive:
+      config: Release
