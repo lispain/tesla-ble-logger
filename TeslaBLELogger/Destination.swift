@@ -246,12 +246,71 @@ enum KakaoPlaceSearch {
 ///   구형 nested enum(REPLACE=1)으로 보내면 현재 차량에서는 prepend로 해석돼
 ///   카드에서 멈출 수 있다. destination에는 이름만 넣지 않고 이름+주소를 넣어
 ///   차량이 좌표만 다시 해석해 근처 건물명으로 바꾸는 일을 줄인다.
+/// 진단 13용: 장소 이름·주소·좌표로 Google Place ID를 찾는다.
+/// Places API (New) 텍스트 검색을 쓰고, 좌표에서 가장 가까운 결과를 고른다.
+enum GooglePlaceIDLookup {
+    static func placeID(for place: DestinationPlace, apiKey: String) async throws -> String {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            throw NSError(domain: "GooglePlaceID", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "설정에서 Google Places API 키를 먼저 넣어 주세요"])
+        }
+        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
+        request.setValue("places.id,places.displayName,places.location", forHTTPHeaderField: "X-Goog-FieldMask")
+        let query = [place.name, place.address].filter { !$0.isEmpty }.joined(separator: " ")
+        let body: [String: Any] = [
+            "textQuery": query,
+            "languageCode": "ko",
+            "regionCode": "KR",
+            "maxResultCount": 5,
+            "locationBias": ["circle": [
+                "center": ["latitude": place.latitude, "longitude": place.longitude],
+                "radius": 2000.0,
+            ]],
+        ]
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "GooglePlaceID", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: "Google Place ID 조회 실패 (HTTP \(http.statusCode)) · 키와 Places API 사용 설정을 확인해 주세요"])
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let places = json["places"] as? [[String: Any]], !places.isEmpty else {
+            throw NSError(domain: "GooglePlaceID", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Google에서 이 장소의 Place ID를 찾지 못했어요"])
+        }
+        // 좌표가 있는 결과 중 목적지와 가장 가까운 것을 고른다.
+        var best: (id: String, distance: Double)?
+        for item in places {
+            guard let id = item["id"] as? String, !id.isEmpty else { continue }
+            var distance = Double.greatestFiniteMagnitude
+            if let location = item["location"] as? [String: Any],
+               let lat = (location["latitude"] as? NSNumber)?.doubleValue,
+               let lon = (location["longitude"] as? NSNumber)?.doubleValue {
+                distance = GeoMath.distanceM(lat1: place.latitude, lon1: place.longitude,
+                                             lat2: lat, lon2: lon)
+            }
+            if best == nil || distance < best!.distance { best = (id, distance) }
+        }
+        guard let best else {
+            throw NSError(domain: "GooglePlaceID", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Google에서 이 장소의 Place ID를 찾지 못했어요"])
+        }
+        return best.id
+    }
+}
+
 enum NavigationActionEncoder {
-    static func gpsDestination(name: String, latitude: Double, longitude: Double, order: UInt64?) -> Data {
+    /// name이 nil이면 destination 문자열 필드 자체를 빼고, 빈 문자열이면 빈 값으로 실어 보낸다.
+    static func gpsDestination(name: String?, latitude: Double, longitude: Double, order: UInt64?) -> Data {
         var inner = Data()
         inner.append(doubleField(1, latitude))
         inner.append(doubleField(2, longitude))
-        inner.append(stringField(3, name))
+        if let name { inner.append(stringField(3, name)) }
         if let order { inner.append(varintField(4, order)) }
         return action(vehicleActionField: 106, inner: inner)
     }
@@ -263,12 +322,19 @@ enum NavigationActionEncoder {
         return action(vehicleActionField: 21, inner: inner)
     }
 
-    static func gpsOnly(latitude: Double, longitude: Double, order: UInt64) -> Data {
+    static func gpsOnly(latitude: Double, longitude: Double, order: UInt64?) -> Data {
         var inner = Data()
         inner.append(doubleField(1, latitude))
         inner.append(doubleField(2, longitude))
-        inner.append(varintField(3, order))
+        if let order { inner.append(varintField(3, order)) }
         return action(vehicleActionField: 53, inner: inner)
+    }
+
+    /// NavigationWaypointsRequest(field 90). 각 항목은 "refId:<Google Place ID>" 같은 문자열이다.
+    static func waypoints(_ values: [String]) -> Data {
+        var inner = Data()
+        for value in values { inner.append(stringField(1, value)) }
+        return action(vehicleActionField: 90, inner: inner)
     }
 
     private static func action(vehicleActionField: UInt64, inner: Data) -> Data {

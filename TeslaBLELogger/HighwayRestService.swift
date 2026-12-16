@@ -166,11 +166,16 @@ final class HighwayRestService {
     private var lastStatusAttempt: Date = .distantPast
     private var statusRefreshing = false
     private var rebuilding = false
+    /// 공공데이터 키가 들어 있는지. 안내 문구가 실제 상태와 어긋나지 않게 따로 기억한다.
+    private var hasDataKey = false
+    /// 키는 있는데 충전기 조회가 실패한 상태인지.
+    private var stationsFetchFailed = false
 
     // MARK: 바깥에서 부르는 입구
 
     func load(routeKey: String, polyline: RoutePolyline, guideRestPoints: [RouteRestPoint],
               kakaoKey: String, dataGoKrKey: String) {
+        hasDataKey = !dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if routeKey == self.routeKey, rebuilding || !seeds.isEmpty {
             refreshStatusesIfNeeded(dataGoKrKey: dataGoKrKey)
             return
@@ -191,6 +196,14 @@ final class HighwayRestService {
     /// 펼쳐 볼 때마다 충전 상태를 새로 받아 온다 (3분에 한 번).
     func refreshStatusesIfNeeded(dataGoKrKey: String) {
         let key = dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyAppeared = !key.isEmpty && !hasDataKey
+        hasDataKey = !key.isEmpty
+        if keyAppeared {
+            // 키를 새로 넣은 경우 3분 제한에 걸리지 않게 바로 다시 조회한다.
+            lastStatusAttempt = .distantPast
+            stationsFetchFailed = false
+            if !seeds.isEmpty { note = noteText(); publish() }
+        }
         guard !key.isEmpty, !statusRefreshing, !seeds.isEmpty else { return }
         guard Date().timeIntervalSince(lastStatusAttempt) > 180 else { return }
         lastStatusAttempt = Date()
@@ -199,7 +212,14 @@ final class HighwayRestService {
         Task {
             let fetched = await Self.fetchStations(serviceKey: key)
             self.statusRefreshing = false
-            guard let fetched, !fetched.isEmpty, generation == self.generation else { return }
+            guard generation == self.generation else { return }
+            guard let fetched, !fetched.isEmpty else {
+                self.stationsFetchFailed = self.stations.isEmpty
+                self.note = self.noteText()
+                self.publish()
+                return
+            }
+            self.stationsFetchFailed = false
             self.stations = fetched
             self.stationsFetchedAt = Date()
             self.saveStationCache()
@@ -363,9 +383,12 @@ final class HighwayRestService {
         let fetched = await Self.fetchStations(serviceKey: key)
         guard generation == self.generation else { return }
         if let fetched, !fetched.isEmpty {
+            stationsFetchFailed = false
             stations = fetched
             stationsFetchedAt = Date()
             saveStationCache()
+        } else if stations.isEmpty {
+            stationsFetchFailed = true
         }
         note = noteText()
         publish()
@@ -398,7 +421,11 @@ final class HighwayRestService {
             formatter.dateFormat = Calendar.current.isDateInToday(updated) ? "HH:mm" : "M/d HH:mm"
             return "충전 상태 \(formatter.string(from: updated)) 기준"
         }
-        return "충전 정보 미확인 · 설정에서 키 등록"
+        if !hasDataKey { return "충전 정보 미확인 · 설정에서 키 등록" }
+        if stations.isEmpty || stationsFetchFailed {
+            return "충전 정보를 불러오지 못했어요 · 잠시 뒤 다시 펼쳐 보세요"
+        }
+        return "이 경로 휴게소의 충전기 정보가 없어요"
     }
 
     // MARK: 충전기 ↔ 휴게소 매칭

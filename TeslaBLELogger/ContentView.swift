@@ -35,6 +35,7 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
+    @AppStorage(DriveSettingsKey.googlePlacesKey) private var googlePlacesKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
 
     @State private var logFile: IdentifiableURL?
@@ -171,7 +172,7 @@ struct SettingsView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { showKakaoKeys.toggle() }
                 } label: {
                     DriveDisclosureRow(title: "카카오 키 입력",
-                                       subtitle: "REST 키 · 네이티브 앱 키",
+                                       subtitle: "REST 키 · 네이티브 앱 키 · Google Places 키",
                                        isExpanded: showKakaoKeys)
                 }
                 .buttonStyle(.plain)
@@ -255,6 +256,13 @@ struct SettingsView: View {
                 .autocorrectionDisabled()
                 .driveField()
             Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
+            SecureField("Google Places API 키 (진단 13용)", text: $googlePlacesKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .driveField()
+            Text("목적지 전송 형식 진단 13(Google Place ID)에만 써요. Google Cloud에서 Places API (New)를 켠 키를 넣으세요. 키는 이 폰에만 저장됩니다.")
                 .font(.system(size: 12))
                 .foregroundStyle(DriveTheme.textSecondary)
         }

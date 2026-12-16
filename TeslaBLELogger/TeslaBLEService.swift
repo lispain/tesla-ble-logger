@@ -209,6 +209,13 @@ final class TeslaBLEService {
         case addressOnly(order: UInt64)
         case addressName(order: UInt64)
         case gpsOnly(order: UInt64)
+        case gpsOnlyNoOrder
+        case gpsDestinationEmpty(order: UInt64)
+        case gpsDestinationEmptyNoOrder
+        case gpsDestinationNoName(order: UInt64)
+        case gpsDestinationNoNameNoOrder
+        case googlePlaceId
+        case waypointsCoordinate
 
         var label: String {
             switch self {
@@ -230,6 +237,20 @@ final class TeslaBLEService {
                 return "이름만(field 21, order=\(order))"
             case .gpsOnly(let order):
                 return "좌표만(field 53, order=\(order))"
+            case .gpsOnlyNoOrder:
+                return "좌표만(field 53, order 생략)"
+            case .gpsDestinationEmpty(let order):
+                return "빈 이름+좌표(field 106, order=\(order))"
+            case .gpsDestinationEmptyNoOrder:
+                return "빈 이름+좌표(field 106, order 생략)"
+            case .gpsDestinationNoName(let order):
+                return "이름 필드 없음+좌표(field 106, order=\(order))"
+            case .gpsDestinationNoNameNoOrder:
+                return "이름 필드 없음+좌표(field 106, order 생략)"
+            case .googlePlaceId:
+                return "Google Place ID(field 90, refId)"
+            case .waypointsCoordinate:
+                return "좌표 문자열(field 90)"
             }
         }
 
@@ -244,6 +265,13 @@ final class TeslaBLEService {
             case .addressOnly(let order): return "addressOnly-\(order)"
             case .addressName(let order): return "addressName-\(order)"
             case .gpsOnly(let order): return "gpsOnly-\(order)"
+            case .gpsOnlyNoOrder: return "gpsOnly-none"
+            case .gpsDestinationEmpty(let order): return "gpsDestinationEmpty-\(order)"
+            case .gpsDestinationEmptyNoOrder: return "gpsDestinationEmpty-none"
+            case .gpsDestinationNoName(let order): return "gpsDestinationNoName-\(order)"
+            case .gpsDestinationNoNameNoOrder: return "gpsDestinationNoName-none"
+            case .googlePlaceId: return "googlePlaceId-0"
+            case .waypointsCoordinate: return "waypointsCoordinate-0"
             }
         }
 
@@ -256,8 +284,14 @@ final class TeslaBLEService {
             }
             let parts = rawValue.split(separator: "-").map(String.init)
             guard parts.count == 2 else { return nil }
-            if parts[0] == "gpsDestinationNameAddress", parts[1] == "none" {
-                self = .gpsDestinationNameAddressNoOrder
+            if parts[1] == "none" {
+                switch parts[0] {
+                case "gpsDestinationNameAddress": self = .gpsDestinationNameAddressNoOrder
+                case "gpsOnly": self = .gpsOnlyNoOrder
+                case "gpsDestinationEmpty": self = .gpsDestinationEmptyNoOrder
+                case "gpsDestinationNoName": self = .gpsDestinationNoNameNoOrder
+                default: return nil
+                }
                 return
             }
             guard let order = UInt64(parts[1]) else { return nil }
@@ -270,6 +304,10 @@ final class TeslaBLEService {
             case "addressOnly": self = .addressOnly(order: order)
             case "addressName": self = .addressName(order: order)
             case "gpsOnly": self = .gpsOnly(order: order)
+            case "gpsDestinationEmpty": self = .gpsDestinationEmpty(order: order)
+            case "gpsDestinationNoName": self = .gpsDestinationNoName(order: order)
+            case "googlePlaceId": self = .googlePlaceId
+            case "waypointsCoordinate": self = .waypointsCoordinate
             default: return nil
             }
         }
@@ -288,9 +326,26 @@ final class TeslaBLEService {
             .gpsDestinationNameAddressNoOrder,
             .gpsOnly(order: 0),
             .gpsDestinationNameAddress(order: 1),
+            // 진단 10부터: 검색을 거치지 않는 좌표·Place ID 조합
+            .gpsOnly(order: 1),                    // 10
+            .gpsOnlyNoOrder,                       // 11
+            .gpsDestinationEmpty(order: 1),        // 12
+            .googlePlaceId,                        // 13
+            .gpsDestinationEmpty(order: 0),        // 14
+            .gpsDestinationEmptyNoOrder,           // 15
+            .gpsDestinationNoName(order: 1),       // 16
+            .gpsDestinationNoName(order: 0),       // 17
+            .gpsDestinationNoNameNoOrder,          // 18
+            .waypointsCoordinate,                  // 19
+            .addressNameAddress(order: 1),         // 20
+            .addressOnly(order: 1),                // 21
+            .gpsDestinationAddress(order: 1),      // 22
+            .gpsDestination(order: 1),             // 23
         ]
 
-        func payload(for place: DestinationPlace) -> Data {
+        var requiresGooglePlaceId: Bool { self == .googlePlaceId }
+
+        func payload(for place: DestinationPlace, googlePlaceId: String? = nil) -> Data {
             let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let address = (place.roadAddress.isEmpty ? place.lotAddress : place.roadAddress)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -327,6 +382,32 @@ final class TeslaBLEService {
             case .gpsOnly(let order):
                 return NavigationActionEncoder.gpsOnly(
                     latitude: place.latitude, longitude: place.longitude, order: order)
+            case .gpsOnlyNoOrder:
+                return NavigationActionEncoder.gpsOnly(
+                    latitude: place.latitude, longitude: place.longitude, order: nil)
+            case .gpsDestinationEmpty(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: "", latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationEmptyNoOrder:
+                return NavigationActionEncoder.gpsDestination(
+                    name: "", latitude: place.latitude,
+                    longitude: place.longitude, order: nil)
+            case .gpsDestinationNoName(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: nil, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationNoNameNoOrder:
+                return NavigationActionEncoder.gpsDestination(
+                    name: nil, latitude: place.latitude,
+                    longitude: place.longitude, order: nil)
+            case .googlePlaceId:
+                // Place ID 조회는 전송 전에 끝내고 여기로 넘긴다. 없으면 빈 refId가 나가므로
+                // sendDestination에서 먼저 막는다.
+                return NavigationActionEncoder.waypoints(["refId:\(googlePlaceId ?? "")"])
+            case .waypointsCoordinate:
+                return NavigationActionEncoder.waypoints(
+                    ["\(place.latitude),\(place.longitude)"])
             }
         }
 
@@ -340,7 +421,13 @@ final class TeslaBLEService {
     /// TesDrive 방식 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
     /// 기록 중이면 기존 연결을 쓰고, 아니면 일회성으로 연결해 보낸다.
     func sendDestination(vin: String, place: DestinationPlace, variant: DestinationVariant) async throws {
-        let payload = variant.payload(for: place)
+        var googlePlaceId: String?
+        if variant.requiresGooglePlaceId {
+            let key = UserDefaults.standard.string(forKey: DriveSettingsKey.googlePlacesKey) ?? ""
+            googlePlaceId = try await GooglePlaceIDLookup.placeID(for: place, apiKey: key)
+            log("Google Place ID 조회 완료: \(place.name)")
+        }
+        let payload = variant.payload(for: place, googlePlaceId: googlePlaceId)
         log("목적지 BLE 전송 시작: \(place.name), \(variant.label), payload \(payload.count)B")
         if let vehicle {
             vehicle.flags = TeslaVehicle.defaultFlags
