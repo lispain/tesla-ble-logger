@@ -102,6 +102,7 @@ final class LogbookStore: ObservableObject {
         stateURL = documents.appendingPathComponent("logbook-state.json")
         load()
         seedBundledBaseIfNeeded()
+        seedWorkbookRowsIfNeeded()
     }
 
     /// 앱에 함께 넣은 2026-12 베이스 CSV를 한 번만 반영한다.
@@ -120,6 +121,29 @@ final class LogbookStore: ObservableObject {
         } catch {
             // 베이스 파일을 못 읽어도 앱 기록은 계속 동작해야 한다.
         }
+    }
+
+    /// 엑셀 양식에 이미 적혀 있는 외근 기록(예: 12/1·12/7)을 앱 목록에도 한 번 불러온다.
+    /// CSV에는 없는 수동 행이라 구간만으로는 복원되지 않는다. 이미 있는 날짜는 건드리지 않는다.
+    private func seedWorkbookRowsIfNeeded() {
+        let key = "logbookWorkbookSeed.2026-12.v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        guard let url = Bundle.main.url(forResource: "logbook-template", withExtension: "xlsx"),
+              let data = try? Data(contentsOf: url),
+              let rows = try? LogbookWorkbook.readRows(template: data, year: 2026, month: 12) else { return }
+        var added = 0
+        for row in rows {
+            let dateKey = String(format: "2026-12-%02d", row.day)
+            guard !dayLogs.contains(where: { $0.dateKey == dateKey }) else { continue }
+            dayLogs.append(DayLog(dateKey: dateKey, departure: row.departure,
+                                  clients: row.clients, clientKm: row.clientKm,
+                                  destName: row.destName, destKm: row.destKm,
+                                  confirmed: true, userEdited: true))
+            added += 1
+        }
+        dayLogs.sort { $0.dateKey < $1.dateKey }
+        UserDefaults.standard.set(true, forKey: key)
+        if added > 0 { save() }
     }
 
     // MARK: 날짜/이름 유틸
@@ -682,7 +706,7 @@ struct LogbookView: View {
     @State private var year: Int
     @State private var month: Int
     @State private var shareFile: IdentifiableURL?
-    @State private var importingCSV = false
+    @State private var showLogbookPreview = false
     @State private var mergeSelection: Set<UUID> = []
     @State private var expandedLegs: Set<UUID> = []
     @State private var editingDayLog: DayLog?
@@ -740,9 +764,8 @@ struct LogbookView: View {
                     store.saveDayLog(edited)
                 }
             }
-            .fileImporter(isPresented: $importingCSV,
-                          allowedContentTypes: [.commaSeparatedText, .plainText]) { result in
-                importCSVFile(result)
+            .sheet(isPresented: $showLogbookPreview) {
+                LogbookPreviewView(year: year, month: month, dayLogs: monthDayLogs)
             }
             .onAppear {
                 driveClientId = drive.clientId
@@ -833,7 +856,7 @@ struct LogbookView: View {
             HStack(spacing: 8) {
                 DriveStatTile(value: String(format: "%.1f km", businessKm), label: "업무 거리")
                 DriveStatTile(value: "\(businessLegs.count)건", label: "업무 구간")
-                DriveStatTile(value: "\(monthDayLogs.count)일", label: "차계부 행")
+                DriveStatTile(value: "\(monthDayLogs.count)일", label: "외근 기록")
             }
             dayLogCard
             excelCard
@@ -1167,61 +1190,76 @@ struct LogbookView: View {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { showDayLogs.toggle() }
             } label: {
-                DriveDisclosureRow(title: "차계부 행",
+                DriveDisclosureRow(title: "외근 기록",
                                    subtitle: "엑셀에 들어가는 업무용 날짜별 정리",
                                    isExpanded: showDayLogs)
             }
             .buttonStyle(.plain)
             if showDayLogs {
                 if monthDayLogs.isEmpty {
-                    Text("아직 차계부 행이 없어요. 업무용 구간에 거래처를 지정하면 자동으로 만들어져요.")
+                    Text("아직 외근 기록이 없어요. 업무용 구간에 거래처를 지정하면 자동으로 만들어져요.")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textTertiary)
                 }
                 ForEach(monthDayLogs) { dayLog in
-                    HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(dayLogTitle(dayLog))
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(DriveTheme.textPrimary)
                             Text(dayLog.routeText)
-                                .font(.system(size: 13))
+                                .font(.system(size: 14))
                                 .foregroundStyle(DriveTheme.textPrimary)
                                 .lineLimit(2)
                             Text(dayLogDetail(dayLog))
-                                .font(.system(size: 11))
+                                .font(.system(size: 12))
                                 .foregroundStyle(DriveTheme.textSecondary)
                         }
-                        Spacer(minLength: 8)
-                        VStack(alignment: .trailing, spacing: 6) {
-                            Button("수정") { editingDayLog = dayLog }
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(DriveTheme.blue)
-                                .buttonStyle(.plain)
-                            Button(dayLog.confirmed ? "확정됨" : "확정") {
+                        HStack(spacing: 8) {
+                            dayLogActionButton("수정", color: DriveTheme.blue) {
+                                editingDayLog = dayLog
+                            }
+                            dayLogActionButton(dayLog.confirmed ? "확정됨" : "확정",
+                                               color: dayLog.confirmed ? DriveTheme.green : DriveTheme.textPrimary) {
                                 var edited = dayLog
                                 edited.confirmed.toggle()
                                 store.saveDayLog(edited)
                             }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(dayLog.confirmed ? DriveTheme.green : DriveTheme.textSecondary)
-                            .buttonStyle(.plain)
-                            Button("삭제") { store.deleteDayLog(id: dayLog.id) }
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(DriveTheme.red)
-                                .buttonStyle(.plain)
+                            dayLogActionButton("삭제", color: DriveTheme.red) {
+                                store.deleteDayLog(id: dayLog.id)
+                            }
                         }
                     }
-                    .padding(.vertical, 6)
-                    DriveHairline()
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DriveTheme.cardRaised)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(DriveTheme.stroke, lineWidth: 1)
+                    )
                 }
-                DriveTextButton(title: "차계부 행 직접 추가") {
+                DriveTextButton(title: "외근 기록 직접 추가") {
                     editingDayLog = DayLog(dateKey: LogbookStore.dateKey(for: Date()),
                                            departure: "집:방화동", clients: [""],
                                            clientKm: nil, destName: "", destKm: nil)
                 }
             }
         }
+    }
+
+    private func dayLogActionButton(_ title: String, color: Color,
+                                    action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(color)
+                .frame(maxWidth: .infinity)
+                .frame(height: 46)
+                .background(DriveTheme.field)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func dayLogTitle(_ dayLog: DayLog) -> String {
@@ -1245,17 +1283,6 @@ struct LogbookView: View {
 
     private var recordFileCard: some View {
         DriveCard(spacing: 8) {
-            Text("주행기록 파일")
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(DriveTheme.textPrimary)
-            DriveTextButton(title: "월별 CSV 내보내기 (\(store.monthlyCSVFileName(year: year, month: month)))") {
-                exportMonthlyCSV()
-            }
-            DriveTextButton(title: "기존 주행기록 CSV 가져오기") { importingCSV = true }
-            Text("주행기록은 업무·개인 구분 없이 11열·한 달에 CSV 하나(YYYY-MM.csv)로 유지해요.")
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textTertiary)
-            DriveHairline()
             driveBlock
         }
     }
@@ -1267,7 +1294,10 @@ struct LogbookView: View {
             Text("차계부 엑셀")
                 .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(DriveTheme.textPrimary)
-            DrivePrimaryButton(title: "엑셀 차계부 내보내기", tint: DriveTheme.blue) {
+            DrivePrimaryButton(title: "차계부 파일 미리보기", tint: DriveTheme.blue) {
+                showLogbookPreview = true
+            }
+            DriveTextButton(title: "엑셀 차계부 내보내기") {
                 exportExcel()
             }
             DriveTextButton(title: "지금 차계부 업데이트") {
@@ -1294,9 +1324,7 @@ struct LogbookView: View {
                     .foregroundStyle(drive.isConnected ? DriveTheme.green : DriveTheme.textSecondary)
             }
             if drive.isConnected {
-                DriveTextButton(title: "지금 드라이브에 백업 (주행기록 CSV · 차계부 엑셀)") { saveToDrive() }
-                DriveTextButton(title: "드라이브에서 주행기록 월별 CSV 가져오기") { loadFromDrive() }
-                Text("기존 파일이 있으면 내용을 지우지 않고 중복을 뺀 새 기록·비어 있는 날짜만 채워요.")
+                Text("자동 백업 중이에요. 구간이 확정될 때마다 주행기록 CSV와 차계부 엑셀이 드라이브에 업데이트돼요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             } else {
@@ -1323,7 +1351,7 @@ struct LogbookView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textTertiary)
                 }
-                Text("연결 전에는 주행기록 월별 CSV 내보내기로 드라이브 앱에 직접 저장할 수 있어요.")
+                Text("연결하면 자동 백업이 시작돼요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             }
@@ -1345,19 +1373,6 @@ struct LogbookView: View {
         }
     }
 
-    private func exportMonthlyCSV() {
-        let csv = store.monthlyCSV(year: year, month: month)
-        var data = Data([0xEF, 0xBB, 0xBF])
-        data.append(Data(csv.utf8))
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent(store.monthlyCSVFileName(year: year, month: month))
-        do {
-            try data.write(to: url, options: .atomic)
-            shareFile = IdentifiableURL(url: url)
-        } catch {
-            store.statusText = "CSV를 만들지 못했어요"
-        }
-    }
 
     private func exportExcel() {
         guard let templateURL = Bundle.main.url(forResource: "logbook-template", withExtension: "xlsx"),
@@ -1383,44 +1398,8 @@ struct LogbookView: View {
         }
     }
 
-    private func importCSVFile(_ result: Result<URL, Error>) {
-        switch result {
-        case .success(let url):
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let added = try store.importCSV(data: data)
-                store.statusText = "기존 CSV에서 구간 \(added)개를 가져왔어요"
-            } catch {
-                store.statusText = error.localizedDescription
-            }
-        case .failure:
-            store.statusText = "파일을 가져오지 못했어요"
-        }
-    }
 
-    private func saveToDrive() {
-        Task { await model.uploadBackupMonth(year: year, month: month, reason: "수동 저장") }
-    }
 
-    private func loadFromDrive() {
-        let fileName = store.monthlyCSVFileName(year: year, month: month)
-        Task {
-            do {
-                if let data = try await drive.downloadMonthlyCSV(
-                    fileName: fileName,
-                    folderName: GoogleDriveSync.tripsFolderName) {
-                    let added = try store.importCSV(data: data)
-                    store.statusText = "드라이브 CSV에서 구간 \(added)개를 가져왔어요"
-                } else {
-                    store.statusText = "드라이브에 \(fileName) 파일이 없어요"
-                }
-            } catch {
-                drive.statusText = "드라이브 가져오기 실패: \(error.localizedDescription)"
-            }
-        }
-    }
 }
 
 // MARK: - 차계부 행 수정
@@ -1469,7 +1448,7 @@ private struct DayLogEditView: View {
             .scrollContentBackground(.hidden)
             .background(DriveTheme.background)
             .tint(DriveTheme.blue)
-            .navigationTitle("차계부 행 수정")
+            .navigationTitle("외근 기록 수정")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("취소") { dismiss() }
@@ -1495,5 +1474,98 @@ private struct DayLogEditView: View {
             while draft.clients.count <= index { draft.clients.append("") }
             draft.clients[index] = newValue
         })
+    }
+}
+
+
+// MARK: - 차계부 파일 미리보기
+
+private struct LogbookPreviewView: View {
+    @Environment(\.dismiss) private var dismiss
+    let year: Int
+    let month: Int
+    let dayLogs: [DayLog]
+
+    private var totalKm: Int { dayLogs.reduce(0) { $0 + ($1.totalKm ?? 0) } }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView([.vertical, .horizontal]) {
+                VStack(alignment: .leading, spacing: 0) {
+                    headerRow
+                    ForEach(dayLogs) { dayLog in
+                        previewRow(dayLog)
+                    }
+                    if dayLogs.isEmpty {
+                        Text("이 달 외근 기록이 없어요")
+                            .font(.system(size: 14))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                            .padding(16)
+                    }
+                    HStack(spacing: 16) {
+                        Text("총 외근횟수: \(dayLogs.count)")
+                        Text("합계 \(totalKm)km")
+                    }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                    .padding(16)
+                }
+                .padding(16)
+            }
+            .background(DriveTheme.background.ignoresSafeArea())
+            .navigationTitle("차계부 파일 미리보기")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("닫기") { dismiss() }
+                }
+            }
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var headerRow: some View {
+        HStack(spacing: 0) {
+            cell("날짜", width: 52, header: true)
+            cell("출발지", width: 92, header: true)
+            cell("거래처 1", width: 110, header: true)
+            cell("거래처 2", width: 92, header: true)
+            cell("거래처 3", width: 92, header: true)
+            cell("거래처거리", width: 76, header: true)
+            cell("최종도착지", width: 92, header: true)
+            cell("도착거리", width: 70, header: true)
+            cell("합계", width: 60, header: true)
+        }
+        .background(DriveTheme.cardRaised)
+    }
+
+    private func previewRow(_ dayLog: DayLog) -> some View {
+        let day = Int(dayLog.dateKey.split(separator: "-").last ?? "") ?? 0
+        return HStack(spacing: 0) {
+            cell("\(month)/\(day)", width: 52)
+            cell(dayLog.departure, width: 92)
+            cell(client(dayLog, 0), width: 110)
+            cell(client(dayLog, 1), width: 92)
+            cell(client(dayLog, 2), width: 92)
+            cell(dayLog.clientKm.map(String.init) ?? "", width: 76)
+            cell(dayLog.destName, width: 92)
+            cell(dayLog.destKm.map(String.init) ?? "", width: 70)
+            cell(dayLog.totalKm.map(String.init) ?? "", width: 60)
+        }
+        .overlay(alignment: .bottom) { DriveHairline() }
+    }
+
+    private func client(_ dayLog: DayLog, _ index: Int) -> String {
+        index < dayLog.clients.count ? dayLog.clients[index] : ""
+    }
+
+    private func cell(_ text: String, width: CGFloat, header: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: header ? .bold : .regular))
+            .foregroundStyle(header ? DriveTheme.textSecondary : DriveTheme.textPrimary)
+            .lineLimit(2)
+            .frame(width: width, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 10)
     }
 }

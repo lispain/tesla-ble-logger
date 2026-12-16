@@ -226,6 +226,80 @@ public enum LogbookWorkbook {
 
     // MARK: - 시트 채우기
 
+
+    /// 워크북의 지정 연/월 시트에 이미 적혀 있는 날짜별 행을 읽어온다.
+    /// 엑셀에만 있고 앱 구간 기록에는 없는 수동 행을 앱 목록에 보여줄 때 쓴다.
+    public static func readRows(template: Data, year: Int, month: Int) throws -> [WorkbookDayRow] {
+        let entries = try LogbookZip.read(template)
+        func entryString(_ name: String) throws -> String {
+            guard let entry = entries.first(where: { $0.name == name }),
+                  let string = String(data: entry.data, encoding: .utf8) else {
+                throw LogbookWorkbookError.invalidTemplate("\(name) 항목이 없거나 UTF-8이 아닙니다.")
+            }
+            return string
+        }
+        let workbookXML = try entryString("xl/workbook.xml")
+        let relsXML = try entryString("xl/_rels/workbook.xml.rels")
+        let sheets = try parseSheets(workbookXML)
+        guard let sheet = sheets.first(where: { $0.parsedYear == year && $0.parsedMonth == month }),
+              let target = parseRelationships(relsXML)[sheet.rid] else {
+            return []
+        }
+        let sheetXML = try entryString(normalizedPartPath(target))
+
+        var shared: [String] = []
+        if let entry = entries.first(where: { $0.name == "xl/sharedStrings.xml" }),
+           let xml = String(data: entry.data, encoding: .utf8) {
+            for match in LogbookXML.allMatches("<si>.*?</si>", in: xml) {
+                let item = LogbookXML.substring(xml, match.range)
+                var text = ""
+                for textMatch in LogbookXML.allMatches("<t(?:\\s[^>]*)?>(.*?)</t>", in: item) {
+                    text += LogbookXML.unescape(LogbookXML.substring(item, textMatch.range(at: 1)))
+                }
+                shared.append(text)
+            }
+        }
+
+        func cellXML(_ ref: String) -> String? {
+            let pattern = "<c r=\"\(ref)\"(?:\\s[^>]*)?/>|<c r=\"\(ref)\"(?:\\s[^>]*)?>.*?</c>"
+            guard let match = LogbookXML.firstMatch(pattern, in: sheetXML) else { return nil }
+            return LogbookXML.substring(sheetXML, match.range)
+        }
+        func stringValue(_ ref: String) -> String {
+            guard let cell = cellXML(ref) else { return "" }
+            let type = LogbookXML.attrValue(openingTag(cell), "t") ?? ""
+            if type == "s", let value = numericCellValue(sheetXML, ref: ref) {
+                let index = Int(value)
+                return shared.indices.contains(index) ? shared[index] : ""
+            }
+            var text = ""
+            for textMatch in LogbookXML.allMatches("<t(?:\\s[^>]*)?>(.*?)</t>", in: cell) {
+                text += LogbookXML.unescape(LogbookXML.substring(cell, textMatch.range(at: 1)))
+            }
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func kmValue(_ ref: String) -> Int? {
+            guard let value = numericCellValue(sheetXML, ref: ref) else { return nil }
+            return Int(value.rounded())
+        }
+
+        var rows: [WorkbookDayRow] = []
+        for day in 1...daysInMonth(year: year, month: month) {
+            let rowNumber = day + 3
+            guard dayRowHasContent(sheetXML, rowNumber: rowNumber) else { continue }
+            let clients = ["D", "E", "F"].map { stringValue("\($0)\(rowNumber)") }
+                .filter { !$0.isEmpty }
+            rows.append(WorkbookDayRow(
+                day: day,
+                departure: stringValue("C\(rowNumber)"),
+                clients: clients,
+                clientKm: kmValue("G\(rowNumber)"),
+                destName: stringValue("I\(rowNumber)"),
+                destKm: kmValue("J\(rowNumber)")))
+        }
+        return rows
+    }
+
     private enum CellValue {
         case blank
         case number(Int)
