@@ -71,13 +71,13 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         guidance.locationGuideDelegate = self
         guidance.voiceGuideDelegate = self
         // 목적지 없는 안전운행 모드
-        guidance.start(withTrip: nil, priority: .recommand, avoidOptions: 0)
+        guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
         statusText = "카카오 단속 안내 중"
     }
 
     // MARK: KNGuidance_LocationGuideDelegate
 
-    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateLocation aLocationGuide: KNGuide_Location) {
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdate aLocationGuide: KNGuide_Location) {
         let pos = aLocationGuide.gpsMatched.pos
         Task { @MainActor in self.lastKatec = (pos.x, pos.y) }
     }

@@ -2,7 +2,7 @@ name: TeslaBLELogger
 options:
   bundleIdPrefix: com.lispain
   deploymentTarget:
-    iOS: "16.1"
+    iOS: "16.2"
 packages:
   TeslaBLEKeyKit:
     path: Packages/TeslaBLEKeyKit

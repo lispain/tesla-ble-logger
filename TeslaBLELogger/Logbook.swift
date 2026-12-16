@@ -105,7 +105,7 @@ final class LogbookStore: ObservableObject {
 
     // MARK: 날짜/이름 유틸
 
-    static func dateKey(for date: Date) -> String {
+    nonisolated static func dateKey(for date: Date) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
@@ -118,7 +118,7 @@ final class LogbookStore: ObservableObject {
     }
 
     /// 공간 표기로 맞춘다. 집 -> 집:방화동, 회사 -> 사무실.
-    static func normalizedPlaceName(_ name: String) -> String {
+    nonisolated static func normalizedPlaceName(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         switch trimmed {
         case "집": return "집:방화동"
@@ -169,8 +169,6 @@ final class LogbookStore: ObservableObject {
                                        sends: sends, home: home, company: company)
             let toName = resolveName(latitude: appLeg.endLatitude, longitude: appLeg.endLongitude,
                                      sends: sends, home: home, company: company)
-            let toName = Self.normalizedPlaceName(row[toCol])
-            if toName == "집:방화동" || toName == "사무실" { isClient = false }
             legs.append(LogbookLeg(
                 vehicleName: appLeg.vehicleName,
                 startAt: appLeg.startAt, endAt: appLeg.endAt,
