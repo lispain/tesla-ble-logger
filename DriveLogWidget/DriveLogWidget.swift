@@ -64,29 +64,35 @@ struct DriveLogWidget: Widget {
             let s = context.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    if !s.nextGuidance.isEmpty {
-                        Image(systemName: guideIcon(s.nextGuidance)).font(.title.bold())
-                        Text(distText(s.nextDistanceM)).font(.caption.bold())
-                    } else {
-                        Text("\(s.speedKmh)").font(.title.bold())
-                        Text("km/h").font(.caption)
+                    VStack(spacing: 2) {
+                        if !s.nextGuidance.isEmpty {
+                            Image(systemName: guideIcon(s.nextGuidance)).font(.title.bold())
+                            Text(distText(s.nextDistanceM)).font(.caption.bold())
+                        } else {
+                            Text("\(s.speedKmh)").font(.title.bold())
+                            Text("km/h").font(.caption)
+                        }
                     }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text("\(s.speedKmh)").font(.title.bold())
-                        .foregroundStyle(s.cameraOverSpeed ? .red : .primary)
-                    Text("km/h · \(s.gear)").font(.caption)
+                    VStack(spacing: 2) {
+                        Text("\(s.speedKmh)").font(.title.bold())
+                            .foregroundStyle(s.cameraOverSpeed ? .red : .primary)
+                        Text("km/h · \(s.gear)").font(.caption)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    if !s.cameraName.isEmpty {
-                        Text("\(s.cameraName) \(distText(s.cameraDistanceM)) 앞 · 제한 \(s.cameraLimitKmh)\(s.cameraOverSpeed ? " · 속도 줄이세요" : "")")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(s.cameraOverSpeed ? .red : .orange).lineLimit(1)
-                    } else if !s.nextGuidance.isEmpty {
-                        Text(s.nextGuidance).font(.subheadline.bold()).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !s.cameraName.isEmpty {
+                            Text("\(s.cameraName) \(distText(s.cameraDistanceM)) 앞 · 제한 \(s.cameraLimitKmh)\(s.cameraOverSpeed ? " · 속도 줄이세요" : "")")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(s.cameraOverSpeed ? .red : .orange).lineLimit(1)
+                        } else if !s.nextGuidance.isEmpty {
+                            Text(s.nextGuidance).font(.subheadline.bold()).lineLimit(1)
+                        }
+                        Text("\(s.destination.isEmpty ? "주행 중" : s.destination) · \(s.arrivalTimeText.isEmpty ? "" : "\(s.arrivalTimeText) 도착 · ")남은 \(String(format: "%.1f", s.kmToArrival)) km · 배터리 \(s.batteryPercent)% · 주행가능 \(s.rangeKm)km")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    Text("\(s.destination.isEmpty ? "주행 중" : s.destination) · \(s.arrivalTimeText.isEmpty ? "" : "\(s.arrivalTimeText) 도착 · ")남은 \(String(format: "%.1f", s.kmToArrival)) km · 배터리 \(s.batteryPercent)% · 주행가능 \(s.rangeKm)km")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             } compactLeading: {
                 if !s.cameraName.isEmpty {
