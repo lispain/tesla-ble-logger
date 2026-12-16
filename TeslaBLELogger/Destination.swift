@@ -337,21 +337,24 @@ struct DestinationView: View {
     @State private var csvFile: IdentifiableURL?
     @State private var showSettings = false
     @State private var showSearchResults = false
+    @State private var editingKakaoKey = false
 
     var body: some View {
         NavigationStack {
             List {
-                routeSection
+                homeCompanySection
                 if model.hasActiveRoute {
                     activeRouteSection
                 }
                 searchSection
+                purposeSection
                 if !waypoints.isEmpty {
                     waypointSection
                 }
                 if let finalStop {
                     finalSection(finalStop)
                 }
+                sendSection
                 recentSection
                 settingsSection
             }
@@ -363,33 +366,55 @@ struct DestinationView: View {
 
     // MARK: - 집/회사 + 전송
 
-    private var routeSection: some View {
-        Section("목적지") {
-            HStack {
-                Button("집") { selectHomeCompany(kind: .home) }
-                    .buttonStyle(.bordered)
-                    .disabled(model.homePlace == nil)
-                Button("회사") { selectHomeCompany(kind: .company) }
-                    .buttonStyle(.bordered)
-                    .disabled(model.companyPlace == nil)
-                Spacer()
-                if model.homePlace == nil || model.companyPlace == nil {
-                    Text("집은 아래 설정에서 주소 입력")
-                        .font(.footnote).foregroundStyle(.secondary)
+    private var homeCompanySection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Button { selectHomeCompany(kind: .home) } label: {
+                    Text("집")
+                        .font(.title2.bold())
+                        .frame(maxWidth: .infinity, minHeight: 56)
                 }
+                .buttonStyle(.bordered)
+                .disabled(model.homePlace == nil)
+                Button { selectHomeCompany(kind: .company) } label: {
+                    Text("회사")
+                        .font(.title2.bold())
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.companyPlace == nil)
             }
+            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            if model.homePlace == nil || model.companyPlace == nil {
+                Text("집은 아래 설정에서 주소 입력")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// 업무용/개인용 선택. 개인용이면 아래 거래처/단순 경유 줄이 숨겨진다.
+    private var purposeSection: some View {
+        Section {
             Picker("업무 구분", selection: $purpose) {
                 ForEach(TripPurpose.allCases, id: \.self) { value in
                     Text(value.label).tag(value)
                 }
             }
             .pickerStyle(.segmented)
+            .controlSize(.large)
+        }
+    }
+
+    /// 전송 버튼. 검색·거래처 선택보다 아래에 크게 둔다.
+    private var sendSection: some View {
+        Section {
             if !waypoints.isEmpty {
                 Picker("경유 방식", selection: $autoSwitch) {
                     Text("1km 전 자동 전환").tag(true)
                     Text("자동 전환 없이 경유").tag(false)
                 }
                 .pickerStyle(.segmented)
+                .controlSize(.large)
             }
             Button {
                 guard let finalStop else { return }
@@ -397,9 +422,11 @@ struct DestinationView: View {
                                 purpose: purpose, autoSwitch: autoSwitch)
             } label: {
                 Text(waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송")
-                    .frame(maxWidth: .infinity)
+                    .font(.title2.bold())
+                    .frame(maxWidth: .infinity, minHeight: 56)
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(finalStop == nil || model.isSendingDestination)
             if !model.destinationStatus.isEmpty {
                 Text(model.destinationStatus)
@@ -422,9 +449,11 @@ struct DestinationView: View {
 
     private var searchSection: some View {
         Section(addingWaypoint ? "경유지 검색" : "목적지 검색") {
-            HStack {
+            HStack(spacing: 8) {
                 TextField("예: 행신역, 화성휴게소", text: $keyword)
                     .autocorrectionDisabled()
+                    .font(.title3)
+                    .lineLimit(1)
                 Button(searching ? "검색 중" : "검색") {
                     searching = true
                     showSearchResults = true
@@ -434,6 +463,10 @@ struct DestinationView: View {
                         showSearchResults = !results.isEmpty
                     }
                 }
+                .font(.title3.bold())
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .buttonStyle(.borderedProminent)
                 .disabled(keyword.isEmpty || model.kakaoKey.isEmpty || searching)
             }
             if model.kakaoKey.isEmpty {
@@ -534,6 +567,7 @@ struct DestinationView: View {
                 Text("단순 경유").tag(false)
             }
             .pickerStyle(.segmented)
+            .controlSize(.large)
             if binding.wrappedValue.isClient {
                 TextField("거래처명", text: binding.clientName)
                     .autocorrectionDisabled()
@@ -608,11 +642,23 @@ struct DestinationView: View {
 
     private var settingsSection: some View {
         Section("설정") {
-            DisclosureGroup("카카오 키 · 집/회사", isExpanded: $showSettings) {
-                SecureField("Kakao REST API 키", text: $model.kakaoKey)
-                    .autocorrectionDisabled()
-                Text("공간 설정에 넣은 카카오 키와 같은 키를 넣으면 됩니다. 키는 이 폰에만 저장돼요.")
-                    .font(.footnote).foregroundStyle(.secondary)
+            DisclosureGroup(model.kakaoKey.isEmpty ? "카카오 키 · 집/회사" : "집/회사 설정", isExpanded: $showSettings) {
+                if model.kakaoKey.isEmpty || editingKakaoKey {
+                    SecureField("Kakao REST API 키", text: $model.kakaoKey)
+                        .autocorrectionDisabled()
+                    Text("공간 설정에 넣은 카카오 키와 같은 키를 넣으면 됩니다. 키는 이 폰에만 저장돼요.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if editingKakaoKey && !model.kakaoKey.isEmpty {
+                        Button("입력 완료") { editingKakaoKey = false }
+                    }
+                } else {
+                    HStack {
+                        Text("카카오 키 입력됨").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("키 변경") { editingKakaoKey = true }
+                            .font(.footnote)
+                    }
+                }
                 PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
                                 latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
                 PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
