@@ -351,7 +351,6 @@ struct DestinationView: View {
     @State private var showSettings = false
     @State private var showSearchResults = false
     @State private var editingKakaoKey = false
-    @State private var showAllRecent = false
     @State private var showDiagnosis = false
     @State private var testVariant: TeslaBLEService.DestinationVariant?
     @State private var scrollRequest: String?
@@ -971,65 +970,55 @@ struct DestinationView: View {
                 .buttonStyle(.plain)
                 .disabled(model.sendRecords.isEmpty)
             }
-            if model.sendRecords.isEmpty {
+            if model.recentSendRecords.isEmpty {
                 Text("아직 전송 기록이 없습니다")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
-            }
-            ForEach(Array((showAllRecent ? model.sendRecordsDescending
-                                         : Array(model.sendRecordsDescending.prefix(5))).enumerated()),
-                    id: \.element.id) { index, record in
-                HStack(alignment: .top, spacing: 8) {
-                    Button {
-                        reuse(record)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 8) {
-                                Text(record.placeName)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(DriveTheme.textPrimary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text(record.sentAt, format: .dateTime.month().day().hour().minute())
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(DriveTheme.textTertiary)
+            } else {
+                // 5개 높이만 보여주고 나머지는 접기 없이 스크롤한다.
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(model.recentSendRecords) { record in
+                            HStack(alignment: .top, spacing: 8) {
+                                Button {
+                                    reuse(record)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 8) {
+                                            Text(record.placeName)
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundStyle(DriveTheme.textPrimary)
+                                                .lineLimit(1)
+                                            Spacer(minLength: 0)
+                                            Text(record.sentAt, format: .dateTime.month().day().hour().minute())
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(DriveTheme.textTertiary)
+                                        }
+                                        Text(recentDetail(record))
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(DriveTheme.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    model.deleteSendRecord(id: record.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(DriveTheme.textTertiary)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            Text(recentDetail(record))
-                                .font(.system(size: 11))
-                                .foregroundStyle(DriveTheme.textSecondary)
-                                .lineLimit(1)
+                            .frame(height: 44)
+                            DriveHairline()
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    Button {
-                        model.deleteSendRecords(at: IndexSet(integer: index))
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DriveTheme.textTertiary)
-                    }
-                    .buttonStyle(.plain)
                 }
-                .padding(.vertical, 6)
-                DriveHairline()
-            }
-            if model.sendRecords.count > 5 {
-                Button {
-                    withAnimation { showAllRecent.toggle() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(showAllRecent ? "접기" : "더 보기 (\(model.sendRecords.count - 5)개 더)")
-                        Image(systemName: showAllRecent ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .bold))
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(DriveTheme.blue)
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                .frame(height: CGFloat(min(model.recentSendRecords.count, 5)) * 45)
+                .scrollIndicators(.visible)
             }
         }
     }

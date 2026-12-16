@@ -398,6 +398,17 @@ final class AppModel: ObservableObject {
         sendRecords.sorted { $0.sentAt > $1.sentAt }
     }
 
+    /// 최근 전송 목록용. 집/회사는 처음부터 넣지 않는다.
+    /// (차계부 자동 연결용 내부 전송 기록은 그대로 유지한다.)
+    var recentSendRecords: [SendRecord] {
+        sendRecordsDescending.filter { $0.kind == .place }
+    }
+
+    func deleteSendRecord(id: UUID) {
+        sendRecords.removeAll { $0.id == id }
+        Self.saveSendRecords(sendRecords)
+    }
+
     func deleteSendRecords(at offsets: IndexSet) {
         let sorted = sendRecordsDescending
         let ids = Set(offsets.map { sorted[$0].id })
