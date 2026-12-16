@@ -1,0 +1,473 @@
+import Foundation
+import TeslaBLEKeyKit
+
+/// TeslaBLEKeyKit(misakatao/TeslaBLEKeyKit 0.1.0) 어댑터.
+/// 확인한 실제 API:
+/// - TeslaPrivateKey.generate() / init(rawRepresentation:) / rawRepresentation / publicKey
+/// - BLEConnection(vin:) throws, connect(timeout:) async throws, close()
+/// - TeslaPairing(connector:).requestPairing(publicKey:role:formFactor:) async throws (미인증 whitelist 요청)
+/// - TeslaVehicle(connector:privateKey:configuration:) throws, connect(), disconnect(),
+///   startVCSECSession(), startInfotainmentSession(), getVehicleData() async throws -> CarServer_VehicleData
+/// - CarServer_VehicleData.chargeState.batteryLevel (Int32, %),
+///   driveState.shiftState.type (.p/.r/.n/.d), driveState.speed (UInt32),
+///   driveState.odometerInHundredthsOfAMile (Int32),
+///   locationState.latitude/longitude (Float)
+/// 라이브러리에 없는 것: 연결 끊김 콜백, CoreBluetooth 상태 복원, 데이터 구독(폴링만 가능).
+@MainActor
+final class TeslaBLEService {
+    enum Status: Equatable {
+        case idle
+        case connecting
+        case pairing
+        case connected
+        case paired
+        case info(String)
+        case failed(String)
+    }
+
+    private(set) var status: Status = .idle {
+        didSet { onStatusChange?(status) }
+    }
+    var onStatusChange: ((Status) -> Void)?
+    var onSample: ((VehicleSample) -> Void)?
+    var onLog: ((String) -> Void)?
+    private func log(_ message: String) { onLog?(message) }
+
+    private var connection: BLEConnection?
+    private var vehicle: TeslaVehicle?
+    private var pollTask: Task<Void, Never>?
+    private var shouldStayConnected = false
+
+    private var logObserver: NSObjectProtocol?
+
+    init() {
+        // 라이브러리 내부 오류(복호화 실패, 응답 버려짐, 프레이밍 오류 등)를 앱 로그로 끌어온다.
+        // 이전에는 이 오류들이 조용히 삼켜져서 타임아웃으로만 보였다.
+        logObserver = NotificationCenter.default.addObserver(
+            forName: .teslaBLEKeyLog, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let message = note.userInfo?["message"] as? String else { return }
+            let keywords = ["RX ", "TX ", "Decrypting", "Process response", "Framer",
+                            "dropping", "dropped", "parse inbound", "Replayed",
+                            "Session info", "Sending to domain", "Framer error", "Inbound"]
+            if keywords.contains(where: { message.contains($0) }) {
+                Task { @MainActor in self?.log("[라이브러리] \(message)") }
+            }
+        }
+    }
+
+    private let keyAccount = "tesla-ble-private-key"
+    private let vinAccount = "tesla-vin"
+
+    var savedVIN: String? {
+        guard let data = KeychainStore.load(account: vinAccount) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func saveVIN(_ vin: String) {
+        KeychainStore.save(Data(vin.uppercased().utf8), account: vinAccount)
+    }
+
+    /// 저장된 개인키를 불러오거나, 없으면 새로 만들어 Keychain에 저장한다.
+    func loadOrCreateKey() -> TeslaPrivateKey {
+        if let data = KeychainStore.load(account: keyAccount),
+           let key = try? TeslaPrivateKey(rawRepresentation: data) {
+            return key
+        }
+        let key = TeslaPrivateKey.generate()
+        KeychainStore.save(key.rawRepresentation, account: keyAccount)
+        return key
+    }
+
+    func resetKey() {
+        KeychainStore.delete(account: keyAccount)
+    }
+
+    /// 차량에 키 등록을 요청한다. 요청 후 차량 화면에서 카드키를 콘솔에 대고 승인해야 한다.
+    /// 라이브러리 내부 타임아웃이 10초라 카드키를 미리 준비해 두는 게 좋다.
+    func requestPairing(vin: String, asOwner: Bool = false) async {
+        status = .pairing
+        let key = loadOrCreateKey()
+        do {
+            let connection = try BLEConnection(vin: vin.uppercased())
+            try await connection.connect(timeout: 20)
+            let pairing = TeslaPairing(connector: connection)
+            try await pairing.requestPairing(
+                publicKey: key.publicKey,
+                role: asOwner ? .owner : .driver,
+                formFactor: .iosDevice
+            )
+            connection.close()
+            log("키 등록 성공 (권한: \(asOwner ? "소유자" : "운전자"))")
+            status = .paired
+        } catch {
+            log("키 등록 실패: \(error.localizedDescription)")
+            status = .failed("페어링 요청 실패: \(error.localizedDescription)")
+        }
+    }
+
+    func startLogging(vin: String) {
+        shouldStayConnected = true
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            await self?.connectionLoop(vin: vin.uppercased())
+        }
+    }
+
+    func stopLogging() {
+        shouldStayConnected = false
+        pollTask?.cancel()
+        pollTask = nil
+        vehicle?.disconnect()
+        connection?.close()
+        vehicle = nil
+        connection = nil
+        status = .idle
+    }
+
+    private func connectionLoop(vin: String) async {
+        while shouldStayConnected, !Task.isCancelled {
+            do {
+                status = .connecting
+                let connection = try BLEConnection(vin: vin)
+                self.connection = connection
+                try await connection.connect(timeout: 20)
+
+                var configuration = TeslaVehicleConfiguration.standard
+                configuration.commandTimeout = 10
+                configuration.sessionTimeout = 30
+                let vehicle = try TeslaVehicle(
+                    connector: connection,
+                    privateKey: loadOrCreateKey(),
+                    configuration: configuration
+                )
+                self.vehicle = vehicle
+                try await vehicle.connect()
+                status = .info("1/5 블루투스 연결됨, 보안 세션 시작 중"); log("BLE 연결 성공, VCSEC 세션 시작")
+                try await vehicle.startVCSECSession()
+                status = .info("2/5 보안 세션 됨, 차량 상태 확인 중"); log("VCSEC 세션 성공, 차량 상태 요청")
+                do { _ = try await vehicle.vehicleStatus(); log("차량 상태 응답 성공") }
+                catch { log("차량 상태 응답 실패(계속 진행): \(error.localizedDescription)") }
+                status = .info("3/5 차량 깨우는 중"); log("wake 전송")
+                try? await vehicle.wakeVehicle()
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                status = .info("4/5 인포테인먼트 세션 시작 중"); log("인포테인먼트 세션 시작 (표준 nonce)")
+                try await vehicle.startInfotainmentSession()
+                status = .info("5/5 세션 됨, 데이터 요청 중")
+                log("인포테인먼트 세션 성공")
+                do { _ = try await vehicle.ping(); log("ping 성공") }
+                catch { log("ping 실패: \(error.localizedDescription)") }
+                status = .connected
+
+                var failures = 0
+                while shouldStayConnected, !Task.isCancelled {
+                    do {
+                        let data = try await fetchDataWithFallbacks(vehicle, attempt: failures)
+                        if failures > 0 { log("데이터 조회 성공 (재시도 \(failures)회 후)") }
+                        failures = 0
+                        status = .connected
+                        onSample?(Self.sample(from: data))
+                        // 주행 중에는 촘촘히, 주차 중에는 느슨하게 읽는다.
+                        let gear = Self.gear(from: data)
+                        try await Task.sleep(nanoseconds: gear.isDriving ? 2_000_000_000 : 5_000_000_000)
+                    } catch {
+                        failures += 1
+                        if failures >= 5 { throw error }
+                        log("데이터 조회 실패 \(failures)/5: \(error.localizedDescription)")
+                        status = .failed("데이터 조회 재시도 중 (\(failures)/5): \(error.localizedDescription)")
+                        try await Task.sleep(nanoseconds: 5_000_000_000)
+                    }
+                }
+            } catch {
+                if shouldStayConnected {
+                    log("연결/조회 실패: \(error.localizedDescription)")
+                    status = .failed("연결/조회 실패: \(error.localizedDescription). 10초 뒤 재시도")
+                }
+                vehicle?.disconnect()
+                vehicle = nil
+                connection = nil
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
+        }
+    }
+
+    /// 목적지 전송 형식. TesDrive처럼 추가 터치 없이 바로 설정되고,
+    /// 집/회사 같은 사용자 지정 이름이 근처 건물명으로 바뀌지 않는 형식을 쓴다.
+    ///
+    /// 실차에서 확인된 문제: field 106에 이름만 넣으면 카드에는 이름이 뜨지만,
+    /// 경로를 시작하면 차량이 좌표를 다시 해석해 근처 건물명을 표시했다.
+    /// 그래서 기본값은 좌표와 함께 "이름\n주소"를 destination 문자열로 보낸다.
+    /// order는 현재 RemoteNavTripOrder_E 기준 REPLACE=0이며, 이 값이 기존 경로를
+    /// 교체해 자동 시작하는 값이다. 구형 기준의 1은 현재 PREPEND라 카드에서 멈출 수 있다.
+    enum DestinationVariant: Equatable {
+        case gpsDestinationNameAddress(order: UInt64)
+        case gpsDestinationNameAddressComma(order: UInt64)
+        case gpsDestinationAddress(order: UInt64)
+        case gpsDestination(order: UInt64)          // 이름만 (기존 형식)
+        case gpsDestinationNameAddressNoOrder
+        case addressNameAddress(order: UInt64)
+        case addressOnly(order: UInt64)
+        case addressName(order: UInt64)
+        case gpsOnly(order: UInt64)
+
+        var label: String {
+            switch self {
+            case .gpsDestinationNameAddress(let order):
+                return "이름+주소 줄바꿈+좌표(field 106, order=\(order))"
+            case .gpsDestinationNameAddressComma(let order):
+                return "이름, 주소+좌표(field 106, order=\(order))"
+            case .gpsDestinationAddress(let order):
+                return "주소+좌표(field 106, order=\(order))"
+            case .gpsDestination(let order):
+                return "이름만+좌표(field 106, order=\(order))"
+            case .gpsDestinationNameAddressNoOrder:
+                return "이름+주소 줄바꿈+좌표(field 106, order 생략)"
+            case .addressNameAddress(let order):
+                return "이름+주소 줄바꿈(field 21, order=\(order))"
+            case .addressOnly(let order):
+                return "주소만(field 21, order=\(order))"
+            case .addressName(let order):
+                return "이름만(field 21, order=\(order))"
+            case .gpsOnly(let order):
+                return "좌표만(field 53, order=\(order))"
+            }
+        }
+
+        var rawValue: String {
+            switch self {
+            case .gpsDestinationNameAddress(let order): return "gpsDestinationNameAddress-\(order)"
+            case .gpsDestinationNameAddressComma(let order): return "gpsDestinationNameAddressComma-\(order)"
+            case .gpsDestinationAddress(let order): return "gpsDestinationAddress-\(order)"
+            case .gpsDestination(let order): return "gpsDestination-\(order)"
+            case .gpsDestinationNameAddressNoOrder: return "gpsDestinationNameAddress-none"
+            case .addressNameAddress(let order): return "addressNameAddress-\(order)"
+            case .addressOnly(let order): return "addressOnly-\(order)"
+            case .addressName(let order): return "addressName-\(order)"
+            case .gpsOnly(let order): return "gpsOnly-\(order)"
+            }
+        }
+
+        init?(rawValue: String) {
+            // 예전 주소 형식은 이름+주소를 한 줄로 보내던 형식이라 새 이름+주소 형식으로 승계한다.
+            if rawValue.hasPrefix("address-"),
+               let order = UInt64(rawValue.dropFirst("address-".count)) {
+                self = .addressNameAddress(order: order)
+                return
+            }
+            let parts = rawValue.split(separator: "-").map(String.init)
+            guard parts.count == 2 else { return nil }
+            if parts[0] == "gpsDestinationNameAddress", parts[1] == "none" {
+                self = .gpsDestinationNameAddressNoOrder
+                return
+            }
+            guard let order = UInt64(parts[1]) else { return nil }
+            switch parts[0] {
+            case "gpsDestinationNameAddress": self = .gpsDestinationNameAddress(order: order)
+            case "gpsDestinationNameAddressComma": self = .gpsDestinationNameAddressComma(order: order)
+            case "gpsDestinationAddress": self = .gpsDestinationAddress(order: order)
+            case "gpsDestination": self = .gpsDestination(order: order)
+            case "addressNameAddress": self = .addressNameAddress(order: order)
+            case "addressOnly": self = .addressOnly(order: order)
+            case "addressName": self = .addressName(order: order)
+            case "gpsOnly": self = .gpsOnly(order: order)
+            default: return nil
+            }
+        }
+
+        /// 기본값: 이름과 주소를 함께 실은 좌표 목적지, REPLACE(order=0).
+        static let `default`: DestinationVariant = .gpsDestinationNameAddress(order: 0)
+
+        /// 자동 시작과 이름 유지가 모두 되는지 실차에서 한 번씩 비교하는 순서.
+        static let diagnosticVariants: [DestinationVariant] = [
+            .gpsDestinationNameAddress(order: 0),
+            .gpsDestinationNameAddressComma(order: 0),
+            .addressNameAddress(order: 0),
+            .addressOnly(order: 0),
+            .gpsDestinationAddress(order: 0),
+            .gpsDestination(order: 0),
+            .gpsDestinationNameAddressNoOrder,
+            .gpsOnly(order: 0),
+            .gpsDestinationNameAddress(order: 1),
+        ]
+
+        func payload(for place: DestinationPlace) -> Data {
+            let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let address = (place.roadAddress.isEmpty ? place.lotAddress : place.roadAddress)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let nameAddress = Self.joined(name: name, address: address, separator: "\n")
+            let nameAddressComma = Self.joined(name: name, address: address, separator: ", ")
+
+            switch self {
+            case .gpsDestinationNameAddress(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: nameAddress, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationNameAddressComma(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: nameAddressComma, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationAddress(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: address.isEmpty ? name : address, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestination(let order):
+                return NavigationActionEncoder.gpsDestination(
+                    name: name, latitude: place.latitude,
+                    longitude: place.longitude, order: order)
+            case .gpsDestinationNameAddressNoOrder:
+                return NavigationActionEncoder.gpsDestination(
+                    name: nameAddress, latitude: place.latitude,
+                    longitude: place.longitude, order: nil)
+            case .addressNameAddress(let order):
+                return NavigationActionEncoder.address(nameAddress, order: order)
+            case .addressOnly(let order):
+                return NavigationActionEncoder.address(address.isEmpty ? name : address, order: order)
+            case .addressName(let order):
+                return NavigationActionEncoder.address(name, order: order)
+            case .gpsOnly(let order):
+                return NavigationActionEncoder.gpsOnly(
+                    latitude: place.latitude, longitude: place.longitude, order: order)
+            }
+        }
+
+        private static func joined(name: String, address: String, separator: String) -> String {
+            if name.isEmpty { return address }
+            if address.isEmpty || address == name { return name }
+            return "\(name)\(separator)\(address)"
+        }
+    }
+
+    /// TesDrive 방식 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
+    /// 기록 중이면 기존 연결을 쓰고, 아니면 일회성으로 연결해 보낸다.
+    func sendDestination(vin: String, place: DestinationPlace, variant: DestinationVariant) async throws {
+        let payload = variant.payload(for: place)
+        log("목적지 BLE 전송 시작: \(place.name), \(variant.label), payload \(payload.count)B")
+        if let vehicle {
+            vehicle.flags = TeslaVehicle.defaultFlags
+            let response = try await vehicle.sendRawInfotainmentAction(payload)
+            log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
+            return
+        }
+        let connection = try BLEConnection(vin: vin.uppercased())
+        try await connection.connect(timeout: 20)
+        defer { connection.close() }
+        var configuration = TeslaVehicleConfiguration.standard
+        configuration.commandTimeout = 10
+        configuration.sessionTimeout = 30
+        let vehicle = try TeslaVehicle(
+            connector: connection, privateKey: loadOrCreateKey(), configuration: configuration)
+        try await vehicle.connect()
+        defer { vehicle.disconnect() }
+        log("BLE 연결 성공, VCSEC 세션 시작")
+        try await vehicle.startVCSECSession()
+        log("VCSEC 세션 성공, wake 전송")
+        try? await vehicle.wakeVehicle()
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        log("인포테인먼트 세션 시작 (표준 nonce)")
+        try await vehicle.startInfotainmentSession()
+        log("인포테인먼트 세션 성공")
+        do { _ = try await vehicle.ping(); log("ping 성공") }
+        catch { log("ping 실패: \(error.localizedDescription)") }
+        vehicle.flags = TeslaVehicle.defaultFlags
+        let response = try await vehicle.sendRawInfotainmentAction(payload)
+        log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
+    }
+
+    /// 실패할 때마다 방식을 바꿔가며 시도하고, 각 결과를 로그에 남긴다.
+    /// flags는 항상 2(응답 암호화 비트)다. 0/1은 차가 fault 28로 거부하므로 시도하지 않는다.
+    private func fetchDataWithFallbacks(_ vehicle: TeslaVehicle, attempt: Int) async throws -> CarServer_VehicleData {
+        vehicle.flags = TeslaVehicle.defaultFlags
+        switch attempt {
+        case 0:
+            log("데이터 요청: 주행 상태만, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: true, drive: true, location: true)
+        case 1:
+            log("데이터 요청: 충전+주행+위치, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: true, drive: true, location: true)
+        case 2:
+            log("데이터 요청: 위치만, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: false, drive: false, location: true)
+        case 3:
+            log("데이터 요청: 충전만, 응답 암호화 켜짐(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: true, drive: false, location: false)
+        default:
+            log("데이터 요청: 주행 상태만 재시도(flags=2)")
+            return try await Self.vehicleData(vehicle, charge: false, drive: true, location: false)
+        }
+    }
+
+    /// 필요한 항목만 요청한다.
+    private static func vehicleData(_ vehicle: TeslaVehicle, charge: Bool, drive: Bool, location: Bool) async throws -> CarServer_VehicleData {
+        var action = CarServer_VehicleAction()
+        var getData = CarServer_GetVehicleData()
+        if charge { getData.getChargeState = CarServer_GetChargeState() }
+        if drive { getData.getDriveState = CarServer_GetDriveState() }
+        if location { getData.getLocationState = CarServer_GetLocationState() }
+        action.getVehicleData = getData
+        let response = try await vehicle.sendVehicleAction(action)
+        guard case .vehicleData(let data) = response.responseMsg else {
+            throw NSError(domain: "TeslaBLELogger", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "차량 데이터 응답 형식이 다릅니다"])
+        }
+        return data
+    }
+
+    private static func gear(from data: CarServer_VehicleData) -> Gear {
+        let type = data.driveState.shiftState.type
+        if case .p? = type { return .park }
+        if case .r? = type { return .reverse }
+        if case .n? = type { return .neutral }
+        if case .d? = type { return .drive }
+        return .unknown
+    }
+
+    private static func sample(from data: CarServer_VehicleData) -> VehicleSample {
+        let drive = data.driveState
+        let charge = data.chargeState
+        let location = data.locationState
+
+        // odometer는 1/100 마일 단위. km로 변환한다.
+        var odometerKm: Double?
+        if drive.optionalOdometerInHundredthsOfAMile != nil {
+            odometerKm = Double(drive.odometerInHundredthsOfAMile) / 100.0 * 1.609344
+        }
+        // speed 단위는 proto에 명시가 없어 mph로 가정한다. TODO: 실차 확인.
+        var speedKmh: Double?
+        if drive.optionalSpeedFloat != nil {
+            speedKmh = Double(drive.speedFloat) * 1.609344
+        } else if drive.optionalSpeed != nil {
+            speedKmh = Double(drive.speed) * 1.609344
+        }
+        var battery: Int?
+        if charge.optionalBatteryLevel != nil {
+            battery = Int(charge.batteryLevel)
+        }
+        var latitude: Double?
+        var longitude: Double?
+        if location.optionalLatitude != nil, location.optionalLongitude != nil,
+           location.latitude != 0 || location.longitude != 0 {
+            latitude = Double(location.latitude)
+            longitude = Double(location.longitude)
+        }
+
+        var rangeKm: Double?
+        if charge.optionalBatteryRange != nil, charge.batteryRange > 0 {
+            rangeKm = Double(charge.batteryRange) * 1.609344
+        }
+        return VehicleSample(
+            date: Date(),
+            gear: gear(from: data),
+            speedKmh: speedKmh,
+            odometerKm: odometerKm,
+            batteryPercent: battery,
+            rangeKm: rangeKm,
+            powerKw: drive.optionalPower != nil ? Int(drive.power) : nil,
+            routeDestination: drive.optionalActiveRouteDestination != nil && !drive.activeRouteDestination.isEmpty ? drive.activeRouteDestination : nil,
+            routeMinutesToArrival: drive.optionalActiveRouteMinutesToArrival != nil ? Double(drive.activeRouteMinutesToArrival) : nil,
+            routeKmToArrival: drive.optionalActiveRouteMilesToArrival != nil ? Double(drive.activeRouteMilesToArrival) * 1.609344 : nil,
+            routeEnergyAtArrival: drive.optionalActiveRouteEnergyAtArrival != nil ? Double(drive.activeRouteEnergyAtArrival) : nil,
+            latitude: latitude,
+            longitude: longitude
+        )
+    }
+}
