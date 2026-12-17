@@ -130,6 +130,10 @@ final class LogbookStore: ObservableObject {
         load()
         seedBundledBaseIfNeeded()
         seedWorkbookRowsIfNeeded()
+        // 앱 시작 시 기존 구간 기준으로 외근 기록을 재계산·병합한다.
+        // 수동으로 넣은 출발지·거래처명은 보존하고, 비어 있는
+        // 최종도착지·거리만 채운다(예: 수동 초안에 집 복귀 구간이 붙은 경우).
+        if autoRegisterAll() { save() }
     }
 
     /// 앱에 함께 넣은 2026-12 베이스 CSV를 한 번만 반영한다.
@@ -450,23 +454,64 @@ final class LogbookStore: ObservableObject {
             destKm: returned ? Int(destKm.rounded()) : nil)
     }
 
-    /// 확신할 수 있는 업무일만 초안으로 자동 등록한다. 사용자가 저장한 행은 덮지 않는다.
-    func autoRegister(dateKey: String) {
-        guard let proposed = proposeDayLog(dateKey: dateKey) else { return }
+    /// 확신할 수 있는 업무일만 초안으로 자동 등록한다.
+    /// 사용자가 저장한 행(수동 초안·확정)은 통째로 덮지 않되, 새 업무 구간이
+    /// 확정·분류되면 비어 있는 최종도착지·도착지주행거리 등은 병합한다.
+    /// 수동으로 넣은 출발지·거래처명은 보존한다.
+    /// - 확정 행: 비어 있는 칸만 채운다.
+    /// - 초안(수동 포함): 이름은 보존하고, 구간에서 계산되는 거리·최종도착지는
+    ///   최신 구간 기준으로 갱신한다(구간이 더 붙으면 거리가 따라가야 하므로).
+    /// 반환값은 실제로 바뀐 게 있는지 여부.
+    @discardableResult
+    func autoRegister(dateKey: String) -> Bool {
+        guard let proposed = proposeDayLog(dateKey: dateKey) else { return false }
         if let index = dayLogs.firstIndex(where: { $0.dateKey == dateKey }) {
-            if dayLogs[index].userEdited || dayLogs[index].confirmed { return }
-            var updated = proposed
-            updated.id = dayLogs[index].id
-            dayLogs[index] = updated
+            let existing = dayLogs[index]
+            guard existing.userEdited || existing.confirmed else {
+                var updated = proposed
+                updated.id = existing.id
+                guard updated != existing else { return false }
+                dayLogs[index] = updated
+                dayLogs.sort { $0.dateKey < $1.dateKey }
+                return true
+            }
+            var merged = existing
+            if merged.departure.trimmingCharacters(in: .whitespaces).isEmpty {
+                merged.departure = proposed.departure
+            }
+            if merged.clients.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                merged.clients = proposed.clients
+            }
+            // 거래처주행거리: 비어 있을 때만 채우되, 0(거래처에서 바로 복귀한
+            // 구간만 있는 경우)은 실제 거리를 모르므로 채우지 않는다.
+            // 초안이면 양수인 최신 계산값으로 갱신한다.
+            if let proposedClientKm = proposed.clientKm, proposedClientKm > 0,
+               merged.clientKm == nil || !merged.confirmed {
+                merged.clientKm = proposedClientKm
+            }
+            if !proposed.destName.isEmpty,
+               merged.destName.trimmingCharacters(in: .whitespaces).isEmpty || !merged.confirmed {
+                merged.destName = proposed.destName
+            }
+            if let proposedDestKm = proposed.destKm,
+               merged.destKm == nil || !merged.confirmed {
+                merged.destKm = proposedDestKm
+            }
+            guard merged != existing else { return false }
+            dayLogs[index] = merged
         } else {
             dayLogs.append(proposed)
         }
         dayLogs.sort { $0.dateKey < $1.dateKey }
+        return true
     }
 
-    func autoRegisterAll() {
+    @discardableResult
+    func autoRegisterAll() -> Bool {
         let dates = Set(legs.map(\.dateKey))
-        for dateKey in dates { autoRegister(dateKey: dateKey) }
+        var changed = false
+        for dateKey in dates { changed = autoRegister(dateKey: dateKey) || changed }
+        return changed
     }
 
     func dayLogs(year: Int, month: Int) -> [DayLog] {
