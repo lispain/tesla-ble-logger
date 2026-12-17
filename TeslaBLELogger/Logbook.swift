@@ -67,6 +67,21 @@ struct LogbookLeg: Identifiable, Codable, Equatable {
         let name = LogbookStore.normalizedPlaceName(toName)
         return name == "집:방화동" || name == "사무실"
     }
+    var isHomeOrCompanyDeparture: Bool {
+        let name = LogbookStore.normalizedPlaceName(fromName)
+        return name == "집:방화동" || name == "사무실"
+    }
+    /// 거래처로 볼 장소 이름. 집/회사로 돌아오는 구간은 출발지가 거래처이고
+    /// 집/회사는 최종도착지다. 그 외 구간은 도착지가 거래처다.
+    var clientPlaceName: String {
+        let stored = clientName.trimmingCharacters(in: .whitespaces)
+        let normalizedStored = LogbookStore.normalizedPlaceName(stored)
+        if !stored.isEmpty, normalizedStored != "집:방화동", normalizedStored != "사무실" {
+            return stored
+        }
+        return LogbookStore.normalizedPlaceName(
+            isHomeOrCompanyArrival ? fromName : toName)
+    }
 }
 
 struct DayLog: Identifiable, Codable, Equatable {
@@ -311,6 +326,10 @@ final class LogbookStore: ObservableObject {
         guard let index = legs.firstIndex(where: { $0.id == leg.id }) else { return }
         var edited = leg
         edited.userEdited = true
+        // 집/회사 복귀 구간에서 거래처명이 집/회사로 잘못 저장돼 있으면 출발지로 바로잡는다.
+        if edited.isClient == true {
+            edited.clientName = edited.clientPlaceName
+        }
         // 업무용으로 바꾸면 포함, 개인용으로 바꾸면 제외가 기본이다.
         if edited.purpose == .business { edited.included = true }
         if edited.purpose == .personal { edited.included = false }
@@ -389,14 +408,16 @@ final class LogbookStore: ObservableObject {
         let dayLegs = effectiveLegs(legs.filter { $0.dateKey == dateKey })
             .filter { $0.purpose == .business && $0.included }
         guard let first = dayLegs.first else { return nil }
-        let clientLegs = dayLegs.filter { $0.isClient == true && !$0.isHomeOrCompanyArrival }
+        // 집/회사로 돌아오는 거래처 구간도 거래처로 센다(거래처는 출발지).
+        // 집/회사에서 집/회사로 가는 구간만 거래처가 될 수 없다.
+        let clientLegs = dayLegs.filter {
+            $0.isClient == true && !($0.isHomeOrCompanyArrival && $0.isHomeOrCompanyDeparture)
+        }
         guard let firstClient = clientLegs.first else { return nil }
 
         var clients: [String] = []
         for leg in clientLegs {
-            let name = leg.clientName.trimmingCharacters(in: .whitespaces).isEmpty
-                ? Self.normalizedPlaceName(leg.toName)
-                : leg.clientName.trimmingCharacters(in: .whitespaces)
+            let name = leg.clientPlaceName
             if !name.isEmpty, clients.last != name, clients.count < 3 {
                 clients.append(name)
             }
@@ -409,6 +430,10 @@ final class LogbookStore: ObservableObject {
         for leg in dayLegs {
             if passedFirstClient {
                 destKm += leg.distanceKm
+            } else if leg.id == firstClient.id, leg.isHomeOrCompanyArrival {
+                // 거래처에서 집/회사로 돌아오는 구간 자체는 도착지주행거리다.
+                destKm += leg.distanceKm
+                passedFirstClient = true
             } else {
                 clientKm += leg.distanceKm
                 if leg.id == firstClient.id { passedFirstClient = true }
@@ -489,7 +514,7 @@ final class LogbookStore: ObservableObject {
                 leg.toName,
                 String(format: "%.3f", leg.distanceKm),
                 leg.purpose.csvLabel,
-                leg.isClient == true ? leg.clientName : "",
+                leg.isClient == true ? leg.clientPlaceName : "",
                 leg.included ? "포함" : "제외",
                 leg.isClient == nil ? "" : (leg.isClient == true ? "업체명" : "업체명아님"),
             ]
@@ -632,7 +657,12 @@ final class LogbookStore: ObservableObject {
             let fromCoord = Self.parseCoordinate(row[fromCol])
             let toCoord = Self.parseCoordinate(row[toCol])
             let toName = Self.normalizedPlaceName(row[toCol])
-            if toName == "집:방화동" || toName == "사무실" { isClient = false }
+            // 집/회사 도착이어도 거래처 구간일 수 있다(거래처는 출발지).
+            var importedClientName = clientName
+            if isClient == true,
+               ["집:방화동", "사무실", ""].contains(Self.normalizedPlaceName(importedClientName)) {
+                importedClientName = Self.normalizedPlaceName(row[fromCol])
+            }
             legs.append(LogbookLeg(
                 vehicleName: (vehicleCol != nil && row.count > vehicleCol!) ? row[vehicleCol!] : "모델Y",
                 startAt: startAt, endAt: endAt,
@@ -641,7 +671,7 @@ final class LogbookStore: ObservableObject {
                 fromLatitude: fromCoord?.lat, fromLongitude: fromCoord?.lon,
                 toLatitude: toCoord?.lat, toLongitude: toCoord?.lon,
                 distanceKm: distance, purpose: purpose, isClient: isClient,
-                clientName: clientName, included: included,
+                clientName: importedClientName, included: included,
                 userEdited: purposeKnown, source: "import"))
             added += 1
         }
@@ -1036,11 +1066,11 @@ struct LogbookView: View {
         var parts = ["\(clockText(leg.startAt)) 출발", "\(clockText(leg.endAt)) 도착"]
         switch leg.purpose {
         case .business:
-            if leg.isHomeOrCompanyArrival {
-                parts.append("거리만 포함")
-            } else if leg.isClient == true {
-                let name = leg.clientName.trimmingCharacters(in: .whitespaces)
+            if leg.isClient == true {
+                let name = leg.clientPlaceName
                 parts.append(name.isEmpty ? "거래처" : "거래처 \(name)")
+            } else if leg.isHomeOrCompanyArrival {
+                parts.append("거리만 포함")
             } else {
                 parts.append("단순 경유")
             }
@@ -1431,8 +1461,8 @@ struct LogbookView: View {
         Binding(get: { leg.isClient ?? true }, set: { newValue in
             var edited = leg
             edited.isClient = newValue
-            if newValue, edited.clientName.isEmpty {
-                edited.clientName = LogbookStore.normalizedPlaceName(leg.toName)
+            if newValue {
+                edited.clientName = edited.clientPlaceName
             }
             store.updateLeg(edited)
         })

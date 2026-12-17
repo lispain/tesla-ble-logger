@@ -174,8 +174,8 @@ public enum LogbookWorkbook {
         var sharedStrings = try LogbookSharedStrings.load(entries: &entries, relsXML: &relsXML, contentTypesXML: &contentTypesXML)
 
         let targetXML = try entryString(targetPath)
-        // 이미 그 달의 시트가 있던 경우(예: "26' 12월 초안")에는 기존 값을 보존하고
-        // 비어 있는 날짜 행만 채운다. 다른 달 시트를 복제한 경우에는 데이터를 비우고 새로 채운다.
+        // 이미 그 달의 시트가 있던 경우(예: "26' 12월 초안")에는 기존 셀 값을 보존하고
+        // 비어 있는 칸만 채운다. 다른 달 시트를 복제한 경우에는 데이터를 비우고 새로 채운다.
         let preserveExisting = clonedPath == nil
         let filledXML = fillSheet(targetXML, year: year, month: month, rows: rows,
                                   preserveExisting: preserveExisting,
@@ -332,14 +332,47 @@ public enum LogbookWorkbook {
             let rowNumber = day + 3
             let row = byDay[day]
 
-            // 이미 값이 적힌 날짜 행은 기존 값을 지우지 않고 그대로 둔다.
+            // 이미 값이 적힌 날짜 행은 수동 입력 셀을 보존하고 비어 있는 칸만 채운다.
+            // 예: 출발지·거래처만 수동 입력된 행에 거리·최종도착지를 채워 넣는다.
             if preserveExisting && dayRowHasContent(result, rowNumber: rowNumber) {
                 if day <= dayCount {
                     filledDayCount += 1
                 }
+                if let row, day <= dayCount {
+                    if !cellHasContent(result, ref: "C\(rowNumber)"), !row.departure.isEmpty {
+                        result = setCell(result, ref: "C\(rowNumber)",
+                                         value: stringCell(row.departure, sharedStrings: &sharedStrings))
+                    }
+                    // 거래처 칸에 이미 수동 입력이 있으면 거래처는 건드리지 않는다.
+                    let clientColumns = ["D", "E", "F"]
+                    if !clientColumns.contains(where: { cellHasContent(result, ref: "\($0)\(rowNumber)") }) {
+                        for columnIndex in 0..<3 where columnIndex < row.clients.count {
+                            let clientName = row.clients[columnIndex]
+                            if !clientName.isEmpty {
+                                result = setCell(result, ref: "\(clientColumns[columnIndex])\(rowNumber)",
+                                                 value: stringCell(clientName, sharedStrings: &sharedStrings))
+                            }
+                        }
+                    }
+                    if let clientKm = row.clientKm, clientKm > 0,
+                       (numericCellValue(result, ref: "G\(rowNumber)") ?? 0) == 0 {
+                        result = setCell(result, ref: "G\(rowNumber)", value: .number(clientKm))
+                    }
+                    if !cellHasContent(result, ref: "I\(rowNumber)"), !row.destName.isEmpty {
+                        result = setCell(result, ref: "I\(rowNumber)",
+                                         value: stringCell(row.destName, sharedStrings: &sharedStrings))
+                    }
+                    if let destKm = row.destKm, destKm > 0,
+                       (numericCellValue(result, ref: "J\(rowNumber)") ?? 0) == 0 {
+                        result = setCell(result, ref: "J\(rowNumber)", value: .number(destKm))
+                    }
+                }
                 let existingClientKm = numericCellValue(result, ref: "G\(rowNumber)") ?? 0
                 let existingDestKm = numericCellValue(result, ref: "J\(rowNumber)") ?? 0
-                totalKm += Int((existingClientKm + existingDestKm).rounded())
+                let rowTotal = Int((existingClientKm + existingDestKm).rounded())
+                totalKm += rowTotal
+                result = setCell(result, ref: "L\(rowNumber)",
+                                 value: .formula(cached: rowTotal, fallback: "G\(rowNumber)+J\(rowNumber)"))
                 result = setRowHeight(result, rowNumber: rowNumber, height: outingRowHeight)
                 continue
             }
@@ -428,26 +461,28 @@ public enum LogbookWorkbook {
         return LogbookXML.replacing(xml, range: match.range, with: tag)
     }
 
+    /// 셀 하나에 이미 값이 적혀 있는지 본다.
+    private static func cellHasContent(_ xml: String, ref: String) -> Bool {
+        let pattern = "<c r=\"\(ref)\"(?:\\s[^>]*)?/>|<c r=\"\(ref)\"(?:\\s[^>]*)?>.*?</c>"
+        guard let match = LogbookXML.firstMatch(pattern, in: xml) else { return false }
+        let cell = LogbookXML.substring(xml, match.range)
+        for textMatch in LogbookXML.allMatches("<t(?:\\s[^>]*)?>(.*?)</t>", in: cell) {
+            let text = LogbookXML.unescape(LogbookXML.substring(cell, textMatch.range(at: 1)))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { return true }
+        }
+        if let valueMatch = LogbookXML.firstMatch("<v>([^<]*)</v>", in: cell) {
+            let value = LogbookXML.substring(cell, valueMatch.range(at: 1))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty { return true }
+        }
+        return false
+    }
+
     /// 날짜 행의 입력 칸(C~K, 수식 칸 L/M 제외)에 이미 값이 적혀 있는지 본다.
     private static func dayRowHasContent(_ xml: String, rowNumber: Int) -> Bool {
         let columns = ["C", "D", "E", "F", "G", "H", "I", "J", "K"]
-        for column in columns {
-            let ref = "\(column)\(rowNumber)"
-            let pattern = "<c r=\"\(ref)\"(?:\\s[^>]*)?/>|<c r=\"\(ref)\"(?:\\s[^>]*)?>.*?</c>"
-            guard let match = LogbookXML.firstMatch(pattern, in: xml) else { continue }
-            let cell = LogbookXML.substring(xml, match.range)
-            for textMatch in LogbookXML.allMatches("<t(?:\\s[^>]*)?>(.*?)</t>", in: cell) {
-                let text = LogbookXML.unescape(LogbookXML.substring(cell, textMatch.range(at: 1)))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { return true }
-            }
-            if let valueMatch = LogbookXML.firstMatch("<v>([^<]*)</v>", in: cell) {
-                let value = LogbookXML.substring(cell, valueMatch.range(at: 1))
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !value.isEmpty { return true }
-            }
-        }
-        return false
+        return columns.contains { cellHasContent(xml, ref: "\($0)\(rowNumber)") }
     }
 
     /// 셀 하나를 교체한다. 기존 셀의 스타일(`s`) 속성과 수식 요소는 유지한다.
