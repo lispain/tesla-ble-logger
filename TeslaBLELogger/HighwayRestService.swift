@@ -95,6 +95,19 @@ struct RouteTimelineItem: Identifiable {
 private let comboChargerTypes: Set<Int> = [4, 5, 6, 8, 10]
 private let nacsChargerTypes: Set<Int> = [9, 10]
 
+/// 휴게소로 보면 안 되는 업종. 휴게소 부속 시설(편의점·카페·주차장·주유소·충전소)과
+/// 이름만 "휴게소"인 도심 일반 가게(음식점·찜질방·부동산)를 함께 걸러 낸다.
+private let nonRestAreaCategoryTokens: [String] = [
+    "음식점", "카페", "술집", "숙박", "편의점", "마트", "부동산",
+    "찜질방", "목욕", "공연", "스포츠", "패션", "취미", "주차장",
+    "주유", "충전소", "공원", "문화", "의료", "학원", "판매", "약국",
+]
+
+/// 이름만 보아도 고속도로 휴게소가 아닌 도심 시설(카카오가 교통,수송 > 휴게소로 분류하는 것들).
+private let nonRestAreaNameTokens: [String] = [
+    "복지관", "고객쉼터", "라운지", "만남의장소",
+]
+
 // MARK: - 내부 값
 
 private struct RestAreaCandidate: Sendable {
@@ -374,11 +387,36 @@ final class HighwayRestService {
         return documents.compactMap { document in
             let name = document["place_name"] as? String ?? ""
             let category = document["category_name"] as? String ?? ""
-            guard name.contains("휴게소") || category.contains("휴게소") else { return nil }
+            guard Self.isHighwayRestArea(name: name, category: category) else { return nil }
             guard let x = Double(document["x"] as? String ?? ""),
                   let y = Double(document["y"] as? String ?? "") else { return nil }
             return RestAreaCandidate(name: name, latitude: y, longitude: x, alongM: 0)
         }
+    }
+
+    /// 카카오 로컬의 category_name으로 진짜 고속도로 휴게소만 통과시킨다.
+    ///
+    /// 실제 휴게소는 "교통,수송 > 휴게소 > 고속도로휴게소"(안성·덕평·행담도 등)이거나
+    /// "교통,수송 > 휴게소"(죽전간이휴게소·서안성휴게소 등)다. 반면 이름에 "휴게소"만
+    /// 들어간 일반 가게가 같은 키워드 검색에 섞인다 — "일상휴게소"(음식점 > 일식 >
+    /// 돈까스,우동), "땡굴이휴게소"(음식점 > 간식 > 토스트), "토르마린저온찜질휴게소"
+    /// (가정,생활 > 목욕탕,사우나 > 찜질방). 휴게소 안의 편의점·카페·주차장·주유소·
+    /// 충전소도 같이 걸리므로 업종으로 걸러 낸다.
+    /// 휴게소로 보면 안 되는 업종은 위 nonRestAreaCategoryTokens를 본다.
+    nonisolated static func isHighwayRestArea(name: String, category: String) -> Bool {
+        guard category.contains("휴게소") else { return false }
+        // 교통,수송 계열(휴게소·고속도로휴게소·졸음쉼터)만 휴게소 후보다.
+        guard category.hasPrefix("교통,수송") else { return false }
+        for token in nonRestAreaCategoryTokens where category.contains(token) {
+            return false
+        }
+        // 이름이 휴게소인 곳만. 교통,수송 > 휴게소로 분류된 도심 시설(시장 고객쉼터·
+        // 복지관 휴게소·공항 만남의장소·군 라운지)은 휴게소가 아니다.
+        guard name.contains("휴게소") else { return false }
+        for token in nonRestAreaNameTokens where name.contains(token) {
+            return false
+        }
+        return true
     }
 
     // MARK: 공공데이터포털 충전기

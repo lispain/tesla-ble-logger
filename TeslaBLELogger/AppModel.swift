@@ -170,7 +170,9 @@ final class AppModel: ObservableObject {
                 KakaoSafetyService.shared.startIfNeeded(nativeKey: self.kakaoNativeKey)
                 SpeedLimitService.shared.update(lat: lat, lon: lon)
                 SpeedCameraService.shared.update(
-                    lat: lat, lon: lon, speedKmh: sample.speedKmh,
+                    lat: lat, lon: lon,
+                    // 단속 판정도 화면·PiP와 같이 GPS 우선 속도를 쓴다.
+                    speedKmh: DriveLiveState.shared.displaySpeedKmh ?? sample.speedKmh,
                     roadLimitKmh: SpeedLimitService.shared.limitKmh)
             }
             if let leg = self.recorder.handle(sample) {

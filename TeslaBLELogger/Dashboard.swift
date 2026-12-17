@@ -159,7 +159,8 @@ final class LiveActivityManager: ObservableObject {
         var state = state ?? DriveLogActivityAttributes.ContentState(
             speedKmh: 0, gear: "-", batteryPercent: 0, rangeKm: 0,
             destination: "", minutesToArrival: 0, kmToArrival: 0, speedLimitKmh: 0)
-        state.speedKmh = Int(sample.speedKmh ?? Double(state.speedKmh))
+        state.speedKmh = Int(DriveLiveState.shared.displaySpeedKmh ?? sample.speedKmh
+                             ?? Double(state.speedKmh))
         state.gear = sample.gear.label
         if let battery = sample.batteryPercent { state.batteryPercent = battery }
         if let range = sample.rangeKm { state.rangeKm = Int(range) }
@@ -296,6 +297,8 @@ struct DashboardView: View {
     @ObservedObject private var speedLimit = SpeedLimitService.shared
     @ObservedObject private var speedCamera = SpeedCameraService.shared
     @ObservedObject private var kakaoSafety = KakaoSafetyService.shared
+    /// 속도계도 PiP와 같은 공유 상태(GPS 우선 속도)를 본다.
+    @ObservedObject private var liveState = DriveLiveState.shared
     @StateObject private var routeGuide = RouteGuideService()
     #if canImport(ActivityKit)
     private let liveActivity = LiveActivityManager.shared
@@ -307,6 +310,10 @@ struct DashboardView: View {
     ///
     /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
     @State private var routePanelExpanded = false
+    /// 경로 상세 목록이 한눈에 보여 줄 최대 높이(안쪽 스크롤). 분기점 카드 3~4개 높이다.
+    /// 실측 기준: 분기점 카드 약 76~99pt, 휴게소 브랜드 2줄 카드 약 181pt.
+    /// 280pt면 분기점 3개 남짓이 한 번에 들어오고, 펼쳐도 화면 아래 속도계를 덮지 않는다.
+    private let routeDetailScrollMaxHeight: CGFloat = 280
     /// P로 바꾼 시각. 5분이 지나면 경로 안내를 지운다(앱 재실행 뒤에도 이어지게 저장).
     @AppStorage("guidanceParkedAt") private var guidanceParkedAt = 0.0
     /// 5분 경과로 안내를 지운 전송 그룹. 다시 출발하면 이어서 안내할지 묻는다.
@@ -617,14 +624,18 @@ struct DashboardView: View {
                     .padding(.horizontal, 16)
                     .padding(.bottom, 16)
             } else {
-                // 전체 내역은 바깥 ScrollView에서 스크롤한다. 카드형으로 크게 보여 준다.
-                VStack(spacing: 10) {
-                    ForEach(items) { item in
-                        routeTimelineCard(item)
+                // 앞으로 3~4개만 한눈에 보이게 높이를 제한하고, 나머지는 패널 안에서 스크롤한다.
+                // (전체를 그대로 펼치면 화면 아래 속도계를 덮었다)
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 10) {
+                        ForEach(items) { item in
+                            routeTimelineCard(item)
+                        }
                     }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
+                .frame(maxHeight: routeDetailScrollMaxHeight)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -880,8 +891,13 @@ struct DashboardView: View {
     /// 한쪽으로 차오르는 호의 최대 비율 (원의 30%). 기준을 더 키우면 살짝 넘어갈 수 있다.
     private var gaugeSweep: Double { 0.30 }
 
+    /// 표시할 속도. PiP와 같은 GPS 우선 기준(폰 GPS가 없거나 10초 지났을 때만 차량 BLE).
+    private func displayedSpeed(_ sample: VehicleSample?) -> Double {
+        liveState.displaySpeedKmh ?? sample?.speedKmh ?? 0
+    }
+
     private func gauge(sample: VehicleSample?) -> some View {
-        let speed = sample?.speedKmh ?? 0
+        let speed = displayedSpeed(sample)
         let over = sample.map(isOverLimit) ?? false
         let power = sample?.powerKw
         let driveFraction: Double
@@ -1273,22 +1289,36 @@ struct DashboardView: View {
                 expireGuidance(destination)
             }
         } else if sample.gear.isDriving {
-            if let destination,
-               guidanceExpiredGroupId == destination.groupId.uuidString,
-               guidanceResumeDismissedGroupId != destination.groupId.uuidString,
-               resumePrompt == nil {
+            // '이어서 안내할까요?'는 **차에 목적지가 살아 있을 때만** 묻는다(2026-12-18 확정).
+            // 차에서 목적지를 지웠으면(주차 후 다음 출발·안내 종료) 앱에 만료된 기록이
+            // 남아 있어도 팝업을 띄우지 않는다. driveState는 매 폴링마다
+            // activeRouteDestination을 함께 받아 오므로, 값이 있을 때만 살아 있다고 본다.
+            if !carDestinationIsSet(sample) {
+                // 만료 표시는 지우지 않고 그대로 둔다. 지우면 위 onChange 게이트를
+                // 통과해 오래된 목적지로 안내가 저절로 다시 시작된다.
+                resumePrompt = nil
+            } else if let destination = latestDestination(),
+                      guidanceExpiredGroupId == destination.groupId.uuidString,
+                      guidanceResumeDismissedGroupId != destination.groupId.uuidString,
+                      resumePrompt == nil {
                 resumePrompt = destination
             }
             guidanceParkedAt = 0
         }
     }
 
+    /// 오래된 안내를 만료 처리한다. 12시간 지난 전송은 안내 대상이 아니다.
     private func latestDestination() -> SendRecord? {
         guard let latest = model.sendRecordsDescending.first,
               Date().timeIntervalSince(latest.sentAt) < 12 * 3600 else { return nil }
         return model.sendRecords
             .filter { $0.groupId == latest.groupId }
             .max { $0.stopIndex < $1.stopIndex }
+    }
+
+    /// 차량이 지금 목적지를 들고 있는지. 비어 있는 문자열은 없는 것으로 본다.
+    private func carDestinationIsSet(_ sample: VehicleSample) -> Bool {
+        !(sample.routeDestination ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func distanceText(_ meters: Double) -> String {
@@ -1304,8 +1334,8 @@ struct DashboardView: View {
     }
 
     private func isOverLimit(_ sample: VehicleSample) -> Bool {
-        guard let limit = speedLimit.limitKmh, let speed = sample.speedKmh else { return false }
-        return speed > Double(limit) * overSpeedFactorValue
+        guard let limit = speedLimit.limitKmh else { return false }
+        return displayedSpeed(sample) > Double(limit) * overSpeedFactorValue
     }
 
     private func arrivalText(_ minutes: Double) -> String {

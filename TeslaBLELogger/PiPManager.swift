@@ -7,7 +7,8 @@ import UIKit
 // MARK: - 공유 주행 상태 (대시보드 뷰와 무관하게 유지)
 //
 // PiP·라이브 액티비티처럼 화면 밖 표시가 읽는 값은 여기 모아 둔다.
-// 차량 속도(BLE 샘플)와 폰 GPS 속도를 각각 받아, 최근 값 우선으로 보여 준다.
+// 차량 속도(BLE 샘플)와 폰 GPS 속도를 각각 받아, GPS를 우선으로 보여 준다
+// (2026-12-18 사용자 확정: "gps우선으로").
 // 단속 카메라는 카카오 안전운행(KakaoSafetyService.shared)을 우선하고
 // 없으면 OSM(SpeedCameraService.shared), 도로 제한속도는
 // SpeedLimitService.shared에서 PiP 타이머가 직접 읽는다.
@@ -36,13 +37,12 @@ final class DriveLiveState: ObservableObject {
         gpsUpdatedAt = Date()
     }
 
-    /// 표시할 속도. 차량 값이 5초 안에 있으면 차량, 아니면 10초 안의 GPS.
-    /// 둘 다 오래됐으면 nil(오래된 속도를 현재 속도처럼 보여 주지 않는다).
+    /// 표시할 속도 — **GPS 우선**(2026-12-18 확정).
+    /// 10초 안에 갱신된 폰 GPS 속도를 가장 먼저 쓰고, GPS가 없거나 10초를 넘겼을
+    /// 때만(터널·지하차도 등) 차량 BLE 속도를 대신 쓴다. 둘 다 오래됐으면 nil
+    /// (오래된 속도를 현재 속도처럼 보여 주지 않는다).
     var displaySpeedKmh: Double? {
         let now = Date()
-        if let vehicleSpeedKmh, now.timeIntervalSince(vehicleUpdatedAt) < 5 {
-            return vehicleSpeedKmh
-        }
         if let gpsSpeedKmh, now.timeIntervalSince(gpsUpdatedAt) < 10 {
             return gpsSpeedKmh
         }
@@ -383,6 +383,10 @@ final class PiPManager: NSObject, ObservableObject,
             sourceClock: CMClockGetHostTimeClock(),
             timebaseOut: &timebase)
         guard status == noErr, let timebase else { return nil }
+        // 타임베이스의 현재 시각을 호스트 클록과 맞춘다. 이걸 빼면 타임베이스가
+        // 0초에서 시작하는데 샘플 PTS는 호스트 클록(수만 초)이라, 레이어가
+        // "아직 올 때가 아닌 프레임"으로 보고 영원히 검게만 남는다.
+        CMTimebaseSetTime(timebase, time: CMClockGetTime(CMClockGetHostTimeClock()))
         CMTimebaseSetRate(timebase, rate: 1.0)
         return timebase
     }
@@ -451,6 +455,9 @@ final class PiPManager: NSObject, ObservableObject,
         let attrs: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            // 실기기 PiP는 하드웨어 합성 경로를 타므로 IOSurface 백킹이 없으면
+            // 픽셀을 못 받아 검은 화면만 나온다. (빈 딕셔너리 = 기본 IOSurface 속성)
+            kCVPixelBufferIOSurfacePropertiesKey: [String: Any](),
         ]
         guard CVPixelBufferCreate(kCFAllocatorDefault, width, height,
                                   kCVPixelFormatType_32BGRA,
@@ -483,7 +490,19 @@ final class PiPManager: NSObject, ObservableObject,
             formatDescription: formatDescription, sampleTiming: &timing,
             sampleBufferOut: &sampleBuffer) == noErr,
             let sampleBuffer else { return nil }
-        // PTS가 호스트 클록 현재 시각이고 타임베이스가 1배속이라 바로 표시된다.
+        // PTS가 호스트 클록 현재 시각이고 타임베이스도 같은 시각에서 1배속으로 흐르므로
+        // 바로 표시된다. 표시 시점을 OS에 맡기지 않고 즉시 그리도록 표시 속성을 단다.
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer,
+                                                                    createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0,
+           let raw = CFArrayGetValueAtIndex(attachments, 0) {
+            // 배열 안의 첨부 딕셔너리는 CFMutableDictionary라 그 자리에서 고쳐야 한다.
+            let attachment = unsafeBitCast(raw, to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                attachment,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
         return sampleBuffer
     }
 
