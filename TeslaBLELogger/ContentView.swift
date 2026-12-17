@@ -35,7 +35,6 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
-    @AppStorage(DriveSettingsKey.googlePlacesKey) private var googlePlacesKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
     #if canImport(ActivityKit)
     @ObservedObject private var liveActivity = LiveActivityManager.shared
@@ -255,17 +254,17 @@ struct SettingsView: View {
             Text("목적지 검색·경로 안내에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
                 .font(.system(size: 12))
                 .foregroundStyle(DriveTheme.textSecondary)
+            SecureField("Google Places API 키", text: $model.googlePlacesKey)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .driveField()
+            Text("목적지 검색에 함께 써요. 카카오 키와 같이 넣으면 두 결과를 합쳐 보여 주고, 키가 카카오 키만 있으면 카카오로만 찾습니다. Google Cloud에서 Places API (New)를 켠 키로, 목적지 전송 형식 진단 13(Google Place ID)에도 씁니다. 키는 이 폰에만 저장됩니다.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textSecondary)
             SecureField("카카오 네이티브 앱 키 (단속 안내용)", text: $model.kakaoNativeKey)
                 .autocorrectionDisabled()
                 .driveField()
             Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textSecondary)
-            SecureField("Google Places API 키 (진단 13용)", text: $googlePlacesKey)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .driveField()
-            Text("목적지 전송 형식 진단 13(Google Place ID)에만 써요. Google Cloud에서 Places API (New)를 켠 키를 넣으세요. 키는 이 폰에만 저장됩니다.")
                 .font(.system(size: 12))
                 .foregroundStyle(DriveTheme.textSecondary)
         }

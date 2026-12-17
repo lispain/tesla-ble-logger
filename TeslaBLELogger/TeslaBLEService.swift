@@ -420,11 +420,11 @@ final class TeslaBLEService {
 
     /// TesDrive 방식 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
     /// 기록 중이면 기존 연결을 쓰고, 아니면 일회성으로 연결해 보낸다.
-    func sendDestination(vin: String, place: DestinationPlace, variant: DestinationVariant) async throws {
+    func sendDestination(vin: String, place: DestinationPlace, variant: DestinationVariant,
+                         googlePlacesKey: String = "") async throws {
         var googlePlaceId: String?
         if variant.requiresGooglePlaceId {
-            let key = UserDefaults.standard.string(forKey: DriveSettingsKey.googlePlacesKey) ?? ""
-            googlePlaceId = try await GooglePlaceIDLookup.placeID(for: place, apiKey: key)
+            googlePlaceId = try await GooglePlaceIDLookup.placeID(for: place, apiKey: googlePlacesKey)
             log("Google Place ID 조회 완료: \(place.name)")
         }
         let payload = variant.payload(for: place, googlePlaceId: googlePlaceId)

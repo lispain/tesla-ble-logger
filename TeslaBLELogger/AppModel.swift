@@ -27,6 +27,14 @@ final class AppModel: ObservableObject {
             else { KeychainStore.save(Data(kakaoNativeKey.utf8), account: "kakao-native-key") }
         }
     }
+    /// 목적지 검색에 함께 쓰는 Google Places API (New) 키.
+    /// 카카오 REST 키와 같이 넣으면 두 검색 결과를 합쳐 보여 준다.
+    @Published var googlePlacesKey: String = "" {
+        didSet {
+            if googlePlacesKey.isEmpty { KeychainStore.delete(account: "google-places-key") }
+            else { KeychainStore.save(Data(googlePlacesKey.utf8), account: "google-places-key") }
+        }
+    }
     @Published var isSendingDestination = false
     @Published var destinationStatus = ""
     @Published var sendRecords: [SendRecord] = []
@@ -77,6 +85,14 @@ final class AppModel: ObservableObject {
         }
         if let data = KeychainStore.load(account: "kakao-native-key") {
             kakaoNativeKey = String(data: data, encoding: .utf8) ?? ""
+        }
+        if let data = KeychainStore.load(account: "google-places-key") {
+            googlePlacesKey = String(data: data, encoding: .utf8) ?? ""
+        } else if let legacy = UserDefaults.standard.string(forKey: DriveSettingsKey.googlePlacesKey),
+                  !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // 0.7.31까지 설정 화면이 UserDefaults에 두던 키를 Keychain으로 옮긴다.
+            googlePlacesKey = legacy
+            UserDefaults.standard.removeObject(forKey: DriveSettingsKey.googlePlacesKey)
         }
         legs = recorder.legs
         recorder.vehicleName = vehicleName
@@ -249,14 +265,10 @@ final class AppModel: ObservableObject {
         let near = locationManager.lastLocation.map {
             (lat: $0.coordinate.latitude, lon: $0.coordinate.longitude)
         }
-        do {
-            let places = try await KakaoPlaceSearch.search(keyword: keyword, apiKey: kakaoKey, near: near)
-            destinationStatus = "검색 결과 \(places.count)개"
-            return places
-        } catch {
-            destinationStatus = error.localizedDescription
-            return []
-        }
+        let result = await PlaceSearch.searchCombined(
+            keyword: keyword, kakaoKey: kakaoKey, googleKey: googlePlacesKey, near: near)
+        destinationStatus = result.status
+        return result.places
     }
 
     /// 주소 한 줄을 카카오 주소 검색으로 좌표로 바꾼다. 집/회사 설정에서 쓴다.
@@ -341,7 +353,8 @@ final class AppModel: ObservableObject {
         Task {
             do {
                 try await service.sendDestination(
-                    vin: vin, place: stop.place, variant: preferredDestinationVariant)
+                    vin: vin, place: stop.place, variant: preferredDestinationVariant,
+                    googlePlacesKey: googlePlacesKey)
                 recordSend(stop: stop, index: index, total: total)
                 #if canImport(ActivityKit)
                 LiveActivityManager.shared.start(destination: stop.place.name,
@@ -467,7 +480,8 @@ final class AppModel: ObservableObject {
         destinationStatus = "전송 중..."
         Task {
             do {
-                try await service.sendDestination(vin: vin, place: place, variant: variant)
+                try await service.sendDestination(vin: vin, place: place, variant: variant,
+                                                  googlePlacesKey: googlePlacesKey)
                 destinationStatus = "전송 완료. 차 화면에서 바로 경로가 설정되는지 확인하세요"
                 #if canImport(ActivityKit)
                 LiveActivityManager.shared.start(destination: place.name,

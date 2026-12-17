@@ -2,15 +2,50 @@ import Foundation
 import SwiftUI
 import CoreLocation
 
-/// Kakao Local 키워드 검색 결과 한 건.
+/// 검색 결과를 준 API. 예전에 저장한 전송 기록에는 이 값이 없어서 카카오로 읽는다.
+enum PlaceSource: String, Codable {
+    case kakao
+    case google
+
+    var label: String { self == .google ? "Google" : "Kakao" }
+}
+
+/// 목적지 검색 결과 한 건. 카카오·Google Places 어느 쪽에서 온 결과도 같은 형식으로 담는다.
 struct DestinationPlace: Identifiable, Equatable, Codable {
-    var id: String { "\(name)|\(latitude)|\(longitude)" }
     var name: String
     var roadAddress: String
     var lotAddress: String
     var latitude: Double
     var longitude: Double
+    /// 이 결과를 준 API. 저장된 기록과의 하위 호환을 위해 없으면 카카오로 본다.
+    var source: PlaceSource = .kakao
+
+    var id: String { "\(name)|\(latitude)|\(longitude)" }
     var address: String { roadAddress.isEmpty ? lotAddress : roadAddress }
+
+    init(name: String, roadAddress: String, lotAddress: String,
+         latitude: Double, longitude: Double, source: PlaceSource = .kakao) {
+        self.name = name
+        self.roadAddress = roadAddress
+        self.lotAddress = lotAddress
+        self.latitude = latitude
+        self.longitude = longitude
+        self.source = source
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case name, roadAddress, lotAddress, latitude, longitude, source
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decode(String.self, forKey: .name)
+        roadAddress = try container.decode(String.self, forKey: .roadAddress)
+        lotAddress = try container.decode(String.self, forKey: .lotAddress)
+        latitude = try container.decode(Double.self, forKey: .latitude)
+        longitude = try container.decode(Double.self, forKey: .longitude)
+        source = try container.decodeIfPresent(PlaceSource.self, forKey: .source) ?? .kakao
+    }
 }
 
 enum TripPurpose: String, Codable, CaseIterable {
@@ -234,6 +269,171 @@ enum KakaoPlaceSearch {
     }
 }
 
+/// Google Places API (New) 텍스트 검색.
+/// https://places.googleapis.com/v1/places:searchText 에 키워드를 보내고
+/// 이름·주소·좌표만 받는다(FieldMask로 필요한 필드만 요청해 호출량을 줄인다).
+enum GooglePlaceSearch {
+    private struct Response: Decodable {
+        struct DisplayName: Decodable { var text: String }
+        struct Location: Decodable {
+            var latitude: Double
+            var longitude: Double
+        }
+        struct Place: Decodable {
+            var id: String?
+            var displayName: DisplayName?
+            var formattedAddress: String?
+            var location: Location?
+        }
+        var places: [Place]?
+    }
+
+    static func search(keyword: String, apiKey: String,
+                       near: (lat: Double, lon: Double)?) async throws -> [DestinationPlace] {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            throw NSError(domain: "GooglePlaceSearch", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "설정에서 Google Places API 키를 먼저 넣어 주세요"])
+        }
+        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "X-Goog-Api-Key")
+        request.setValue("places.id,places.displayName,places.formattedAddress,places.location",
+                         forHTTPHeaderField: "X-Goog-FieldMask")
+        var body: [String: Any] = [
+            "textQuery": keyword,
+            "languageCode": "ko",
+            "regionCode": "KR",
+            "maxResultCount": 15,
+        ]
+        if let near {
+            let center: [String: Any] = ["latitude": near.lat, "longitude": near.lon]
+            body["locationBias"] = ["circle": ["center": center, "radius": 30000.0] as [String: Any]]
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw NSError(domain: "GooglePlaceSearch", code: -1,
+                          userInfo: [NSLocalizedDescriptionKey: "Google 검색 응답을 읽지 못했어요"])
+        }
+        guard http.statusCode == 200 else {
+            throw NSError(domain: "GooglePlaceSearch", code: http.statusCode,
+                          userInfo: [NSLocalizedDescriptionKey: "Google 검색 실패 (HTTP \(http.statusCode)). 키와 Places API (New) 사용 설정을 확인하세요"])
+        }
+        let decoded = try JSONDecoder().decode(Response.self, from: data)
+        return (decoded.places ?? []).compactMap { item in
+            guard let location = item.location,
+                  let name = item.displayName?.text, !name.isEmpty else { return nil }
+            let address = item.formattedAddress ?? ""
+            return DestinationPlace(name: name, roadAddress: address, lotAddress: "",
+                                    latitude: location.latitude, longitude: location.longitude,
+                                    source: .google)
+        }
+    }
+}
+
+/// 카카오·Google Places 결과를 합칠 때 쓰는 규칙.
+enum PlaceSearch {
+    /// 키가 있는 API로 검색한다. 둘 다 있으면 병렬로 보내 결과를 합치고,
+    /// 한쪽이 실패해도 다른 쪽 결과는 그대로 돌려준다.
+    static func searchCombined(keyword: String, kakaoKey: String, googleKey: String,
+                               near: (lat: Double, lon: Double)?) async -> (places: [DestinationPlace], status: String) {
+        let kakao = kakaoKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let google = googleKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !kakao.isEmpty || !google.isEmpty else {
+            return ([], "설정에서 카카오 REST 키나 Google Places API 키를 먼저 넣어 주세요")
+        }
+        if kakao.isEmpty {
+            do {
+                let places = try await GooglePlaceSearch.search(keyword: keyword, apiKey: google, near: near)
+                return (places, "Google 검색 결과 \(places.count)개")
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }
+        if google.isEmpty {
+            do {
+                let places = try await KakaoPlaceSearch.search(keyword: keyword, apiKey: kakao, near: near)
+                return (places, "검색 결과 \(places.count)개")
+            } catch {
+                return ([], error.localizedDescription)
+            }
+        }
+
+        async let kakaoTask = KakaoPlaceSearch.search(keyword: keyword, apiKey: kakao, near: near)
+        async let googleTask = GooglePlaceSearch.search(keyword: keyword, apiKey: google, near: near)
+        var kakaoPlaces: [DestinationPlace]?
+        var googlePlaces: [DestinationPlace]?
+        var kakaoError: Error?
+        var googleError: Error?
+        do { kakaoPlaces = try await kakaoTask } catch { kakaoError = error }
+        do { googlePlaces = try await googleTask } catch { googleError = error }
+
+        // 카카오 순서를 먼저 두고, 카카오에 없는 Google 결과만 뒤에 붙인다.
+        var merged: [DestinationPlace] = []
+        for place in kakaoPlaces ?? [] where !merged.contains(where: { isDuplicate(place, $0) }) {
+            merged.append(place)
+        }
+        for place in googlePlaces ?? [] where !merged.contains(where: { isDuplicate(place, $0) }) {
+            merged.append(place)
+        }
+        let places = Array(ranked(merged, keyword: keyword).prefix(30))
+
+        var status = "검색 결과 \(places.count)개"
+        let kakaoCount = kakaoPlaces?.count ?? 0
+        let googleCount = googlePlaces?.count ?? 0
+        if kakaoError == nil && googleError == nil {
+            status += " (카카오 \(kakaoCount) · Google \(googleCount))"
+        } else if let googleError {
+            status += " · Google 검색 실패: \(googleError.localizedDescription)"
+        } else if let kakaoError {
+            status += " · 카카오 검색 실패: \(kakaoError.localizedDescription)"
+        }
+        return (places, status)
+    }
+
+    /// 같은 장소가 두 API에서 모두 왔으면 하나로 묶는다.
+    /// 이름이 같거나 한쪽이 다른 쪽을 품고 있으면서 120m 안이면 같은 곳으로 본다.
+    static func isDuplicate(_ a: DestinationPlace, _ b: DestinationPlace) -> Bool {
+        let meters = GeoMath.distanceM(lat1: a.latitude, lon1: a.longitude,
+                                       lat2: b.latitude, lon2: b.longitude)
+        guard meters <= 120 else { return false }
+        let nameA = compact(a.name)
+        let nameB = compact(b.name)
+        if nameA.isEmpty || nameB.isEmpty { return meters <= 30 }
+        return nameA == nameB || nameA.contains(nameB) || nameB.contains(nameA)
+    }
+
+    /// 일치도순: 이름 정확 일치 > 검색어로 시작 > 이름에 포함 > 주소만 매칭.
+    /// 같은 등급에서는 짧은 이름 우선, 그 다음 원래 순서(카카오 먼저)를 지킨다.
+    static func ranked(_ places: [DestinationPlace], keyword: String) -> [DestinationPlace] {
+        let query = compact(keyword)
+        func rank(_ place: DestinationPlace) -> Int {
+            let name = compact(place.name)
+            if name == query { return 0 }
+            if name.hasPrefix(query) { return 1 }
+            if name.contains(query) { return 2 }
+            let address = compact(place.roadAddress + place.lotAddress)
+            if address.contains(query) { return 3 }
+            return 4
+        }
+        return places.enumerated().sorted { a, b in
+            let ra = rank(a.element), rb = rank(b.element)
+            if ra != rb { return ra < rb }
+            if a.element.name.count != b.element.name.count {
+                return a.element.name.count < b.element.name.count
+            }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
+
+    private static func compact(_ text: String) -> String {
+        text.replacingOccurrences(of: " ", with: "").lowercased()
+    }
+}
+
 /// CarServer.Action protobuf를 직접 인코딩한다.
 /// vendored proto에는 내비게이션 필드가 없어서 wire format으로 만든다.
 /// - VehicleAction.navigationRequest = field 21
@@ -396,6 +596,7 @@ struct DestinationView: View {
     @State private var showSettings = false
     @State private var showSearchResults = false
     @State private var editingKakaoKey = false
+    @State private var editingGoogleKey = false
     @State private var showDiagnosis = false
     @State private var testVariant: TeslaBLEService.DestinationVariant?
     @State private var scrollRequest: String?
@@ -417,9 +618,13 @@ struct DestinationView: View {
         return parts.joined(separator: " → ")
     }
 
+    private var hasSearchKey: Bool {
+        !model.kakaoKey.isEmpty || !model.googlePlacesKey.isEmpty
+    }
+
     private var searchEnabled: Bool {
         !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !model.kakaoKey.isEmpty && !searching
+            && hasSearchKey && !searching
     }
 
     private var homeSubtitle: String {
@@ -572,8 +777,8 @@ struct DestinationView: View {
                 .buttonStyle(.plain)
                 .disabled(!searchEnabled)
             }
-            if model.kakaoKey.isEmpty {
-                Text("설정에서 카카오 REST 키를 먼저 넣어 주세요")
+            if !hasSearchKey {
+                Text("설정에서 카카오 REST 키나 Google Places 키를 먼저 넣어 주세요")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             }
@@ -603,7 +808,7 @@ struct DestinationView: View {
 
     private func runSearch() {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !model.kakaoKey.isEmpty, !searching else { return }
+        guard !trimmed.isEmpty, hasSearchKey, !searching else { return }
         searchFocused = false
         searching = true
         Task {
@@ -866,10 +1071,19 @@ struct DestinationView: View {
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(Color.white)
                     .lineLimit(1)
-                Text(place.address)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.6))
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(place.source.label)
+                        .font(.system(size: 9, weight: .heavy))
+                        .foregroundStyle(place.source == .google ? DriveTheme.blue : DriveTheme.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background((place.source == .google ? DriveTheme.blue : DriveTheme.orange).opacity(0.16))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    Text(place.address)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.white.opacity(0.6))
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 6)
             if let distance = model.distanceText(to: place) {
@@ -1089,9 +1303,9 @@ struct DestinationView: View {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) { showSettings.toggle() }
             } label: {
-                DriveDisclosureRow(title: "집/회사 · 카카오 키",
-                                   subtitle: model.kakaoKey.isEmpty
-                                    ? "카카오 REST 키를 넣어야 검색이 돼요"
+                DriveDisclosureRow(title: "집/회사 · 검색 키",
+                                   subtitle: !hasSearchKey
+                                    ? "카카오 REST 키나 Google Places 키를 넣어야 검색이 돼요"
                                     : "주소와 키는 이 폰에만 저장돼요",
                                    isExpanded: showSettings)
             }
@@ -1119,6 +1333,32 @@ struct DestinationView: View {
                             .buttonStyle(.plain)
                     }
                 }
+                DriveHairline()
+                // Google Places 키. 카카오 키와 같이 넣으면 두 검색 결과를 합쳐 보여 준다.
+                if model.googlePlacesKey.isEmpty || editingGoogleKey {
+                    SecureField("Google Places API 키", text: $model.googlePlacesKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .driveField()
+                    Text("Google Cloud에서 Places API (New)를 켠 키를 넣으세요. 카카오 키와 같이 넣으면 두 결과를 합쳐 보여 줍니다. 키는 이 폰에만 저장됩니다.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    if editingGoogleKey && !model.googlePlacesKey.isEmpty {
+                        DriveTextButton(title: "입력 완료") { editingGoogleKey = false }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        Text("Google 키 입력됨")
+                            .font(.system(size: 13))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                        Spacer(minLength: 8)
+                        Button("키 변경") { editingGoogleKey = true }
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DriveTheme.blue)
+                            .buttonStyle(.plain)
+                    }
+                }
+                DriveHairline()
                 PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
                                 latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
                 DriveHairline()

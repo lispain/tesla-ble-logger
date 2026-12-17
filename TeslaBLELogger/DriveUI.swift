@@ -42,7 +42,8 @@ enum DriveSettingsKey {
     static let googleDriveAutoBackup = "settings.googleDriveAutoBackup"
     /// 공공데이터포털 인증키 (휴게소 충전기 조회). 비어 있으면 커넥터 아이콘만 보여 준다.
     static let dataGoKrKey = "settings.dataGoKrKey"
-    /// Google Places API 키 (진단 13 Place ID 조회용). 비어 있으면 진단 13은 쓸 수 없다.
+    /// Google Places API 키의 옛 저장 자리(UserDefaults). 0.7.32부터는 Keychain에
+    /// 두고(`AppModel.googlePlacesKey`), 앱을 열 때 여기 남은 값을 한 번 옮긴다.
     static let googlePlacesKey = "settings.googlePlacesKey"
     /// 앱을 열거나 포그라운드로 올라올 때 VIN이 있으면 알아서 연결·기록 시작.
     /// 단축어(drivelog://start)는 이 설정과 상관없이 항상 시작한다.
