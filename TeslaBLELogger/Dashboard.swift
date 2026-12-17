@@ -659,7 +659,7 @@ struct DashboardView: View {
         let countColor: Color = {
             guard let available else { return DriveTheme.textSecondary }
             if available <= 0 { return DriveTheme.red }
-            if available <= 2 { return DriveTheme.yellow }
+            if available <= 2 { return DriveTheme.orange }
             return DriveTheme.green
         }()
         return VStack(spacing: 3) {
