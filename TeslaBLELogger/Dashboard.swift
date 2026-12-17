@@ -411,7 +411,8 @@ struct DashboardView: View {
             updateGuidanceExpiry(sample: sample)
             if let lat = sample.latitude, let lon = sample.longitude {
                 // 카카오 단속·제한속도·OSM 카메라는 AppModel.onSample이 구동한다.
-                if let destination = latestDestination(),
+                // 차가 다른 목적지를 들고 있으면 guidedDestination이 nil을 돌려준다(정리).
+                if let destination = guidedDestination(sample: sample),
                    guidanceExpiredGroupId != destination.groupId.uuidString,
                    resumePrompt == nil {
                     routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
@@ -1282,6 +1283,13 @@ struct DashboardView: View {
         let destination = latestDestination()
         // 연결 직후 첫 샘플에서도 밤사이 안내가 되살아나지 않게 먼저 정리한다.
         expireStaleGuidanceIfNeeded(now: sample.date, gear: sample.gear)
+        // 차가 들고 있는 목적지와 앱이 안내할 목적지가 명백히 다르면 앱 안내를 바로 정리한다.
+        // (차에서 직접 다른 곳을 찍었거나, 어젯밤 테스트 기록이 최신 기록으로 남아 있을 때)
+        if sample.gear.isDriving, carDestinationIsSet(sample), let destination,
+           sample.date.timeIntervalSince(destination.sentAt) >= Self.guidanceSwitchGrace,
+           !destinationMatches(car: sample.routeDestination ?? "", record: destination) {
+            clearMismatchedGuidance(destination)
+        }
         if sample.gear == .park {
             if guidanceParkedAt == 0 { guidanceParkedAt = sample.date.timeIntervalSince1970 }
             if sample.date.timeIntervalSince1970 - guidanceParkedAt >= 300,
@@ -1314,6 +1322,91 @@ struct DashboardView: View {
         return model.sendRecords
             .filter { $0.groupId == latest.groupId }
             .max { $0.stopIndex < $1.stopIndex }
+    }
+
+    /// 목적지를 보낸 직후에는 차의 routeDestination이 아직 이전 값일 수 있어
+    /// 이 시간 동안은 불일치로 지우지 않는다.
+    private static let guidanceSwitchGrace: TimeInterval = 30
+
+    /// 앱이 지금 안내해도 되는 목적지. 차가 다른 목적지를 들고 있으면 nil을 돌려준다.
+    /// 차에서 직접 다른 곳을 찍었거나 이전 테스트 기록이 남아 있을 때
+    /// 오래된 기록으로 엉뚱한 경로를 안내하는 것을 막는다.
+    private func guidedDestination(sample: VehicleSample?) -> SendRecord? {
+        guard let destination = latestDestination() else { return nil }
+        guard let sample, carDestinationIsSet(sample) else { return destination }
+        guard sample.date.timeIntervalSince(destination.sentAt) >= Self.guidanceSwitchGrace else {
+            return destination
+        }
+        return destinationMatches(car: sample.routeDestination ?? "", record: destination)
+            ? destination : nil
+    }
+
+    /// 차 목적지와 앱 안내 목적지가 다를 때 앱 안내만 조용히 정리한다.
+    /// 실패로 만료 처리하지 않고(guidanceExpiredGroupId를 건드리지 않는다) '이어서 안내할까요?'도
+    /// 띄우지 않는다. 나중에 차에서 같은 목적지를 다시 잡으면 그대로 이어서 안내한다.
+    private func clearMismatchedGuidance(_ destination: SendRecord) {
+        routePanelExpanded = false
+        resumePrompt = nil
+        guidanceParkedAt = 0
+        if routeGuide.guide != nil || guidanceGroupId == destination.groupId.uuidString {
+            routeGuide.clear()
+        }
+        #if canImport(ActivityKit)
+        // 앱 안내가 틀렸으므로 잠금화면 목적지·안내 문구도 같이 지운다.
+        liveActivity.clearDestination()
+        #endif
+    }
+
+    /// 차가 알려 주는 목적지 문자열과 앱이 안내할 목적지가 같은 곳을 가리키는지 느슨하게 본다.
+    ///
+    /// 차는 "회사"처럼 짧은 이름을 주고, 앱은 검색 결과의 정식 이름("발산역 5호선")을 갖는다.
+    /// 그래서 공백·괄호·가운뎃점 같은 표기 차이를 걷어 낸 뒤 이름·도로명·지번 주소를 대조하고,
+    /// 이름의 두 글자 이상 단어가 겹쳐도 같은 곳으로 본다. (차가 주소 형태로 줄 때 대비)
+    private func destinationMatches(car rawCar: String, record: SendRecord) -> Bool {
+        let car = Self.normalizedPlaceName(rawCar)
+        // 차가 아무것도 주지 않으면 판단하지 않는다(기존 상동 유지).
+        guard !car.isEmpty else { return true }
+        let candidates = [record.placeName, record.roadAddress, record.lotAddress, record.clientName]
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let normalized = candidates.map(Self.normalizedPlaceName).filter { !$0.isEmpty }
+        for text in normalized where text == car || text.contains(car) || car.contains(text) {
+            return true
+        }
+        // 차가 "서울 강서구 공항대로 지하 267" 같은 주소를 줄 때를 위해
+        // 이름·주소의 의미 있는 단어도 본다(주소 단어는 네 글자 이상만 — '서울·강서구' 같은
+        // 행정구역 단어로 엉뚱하게 맞아 떨어지지 않게).
+        let carTokens = Self.placeTokens(rawCar)
+        let nameWords = [record.placeName, record.clientName]
+            .flatMap { Self.placeTokens($0) }
+        let addressWords = [record.roadAddress, record.lotAddress]
+            .flatMap { Self.placeTokens($0) }
+            .filter { $0.count >= 4 }
+        for token in carTokens {
+            if nameWords.contains(where: { $0.contains(token) || token.contains($0) }) { return true }
+            if addressWords.contains(where: { $0.contains(token) || token.contains($0) }) { return true }
+        }
+        return false
+    }
+
+    /// 표기 차이를 걷어 낸 목적지 이름. 괄호 안은 지우고 공백·가운뎃점·마침표를 없앤다.
+    private static func normalizedPlaceName(_ text: String) -> String {
+        var result = ""
+        var depth = 0
+        for ch in text.lowercased() {
+            if ch == "(" || ch == "[" || ch == "{" { depth += 1; continue }
+            if ch == ")" || ch == "]" || ch == "}" { depth = max(0, depth - 1); continue }
+            if depth > 0 { continue }
+            if ch.isWhitespace || "·.,-/\\'".contains(ch) { continue }
+            result.append(ch)
+        }
+        return result
+    }
+
+    /// 띄어쓰기·구두점으로 나눈 두 글자 이상 단어.
+    private static func placeTokens(_ text: String) -> [String] {
+        text.split(whereSeparator: { $0.isWhitespace || "·,./()[]{}\"'".contains($0) })
+            .map(String.init)
+            .filter { $0.count >= 2 }
     }
 
     /// 차량이 지금 목적지를 들고 있는지. 비어 있는 문자열은 없는 것으로 본다.
