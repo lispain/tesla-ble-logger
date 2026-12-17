@@ -72,8 +72,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lispain.teslablelogger
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.7.38"
-        CURRENT_PROJECT_VERSION: "67"
+        MARKETING_VERSION: "0.7.39"
+        CURRENT_PROJECT_VERSION: "68"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   DriveLogWidget:
     type: app-extension
@@ -95,8 +95,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lispain.teslablelogger.widget
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.7.38"
-        CURRENT_PROJECT_VERSION: "67"
+        MARKETING_VERSION: "0.7.39"
+        CURRENT_PROJECT_VERSION: "68"
 schemes:
   TeslaBLELogger:
     build:

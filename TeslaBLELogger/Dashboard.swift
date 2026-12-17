@@ -854,6 +854,10 @@ struct DashboardView: View {
                 Group {
                     if let camera = activeCamera {
                         // 단속 중: 확정 아이콘(일반/구간 + 남은 거리 배지).
+                        // 위쪽 단속 카드는 두지 않고 속도 게이지 오른쪽 아래에만 표시한다.
+                        // 확정값(2026-12-17, 미리보기 기준 지름 60·right 12·bottom 18):
+                        // 일반 크기 157%·가로 +7·세로 0 → 지름 94.2, trailing 5, bottom 18
+                        // 구간 크기 138%·가로 +8·세로 0 → 지름 82.8, trailing 4, bottom 18
                         CameraAlertIcon(
                             limitKmh: camera.limitKmh ?? limitSignKmh,
                             distanceM: camera.isSection
@@ -861,14 +865,16 @@ struct DashboardView: View {
                                 : camera.distanceM,
                             isSection: camera.isSection,
                             sectionAvgSpeedKmh: camera.sectionAvgSpeedKmh,
-                            diameter: 88)
+                            diameter: camera.isSection ? 82.8 : 94.2)
+                            .padding(.trailing, camera.isSection ? 4 : 5)
+                            .padding(.bottom, 18)
                     } else if let limit = limitSignKmh {
-                        // 단속이 아닐 때는 도로 제한속도 표지판만.
+                        // 단속이 아닐 때는 도로 제한속도 표지판만(기존 크기·위치 유지).
                         CameraAlertIcon(limitKmh: limit, diameter: 100)
+                            .padding(.trailing, 2).padding(.bottom, 2)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                .padding(.trailing, 2).padding(.bottom, 2)
             }
         }
         .aspectRatio(1, contentMode: .fit)
