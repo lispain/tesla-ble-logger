@@ -71,6 +71,13 @@ struct LogbookLeg: Identifiable, Codable, Equatable {
         let name = LogbookStore.normalizedPlaceName(fromName)
         return name == "집:방화동" || name == "사무실"
     }
+    /// 차계부 계산에서 거래처로 볼지. 화면의 거래처/단순 경유 선택은
+    /// isClient가 nil이어도 '거래처'로 표시되므로(clientBinding 기본값),
+    /// 업무용·포함 구간의 nil은 거래처로 계산해야 표시와 결과가 일치한다.
+    /// 단순 경유로 명시한 false만 거래처에서 뺀다.
+    var isClientForLogbook: Bool {
+        isClient ?? (purpose == .business && included)
+    }
     /// 거래처로 볼 장소 이름. 집/회사로 돌아오는 구간은 출발지가 거래처이고
     /// 집/회사는 최종도착지다. 그 외 구간은 도착지가 거래처다.
     var clientPlaceName: String {
@@ -128,12 +135,13 @@ final class LogbookStore: ObservableObject {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         stateURL = documents.appendingPathComponent("logbook-state.json")
         load()
+        let migrated = migrateStoredData()
         seedBundledBaseIfNeeded()
         seedWorkbookRowsIfNeeded()
         // 앱 시작 시 기존 구간 기준으로 외근 기록을 재계산·병합한다.
         // 수동으로 넣은 출발지·거래처명은 보존하고, 비어 있는
         // 최종도착지·거리만 채운다(예: 수동 초안에 집 복귀 구간이 붙은 경우).
-        if autoRegisterAll() { save() }
+        if migrated || autoRegisterAll() { save() }
     }
 
     /// 앱에 함께 넣은 2026-12 베이스 CSV를 한 번만 반영한다.
@@ -215,6 +223,72 @@ final class LogbookStore: ObservableObject {
               let state = try? JSONDecoder().decode(LogbookState.self, from: data) else { return }
         legs = state.legs
         dayLogs = state.dayLogs
+    }
+
+    /// 예전 버전이 저장한 데이터를 현재 규칙으로 바로잡는다.
+    /// - 업체명/거래처명에 집:방화동·사무실이 잘못 들어간 구간은 출발지로 교체
+    /// - 업무용·포함인데 거래처 여부가 nil인 구간은 화면 표시(거래처)와 맞춰 true로 확정
+    /// - 같은 날짜 외근 기록이 중복 저장돼 있으면 한 행으로 병합(빈 칸 채우기)
+    /// 반환값은 바뀐 게 있는지 여부.
+    @discardableResult
+    private func migrateStoredData() -> Bool {
+        var changed = false
+        for index in legs.indices {
+            var leg = legs[index]
+            let from = Self.normalizedPlaceName(leg.fromName)
+            let to = Self.normalizedPlaceName(leg.toName)
+            if from != leg.fromName { leg.fromName = from; changed = true }
+            if to != leg.toName { leg.toName = to; changed = true }
+            if leg.purpose == .business, leg.included, leg.isClient == nil {
+                leg.isClient = true
+                changed = true
+            }
+            if leg.isClient == true {
+                let fixed = leg.clientPlaceName
+                if fixed != leg.clientName {
+                    leg.clientName = fixed
+                    changed = true
+                }
+            }
+            legs[index] = leg
+        }
+        // 날짜별 외근 기록 중복 제거: 수동/확정 행을 기준으로 빈 칸만 채운다.
+        var byDate: [String: DayLog] = [:]
+        var order: [String] = []
+        for dayLog in dayLogs {
+            guard var base = byDate[dayLog.dateKey] else {
+                byDate[dayLog.dateKey] = dayLog
+                order.append(dayLog.dateKey)
+                continue
+            }
+            changed = true
+            // 수동 입력·확정된 행의 이름이 우선이다.
+            let preferNew = (dayLog.userEdited || dayLog.confirmed)
+                && !(base.userEdited || base.confirmed)
+            if preferNew {
+                var swapped = dayLog
+                swapped.id = base.id
+                base = swapped
+            }
+            if base.departure.trimmingCharacters(in: .whitespaces).isEmpty {
+                base.departure = dayLog.departure
+            }
+            if base.clients.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+                base.clients = dayLog.clients
+            }
+            if base.clientKm == nil { base.clientKm = dayLog.clientKm }
+            if base.destName.trimmingCharacters(in: .whitespaces).isEmpty {
+                base.destName = dayLog.destName
+            }
+            if base.destKm == nil { base.destKm = dayLog.destKm }
+            base.confirmed = base.confirmed || dayLog.confirmed
+            base.userEdited = base.userEdited || dayLog.userEdited
+            byDate[dayLog.dateKey] = base
+        }
+        if changed {
+            dayLogs = order.compactMap { byDate[$0] }.sorted { $0.dateKey < $1.dateKey }
+        }
+        return changed
     }
 
     func save() {
@@ -415,7 +489,7 @@ final class LogbookStore: ObservableObject {
         // 집/회사로 돌아오는 거래처 구간도 거래처로 센다(거래처는 출발지).
         // 집/회사에서 집/회사로 가는 구간만 거래처가 될 수 없다.
         let clientLegs = dayLegs.filter {
-            $0.isClient == true && !($0.isHomeOrCompanyArrival && $0.isHomeOrCompanyDeparture)
+            $0.isClientForLogbook && !($0.isHomeOrCompanyArrival && $0.isHomeOrCompanyDeparture)
         }
         guard let firstClient = clientLegs.first else { return nil }
 
@@ -464,7 +538,9 @@ final class LogbookStore: ObservableObject {
     /// 반환값은 실제로 바뀐 게 있는지 여부.
     @discardableResult
     func autoRegister(dateKey: String) -> Bool {
-        guard let proposed = proposeDayLog(dateKey: dateKey) else { return false }
+        guard let proposed = proposeDayLog(dateKey: dateKey) else {
+            return mergeReturnHomeLeg(dateKey: dateKey)
+        }
         if let index = dayLogs.firstIndex(where: { $0.dateKey == dateKey }) {
             let existing = dayLogs[index]
             guard existing.userEdited || existing.confirmed else {
@@ -506,11 +582,57 @@ final class LogbookStore: ObservableObject {
         return true
     }
 
+    /// proposeDayLog가 거래처 구간을 못 찾아 행을 못 만드는 경우의 마지막 병합.
+    /// 이미 있는 외근 기록(수동 초안 등)에, 그날 업무용·포함 구간 중
+    /// 집/회사로 돌아온 구간이 있으면 최종도착지·도착지주행거리를 채운다.
+    /// 거래처 분류가 어긋나 있어도 수동 초안이 집 복귀를 반영하게 하기 위함이다.
+    private func mergeReturnHomeLeg(dateKey: String) -> Bool {
+        guard let index = dayLogs.firstIndex(where: { $0.dateKey == dateKey }) else {
+            return false
+        }
+        let dayLegs = effectiveLegs(legs.filter { $0.dateKey == dateKey })
+            .filter { $0.purpose == .business && $0.included }
+        guard let returnLeg = dayLegs.last(where: {
+            $0.isHomeOrCompanyArrival && !$0.isHomeOrCompanyDeparture
+        }) else { return false }
+        let existing = dayLogs[index]
+        var merged = existing
+        if merged.destName.trimmingCharacters(in: .whitespaces).isEmpty || !merged.confirmed {
+            merged.destName = Self.normalizedPlaceName(returnLeg.toName)
+        }
+        if merged.destKm == nil || !merged.confirmed {
+            merged.destKm = Int(returnLeg.distanceKm.rounded())
+        }
+        if merged.clients.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            merged.clients = [returnLeg.clientPlaceName]
+        }
+        guard merged != existing else { return false }
+        dayLogs[index] = merged
+        dayLogs.sort { $0.dateKey < $1.dateKey }
+        return true
+    }
+
+    private var isReconciling = false
+
+    /// 모든 날짜의 외근 기록을 구간 기준으로 다시 맞춘다.
+    /// 구간 날짜뿐 아니라 외근 기록만 있는 날짜도 포함하고,
+    /// 바뀐 게 있으면 저장과 백업 알림까지 여기서 끝낸다.
+    /// (호출부가 저장을 빠뜨려 병합 결과가 사라지는 경로를 막는다.)
     @discardableResult
     func autoRegisterAll() -> Bool {
-        let dates = Set(legs.map(\.dateKey))
+        guard !isReconciling else { return false }
+        isReconciling = true
+        defer { isReconciling = false }
+        let dates = Set(legs.map(\.dateKey)).union(dayLogs.map(\.dateKey))
         var changed = false
-        for dateKey in dates { changed = autoRegister(dateKey: dateKey) || changed }
+        for dateKey in dates.sorted() {
+            changed = autoRegister(dateKey: dateKey) || changed
+        }
+        if changed {
+            save()
+            statusText = "외근 기록을 주행 구간 기준으로 업데이트했어요"
+            onMutate?(nil)
+        }
         return changed
     }
 
@@ -884,6 +1006,7 @@ struct LogbookView: View {
     private func refresh() {
         let added = store.sync(appLegs: model.legs, sends: model.sendRecords,
                                home: model.homePlace, company: model.companyPlace)
+        store.autoRegisterAll()
         if added > 0 {
             store.statusText = "새 구간 \(added)개를 가져왔어요"
         }
@@ -1111,7 +1234,7 @@ struct LogbookView: View {
         var parts = ["\(clockText(leg.startAt)) 출발", "\(clockText(leg.endAt)) 도착"]
         switch leg.purpose {
         case .business:
-            if leg.isClient == true {
+            if leg.isClientForLogbook {
                 let name = leg.clientPlaceName
                 parts.append(name.isEmpty ? "거래처" : "거래처 \(name)")
             } else if leg.isHomeOrCompanyArrival {
@@ -1498,6 +1621,11 @@ struct LogbookView: View {
         Binding(get: { leg.purpose }, set: { newValue in
             var edited = leg
             edited.purpose = newValue
+            // 업무용으로 바꾸면 화면에 '거래처'로 표시되는 기본값을 실제 저장값으로도 확정한다.
+            if newValue == .business, edited.isClient == nil {
+                edited.isClient = true
+                edited.clientName = edited.clientPlaceName
+            }
             store.updateLeg(edited)
         })
     }

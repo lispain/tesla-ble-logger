@@ -616,6 +616,8 @@ final class AppModel: ObservableObject {
         if let last = lastLaunchBackupAt, Date().timeIntervalSince(last) < 600 { return }
         lastLaunchBackupAt = Date()
         syncLogbookFromRecorder()
+        // 백업 전에 외근 기록 병합을 한 번 더 보장한다(수동 초안 + 집 복귀 구간 등).
+        logbook.autoRegisterAll()
         for ym in backupMonths() {
             enqueueBackup(year: ym.year, month: ym.month, reason: "앱 시작")
         }
