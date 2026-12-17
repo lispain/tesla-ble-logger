@@ -26,10 +26,27 @@ struct ChargerCount: Equatable {
     var isAvailable: Bool { (available ?? 0) > 0 }
 }
 
+/// 휴게소 한 곳 안의 운영사(브랜드) 하나가 가진 충전기 기수.
+/// 한 줄에 브랜드명과 NACS·DC콤보 타일을 나란히 그린다. 표시 순서는 NACS → DC콤보 고정.
+struct RestAreaBrandChargers: Equatable, Identifiable {
+    var brand: String
+    var nacs: ChargerCount?
+    var combo: ChargerCount?
+
+    var id: String { brand }
+
+    /// 이 브랜드가 가진 충전기 총 기수 (NACS + DC콤보).
+    var total: Int { (nacs?.total ?? 0) + (combo?.total ?? 0) }
+    var hasNACS: Bool { nacs != nil }
+    var hasAnyConnector: Bool { nacs != nil || combo != nil }
+}
+
 /// 휴게소 한 곳의 충전기 요약.
 struct RestAreaChargers: Equatable {
     var nacs: ChargerCount?
     var combo: ChargerCount?
+    /// 운영사별 기수. 브랜드를 못 받았거나 예전 캐시면 비어 있다.
+    var brands: [RestAreaBrandChargers] = []
     /// 공공데이터 충전기 목록을 받아 이 휴게소와 매칭까지 끝냈는지.
     var dataAvailable = false
     var updatedAt: Date?
@@ -91,6 +108,9 @@ private struct ChargerUnit: Codable {
     var chgerId: String
     var chgerType: Int
     var stat: Int
+    /// 정리된 운영사 표시명("워터", "한전", "SK일렉링크" …). 모르면 빈 문자열.
+    /// 예전 캐시에는 이 값이 없어 nil로 읽힌다 — 그런 캐시는 버리고 새로 조회한다.
+    var brand: String? = nil
 }
 
 private struct ChargerStation: Codable {
@@ -462,8 +482,50 @@ final class HighwayRestService {
         return RestAreaChargers(
             nacs: Self.count(units, types: nacsChargerTypes),
             combo: Self.count(units, types: comboChargerTypes),
+            brands: Self.brandChargers(units),
             dataAvailable: true,
             updatedAt: stationsFetchedAt)
+    }
+
+    /// 충전기를 운영사별로 묶어 화면용 목록으로 만든다.
+    /// 정렬: NACS가 있는 브랜드 먼저 → 총 기수 많은 순 → 이름순.
+    nonisolated private static func brandChargers(_ units: [ChargerUnit]) -> [RestAreaBrandChargers] {
+        var buckets: [String: [ChargerUnit]] = [:]
+        var order: [String] = []
+        for unit in units {
+            let name = (unit.brand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = name.isEmpty ? "운영사 미확인" : name
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(unit)
+        }
+        var result: [RestAreaBrandChargers] = []
+        for key in order {
+            guard let group = buckets[key] else { continue }
+            let nacs = count(group, types: nacsChargerTypes)
+            let combo = count(group, types: comboChargerTypes)
+            guard nacs != nil || combo != nil else { continue }
+            result.append(RestAreaBrandChargers(brand: key, nacs: nacs, combo: combo))
+        }
+        result.sort { lhs, rhs in
+            if lhs.hasNACS != rhs.hasNACS { return lhs.hasNACS }
+            if lhs.total != rhs.total { return lhs.total > rhs.total }
+            return lhs.brand.localizedStandardCompare(rhs.brand) == .orderedAscending
+        }
+        return result
+    }
+
+    /// 공공데이터 응답의 운영사 필드(bnm·busiNm·busiId)를 화면에 쓰는 짧은 이름으로 정리한다.
+    /// 브라이트에너지파트너스는 "워터", 기후에너지환경부는 "환경부", 한국전력공사는 "한전".
+    nonisolated static func brandName(bnm: String?, busiNm: String?, busiId: String?) -> String {
+        let name = (bnm ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let busi = (busiNm ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = (busiId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if id == "BE" || name.contains("브라이트에너지") || busi.contains("브라이트에너지") { return "워터" }
+        if id == "ME" || name.contains("환경부") || busi.contains("환경부") { return "환경부" }
+        if id == "KP" || name.contains("한국전력") || busi.contains("한국전력") { return "한전" }
+        if !name.isEmpty { return name }
+        if !busi.isEmpty { return busi }
+        return ""
     }
 
     nonisolated private static func count(_ units: [ChargerUnit], types: Set<Int>) -> ChargerCount? {
@@ -644,17 +706,21 @@ final class HighwayRestService {
             let type = Int(row["chgerType"] ?? "") ?? 0
             let stat = Int(row["stat"] ?? "") ?? 9
             let chgerId = row["chgerId"] ?? ""
+            // 운영사: bnm(기관명) 우선, 없으면 busiNm(사업자명). busiId는 위 세 곳의 약어.
+            let brand = brandName(bnm: row["bnm"], busiNm: row["busiNm"], busiId: row["busiId"])
             var station = byId[statId] ?? ChargerStation(statId: statId, name: name,
                                                          lat: lat, lon: lon, chargers: [])
-            station.chargers.append(ChargerUnit(chgerId: chgerId, chgerType: type, stat: stat))
+            station.chargers.append(ChargerUnit(chgerId: chgerId, chgerType: type, stat: stat,
+                                                brand: brand))
             byId[statId] = station
         }
         return Array(byId.values)
     }
 
+    /// 캐시 파일 이름. 브랜드 필드가 붙은 0.7.38부터 v2로 올려, 예전 파일과 섞이지 않게 한다.
     private static var cacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("highway-rest-chargers.json")
+            .appendingPathComponent("highway-rest-chargers-v2.json")
     }
 
     private func saveStationCache() {
@@ -669,6 +735,11 @@ final class HighwayRestService {
         cacheLoaded = true
         guard let url = Self.cacheURL, let data = try? Data(contentsOf: url),
               let payload = try? JSONDecoder().decode(CachedStations.self, from: data) else { return }
+        // 브랜드 정보가 빈 예전 캐시면 쓰지 않고, 다음 조회에서 새로 받아 채운다.
+        let hasBrands = payload.stations.allSatisfy { station in
+            !station.chargers.isEmpty && station.chargers.allSatisfy { $0.brand != nil }
+        }
+        guard hasBrands else { return }
         stations = payload.stations
         stationsFetchedAt = payload.savedAt
     }
