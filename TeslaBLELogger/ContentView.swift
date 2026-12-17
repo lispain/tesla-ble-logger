@@ -317,7 +317,7 @@ struct SettingsView: View {
                     pip.showNow()
                 }
                 .font(.system(size: 15, weight: .bold))
-                Text("켜 둔 상태에서 홈·다른 앱으로 나가면 자동으로 떠요. 재생 중인 음악은 줄지 않고 그대로 나와요. PiP 창의 X로 닫을 수 있고, 앱을 강제 종료하면 사라져요. 안 뜨면 아이폰 설정 > 일반 > 화면 속 화면에서 자동 시작이 켜져 있는지 확인해 주세요.")
+                Text("켜 둔 상태에서 주행 중(D·R) 홈·다른 앱으로 나가면 자동으로 떠요. P단으로 주차하거나 기록을 멈추면 자동으로 내려가요. '지금 표시해 보기'는 주차 중에도 테스트할 수 있어요. 재생 중인 음악은 줄지 않고 그대로 나와요. PiP 창의 X로 닫을 수 있고, 앱을 강제 종료하면 사라져요. 안 뜨면 아이폰 설정 > 일반 > 화면 속 화면에서 자동 시작이 켜져 있는지 확인해 주세요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
                 #if canImport(ActivityKit)

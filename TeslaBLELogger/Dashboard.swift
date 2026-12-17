@@ -104,12 +104,14 @@ final class LiveActivityManager: ObservableObject {
             state.cameraLimitKmh = camera.limitKmh ?? 0
             state.cameraOverSpeed = camera.isOverSpeed
             state.cameraIsSection = camera.isSection
+            state.cameraIsBackward = camera.isBackward
             state.cameraSectionAvgKmh = camera.sectionAvgSpeedKmh ?? 0
             state.cameraSectionRemainM = camera.sectionRemainM ?? 0
         } else if camera == nil, guide != nil {
             state.cameraName = ""; state.cameraDistanceM = 0
             state.cameraLimitKmh = 0; state.cameraOverSpeed = false
-            state.cameraIsSection = false; state.cameraSectionAvgKmh = 0
+            state.cameraIsSection = false; state.cameraIsBackward = false
+            state.cameraSectionAvgKmh = 0
             state.cameraSectionRemainM = 0
         }
         if !destinationName.isEmpty, state.destination.isEmpty {
@@ -145,7 +147,7 @@ final class LiveActivityManager: ObservableObject {
         }
         if sample.gear.isDriving { parkedSince = nil }
         // Live Activity 갱신 예산 보호: 평소 4초 간격, 단속 경고 변화는 즉시.
-        let alertKey = "\(state.cameraName)|\(state.cameraOverSpeed)|\(state.cameraIsSection)|\(state.cameraSectionAvgKmh)|\(state.nextGuidance)"
+        let alertKey = "\(state.cameraName)|\(state.cameraOverSpeed)|\(state.cameraIsSection)|\(state.cameraIsBackward)|\(state.cameraSectionAvgKmh)|\(state.nextGuidance)"
         let urgent = alertKey != lastAlertKey
         guard activity == nil || urgent || Date().timeIntervalSince(lastUpdate) >= 4 else { return }
         lastAlertKey = alertKey
@@ -945,15 +947,16 @@ struct DashboardView: View {
                     if let camera = activeCamera {
                         // 단속 중: 확정 아이콘(일반/구간 + 남은 거리 배지).
                         // 위쪽 단속 카드는 두지 않고 속도 게이지 오른쪽 아래에만 표시한다.
-                        // 확정값(2026-12-17): 일반 지름 94.2·trailing 5, 구간 지름 94.0·trailing 4, bottom 18.
+                        // 확정값(2026-12-17): 일반 지름 94.2·trailing 5, 구간·후면 지름 94.0·trailing 4, bottom 18.
                         CameraAlertIcon(
                             limitKmh: camera.limitKmh ?? limitSignKmh,
                             distanceM: camera.isSection
                                 ? Double(camera.sectionRemainM ?? Int(camera.distanceM))
                                 : camera.distanceM,
                             isSection: camera.isSection,
+                            isBackward: camera.isBackward,
                             sectionAvgSpeedKmh: camera.sectionAvgSpeedKmh,
-                            diameter: camera.isSection
+                            diameter: camera.isSection || camera.isBackward
                                 ? CameraIconStyle.sectionDiameter : CameraIconStyle.generalDiameter)
                             .padding(.trailing, camera.isSection ? 4 : 5)
                             .padding(.bottom, 18)

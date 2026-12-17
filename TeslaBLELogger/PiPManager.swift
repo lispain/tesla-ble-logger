@@ -70,6 +70,7 @@ struct PiPFrameState: Equatable {
     var cameraLimitKmh: Int?
     var cameraDistanceM: Double?
     var isSection: Bool
+    var isBackward: Bool
     var sectionAvgSpeedKmh: Int?
     var roadLimitKmh: Int?
 }
@@ -113,8 +114,12 @@ struct PiPMinimalView: View {
                 limitKmh: state.cameraLimitKmh ?? state.roadLimitKmh,
                 distanceM: state.cameraDistanceM,
                 isSection: state.isSection,
+                isBackward: state.isBackward,
                 sectionAvgSpeedKmh: state.sectionAvgSpeedKmh,
-                diameter: state.isSection ? iconDiameter * 0.86 : iconDiameter)
+                // 구간은 검은 평균속도 상단이 붙어 전체 높이가 커지므로 지름을 줄인다.
+                // 후면은 상단이 라벨뿐이라 구간과 같은 비율을 유지한다(지름 0.86배).
+                diameter: state.isSection || state.isBackward
+                    ? iconDiameter * 0.86 : iconDiameter)
                 .offset(x: -13, y: 0)
         } else if let limit = state.roadLimitKmh {
             // 단속이 아닐 때는 도로 제한속도 표지판만 같은 자리에 둔다.
@@ -156,6 +161,11 @@ final class PiPManager: NSObject, ObservableObject,
     @Published private(set) var statusText = "꺼짐"
     @Published private(set) var isActive = false
     @Published private(set) var isEnabled: Bool
+    /// 주행 중인지(차량 기어 D·R 또는 구간 기록 중). AppModel이 샘플마다 갱신한다.
+    /// 자동 PiP는 주행 중일 때만 준비·표시하고, 주차(P)로 돌아오면 자동으로 내린다.
+    @Published private(set) var isDriving = false
+    /// 설정의 '지금 표시해 보기'로 직접 띄운 경우. 주차 중에도 유지한다.
+    private var manualSession = false
 
     private var controller: AVPictureInPictureController?
     private var hostView: PiPHostView?
@@ -174,22 +184,47 @@ final class PiPManager: NSObject, ObservableObject,
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: DriveSettingsKey.pipEnabled)
+        manualSession = false
         if enabled {
-            prepare()
+            // 주차 중에는 인라인 호스트를 붙이지 않는다(자동 시작 조건이 생기지 않게).
+            if isDriving {
+                prepare()
+            } else {
+                statusText = "켜짐 · 주행을 시작하면 표시해요"
+            }
         } else {
             teardown()
         }
     }
 
-    /// 앱이 앞에 올라올 때·목적지 전송 성공 때 불러 PiP를 무장 상태로 둔다.
+    /// 주행 여부가 바뀔 때 AppModel이 부른다(기어 D·R 또는 구간 기록 중).
+    /// 주행이 시작되면 미리 무장하고, 주차로 돌아오면 자동 PiP를 내린다.
+    func updateDriving(_ driving: Bool) {
+        guard isDriving != driving else { return }
+        isDriving = driving
+        if driving {
+            // 주행이 시작되면 수동 테스트 세션은 끝난 것으로 본다(주차 시 자동으로 내려가게).
+            manualSession = false
+            // 앱이 앞에 있을 때만 준비한다(백그라운드에서 오디오 세션을 새로 잡지 않도록).
+            if UIApplication.shared.applicationState == .active {
+                prepareIfEnabled()
+            }
+        } else {
+            stopForParked()
+        }
+    }
+
+    /// 앱이 앞에 올라올 때(PiP 복원)·목적지 전송 성공 때 불러 PiP를 무장 상태로 둔다.
+    /// 주행 중이 아니면 아무것도 하지 않는다 — 집·주차 중에 PiP가 뜨지 않게.
     func prepareIfEnabled() {
-        guard isEnabled else { return }
+        guard isEnabled, isDriving || manualSession else { return }
         prepare()
     }
 
-    /// 설정의 "지금 표시해 보기". 꺼져 있으면 켜고 바로 띄운다.
+    /// 설정의 "지금 표시해 보기". 꺼져 있으면 켜고 바로 띄운다(주차 중 테스트용).
     func showNow() {
         if !isEnabled { setEnabled(true) }
+        manualSession = true
         prepare()
         renderFrame(force: true)
         guard let controller else { return }
@@ -216,7 +251,9 @@ final class PiPManager: NSObject, ObservableObject,
     /// 홈·다른 앱으로 나갈 때. 자동 시작(canStart...FromInline)이 기본 경로이고,
     /// 여기서 한 번 더 직접 시작을 시도해 자동 시작이 안 걸리는 경우를 받친다.
     func appWillResignActive() {
-        guard isEnabled, let controller, !controller.isPictureInPictureActive else { return }
+        // 주행 중일 때만 자동으로 띄운다.
+        guard isEnabled, isDriving || manualSession,
+              let controller, !controller.isPictureInPictureActive else { return }
         renderFrame(force: true)
         if controller.isPictureInPicturePossible {
             controller.startPictureInPicture()
@@ -276,6 +313,15 @@ final class PiPManager: NSObject, ObservableObject,
         lastFrameState = nil
         isActive = false
         statusText = "꺼짐"
+    }
+
+    /// 주행이 끝났을 때(P·기록 종료) 자동 PiP를 내리고 무장을 푼다.
+    /// 설정(켜짐)은 그대로 두어 다음 주행에서 다시 준비된다.
+    private func stopForParked() {
+        guard !manualSession else { return }
+        guard controller != nil || hostView != nil || isActive else { return }
+        teardown()
+        if isEnabled { statusText = "대기 중 · 주행을 시작하면 표시해요" }
     }
 
     private func configureAudioSession() {
@@ -371,6 +417,7 @@ final class PiPManager: NSObject, ObservableObject,
                 $0.isSection ? Double($0.sectionRemainM ?? Int($0.distanceM)) : $0.distanceM
             },
             isSection: camera?.isSection ?? false,
+            isBackward: camera?.isBackward ?? false,
             sectionAvgSpeedKmh: camera?.sectionAvgSpeedKmh,
             roadLimitKmh: roadLimit)
     }
@@ -475,7 +522,18 @@ final class PiPManager: NSObject, ObservableObject,
         _ pictureInPictureController: AVPictureInPictureController) {
         Task { @MainActor in
             PiPManager.shared.isActive = false
-            if PiPManager.shared.isEnabled {
+            // 수동 테스트로 띄운 PiP가 닫히면 무장을 풀고, 주차 중이면 인라인도 정리한다.
+            if PiPManager.shared.manualSession {
+                PiPManager.shared.manualSession = false
+                if !PiPManager.shared.isDriving {
+                    PiPManager.shared.teardown()
+                    if PiPManager.shared.isEnabled {
+                        PiPManager.shared.statusText = "대기 중 · 주행을 시작하면 표시해요"
+                    }
+                    return
+                }
+            }
+            if PiPManager.shared.isEnabled, PiPManager.shared.isDriving {
                 PiPManager.shared.statusText = "켜짐 · 홈·다른 앱으로 나가면 다시 떠요"
                 PiPManager.shared.renderFrame(force: true)
             }

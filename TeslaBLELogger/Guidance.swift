@@ -41,6 +41,8 @@ struct CameraAlert {
     var isSection: Bool = false
     var sectionAvgSpeedKmh: Int? = nil
     var sectionRemainM: Int? = nil
+    /// 뒤에서 찍는(후면) 단속 카메라. 구간 단속이 아닐 때만 참이 된다.
+    var isBackward: Bool = false
 }
 
 @MainActor

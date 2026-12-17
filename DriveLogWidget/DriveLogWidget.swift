@@ -26,6 +26,7 @@ struct DriveLogWidget: Widget {
                             distanceM: Double(s.cameraIsSection && s.cameraSectionRemainM > 0
                                 ? s.cameraSectionRemainM : s.cameraDistanceM),
                             isSection: s.cameraIsSection,
+                            isBackward: s.cameraIsBackward,
                             sectionAvgSpeedKmh: s.cameraSectionAvgKmh > 0 ? s.cameraSectionAvgKmh : nil,
                             diameter: 52)
                         VStack(alignment: .leading, spacing: 2) {
@@ -99,6 +100,7 @@ struct DriveLogWidget: Widget {
                                     distanceM: Double(s.cameraIsSection && s.cameraSectionRemainM > 0
                                         ? s.cameraSectionRemainM : s.cameraDistanceM),
                                     isSection: s.cameraIsSection,
+                                    isBackward: s.cameraIsBackward,
                                     sectionAvgSpeedKmh: s.cameraSectionAvgKmh > 0 ? s.cameraSectionAvgKmh : nil,
                                     diameter: 40)
                                 Text("\(s.cameraName)\(s.cameraOverSpeed ? " · 속도 줄이세요" : "")")
@@ -116,7 +118,8 @@ struct DriveLogWidget: Widget {
                 if !s.cameraName.isEmpty, s.cameraLimitKmh > 0 {
                     // 공간이 작아 제한속도 원만 표시한다.
                     CameraAlertIcon(limitKmh: s.cameraLimitKmh,
-                                    isSection: s.cameraIsSection, diameter: 22,
+                                    isSection: s.cameraIsSection,
+                                    isBackward: s.cameraIsBackward, diameter: 22,
                                     showsSectionHeader: false)
                 } else if !s.nextGuidance.isEmpty {
                     Image(systemName: guideIcon(s.nextGuidance))
@@ -128,7 +131,8 @@ struct DriveLogWidget: Widget {
             } minimal: {
                 if !s.cameraName.isEmpty, s.cameraLimitKmh > 0 {
                     CameraAlertIcon(limitKmh: s.cameraLimitKmh,
-                                    isSection: s.cameraIsSection, diameter: 22,
+                                    isSection: s.cameraIsSection,
+                                    isBackward: s.cameraIsBackward, diameter: 22,
                                     showsSectionHeader: false)
                 } else {
                     Text("\(s.speedKmh)")

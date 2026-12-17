@@ -14,12 +14,13 @@ struct TeslaBLELoggerApp: App {
                     model.handleOpenURL(url)
                 }
                 // 앱을 열거나 포그라운드로 올라올 때, 설정이 켜져 있으면 알아서 연결·기록을 시작한다.
+                // PiP는 주행 중(D·R 또는 기록 중)일 때만 준비·표시한다(PiPManager가 판단).
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         model.autoStartLogging()
                         PiPManager.shared.prepareIfEnabled()
                     } else if phase == .inactive {
-                        // 홈·다른 앱으로 나가는 순간 PiP를 띄운다(자동 시작 보조).
+                        // 홈·다른 앱으로 나가는 순간 PiP를 띄운다(자동 시작 보조, 주행 중에만).
                         PiPManager.shared.appWillResignActive()
                     }
                 }

@@ -41,20 +41,26 @@ enum CameraIconStyle {
 /// 모든 수치는 `CameraIconStyle`의 확정 상수를 그대로 쓴다(임시 튜닝 UI 없음).
 /// - 일반: 테두리 6.5%, 숫자 90.0%, 위치 (0.2%, 0.4%)
 /// - 구간: 테두리 6.0%, "구간" 96.0% · 세로 -19.4%, 숫자 101.0% · 세로 +11.4%
+/// - 후면: 구간과 같은 구성 그대로 라벨만 "후면"(테두리·글자 크기·위치·숫자 모두 구간과 동일)
 /// 현재 속도는 아이콘에 넣지 않는다.
 struct CameraAlertIcon: View {
     let limitKmh: Int?
     /// 남은 거리(m). nil이면 아래 빨간 배지를 그리지 않는다(표지판만).
     var distanceM: Double? = nil
     var isSection: Bool = false
+    /// 뒤에서 찍는 후면 단속. `isSection`이 참이면 구간 표시가 우선이라 쓰이지 않는다.
+    var isBackward: Bool = false
     var sectionAvgSpeedKmh: Int? = nil
     var diameter: CGFloat = 100
     /// 다이나믹 아일랜드처럼 공간이 작을 때 검은 평균속도 상단을 뺀다(원만 표시).
     var showsSectionHeader: Bool = true
 
+    /// 상단 라벨(구간·후면)을 쓰는 모양인지. 후면은 구간과 완전히 같은 구성으로 그린다.
+    private var usesTopLabel: Bool { isSection || isBackward }
+
     private var ringWidth: CGFloat {
         // 진단 24 이전과 같은 하한(4pt)을 둔다. 위젯의 작은 원(22~52pt)에서도 테두리가 보이게 한다.
-        max(4, diameter * (isSection ? CameraIconStyle.sectionRingRatio : CameraIconStyle.generalRingRatio))
+        max(4, diameter * (usesTopLabel ? CameraIconStyle.sectionRingRatio : CameraIconStyle.generalRingRatio))
     }
     private var red: Color { Color(red: 0.949, green: 0.282, blue: 0.302) }
 
@@ -111,13 +117,13 @@ struct CameraAlertIcon: View {
         ZStack {
             Circle().fill(Color.white)
             Circle().strokeBorder(red, lineWidth: ringWidth)
-            if isSection {
-                // 구간 글씨: 기본 0.24 × 96.0%, 세로 -19.4%.
-                Text("구간")
+            if usesTopLabel {
+                // 상단 라벨: 구간 / 후면 — 기본 0.24 × 96.0%, 세로 -19.4%.
+                Text(isSection ? "구간" : "후면")
                     .font(.system(size: diameter * 0.24 * CameraIconStyle.sectionLabelScale, weight: .semibold))
                     .foregroundStyle(Color.black)
                     .offset(x: 0, y: diameter * CameraIconStyle.sectionLabelDY)
-                // 구간 숫자: 기본 0.41 × 101.0%, 세로 +11.4%.
+                // 아래 숫자: 기본 0.41 × 101.0%, 세로 +11.4%.
                 Text(limitKmh.map { "\($0)" } ?? "-")
                     .font(.system(size: diameter * 0.41 * CameraIconStyle.sectionNumberScale, weight: .semibold))
                     .foregroundStyle(Color.black)

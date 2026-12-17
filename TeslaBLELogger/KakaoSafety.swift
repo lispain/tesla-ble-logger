@@ -155,34 +155,70 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             sectionRemain = section.remainDist > 0 ? Int(section.remainDist) : nil
             if sectionRemain != nil { distance = Double(sectionRemain!) }
         }
+        // 후면 단속: 뒤에서 찍는 카메라. 구간 단속으로 인식된 카메라(isSection)는
+        // 구간 아이콘이 우선이라 후면 표시를 켜지 않는다.
+        let isBackward = !isSection && Self.isBackwardCode(camera.code)
         alert = CameraAlert(
             distanceM: distance,
             limitKmh: camera.speedLimit > 0 ? Int(camera.speedLimit) : nil,
-            name: Self.name(for: camera.code),
+            name: Self.name(for: camera.code, isSection: isSection),
             isOverSpeed: camera.onViolation,
             isSection: isSection,
             sectionAvgSpeedKmh: sectionAvg,
-            sectionRemainM: sectionRemain
+            sectionRemainM: sectionRemain,
+            isBackward: isBackward
         )
         // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.
         // (카카오 키가 없어 OSM으로 대체될 때만 AlertSound가 동작한다)
     }
 
-    private static func name(for code: KNSafetyCode) -> String {
+    /// 뒤에서 찍는(후면) 단속 카메라 코드.
+    private static func isBackwardCode(_ code: KNSafetyCode) -> Bool {
         switch code {
-        case .movableSpeedViolationCamera: return "이동식 과속단속 카메라"
-        case .speedViolationCamera, .speedViolationBackwardCamera,
-             .boxedSpeedViolationCamera: return "과속단속 카메라"
-        case .signalAndSpeedViolationCamera, .signalAndSpeedViolationBackwardCamera,
-             .laneAndSpeedViolationCamera: return "신호·과속단속 카메라"
-        case .speedViolationSectionInCamera, .speedViolationSectionInBackwardCamera,
+        case .speedViolationBackwardCamera,
+             .signalAndSpeedViolationBackwardCamera,
+             .speedViolationSectionInBackwardCamera,
+             .speedViolationSectionInOnlyBackwardCamera,
+             .speedViolationSectionOutBackwardCamera,
+             .speedViolationSectionOutOnlyBackwardCamera:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 안내 이름. 구간 단속으로 인식된 카메라(isSection)는 구간 이름을 우선한다.
+    private static func name(for code: KNSafetyCode, isSection: Bool) -> String {
+        if isSection {
+            switch code {
+            case .speedViolationSectionOutCamera, .speedViolationSectionOutBackwardCamera,
+                 .speedViolationSectionOutOnlyCamera, .speedViolationSectionOutOnlyBackwardCamera,
+                 .landChangeViolationSectionOutCamera:
+                return "구간단속 종료"
+            case .speedViolationSection, .speedViolationSectionHalf:
+                return "구간단속 구간"
+            default:
+                return "구간단속 시작"
+            }
+        }
+        let backward = isBackwardCode(code)
+        switch code {
+        case .movableSpeedViolationCamera:
+            return "이동식 과속단속 카메라"
+        case .signalAndSpeedViolationCamera, .laneAndSpeedViolationCamera,
+             .signalAndSpeedViolationBackwardCamera:
+            return backward ? "후면 신호·과속단속 카메라" : "신호·과속단속 카메라"
+        case .speedViolationCamera, .boxedSpeedViolationCamera,
+             .speedViolationBackwardCamera,
+             .speedViolationSectionInCamera, .speedViolationSectionInBackwardCamera,
              .speedViolationSectionInOnlyCamera, .speedViolationSectionInOnlyBackwardCamera,
-             .landChangeViolationSectionInCamera: return "구간단속 시작"
-        case .speedViolationSectionOutCamera, .speedViolationSectionOutBackwardCamera,
+             .speedViolationSectionOutCamera, .speedViolationSectionOutBackwardCamera,
              .speedViolationSectionOutOnlyCamera, .speedViolationSectionOutOnlyBackwardCamera,
-             .landChangeViolationSectionOutCamera: return "구간단속 종료"
-        case .speedViolationSection, .speedViolationSectionHalf: return "구간단속 구간"
-        default: return "단속 카메라"
+             .landChangeViolationSectionInCamera, .landChangeViolationSectionOutCamera,
+             .speedViolationSection, .speedViolationSectionHalf:
+            return backward ? "후면 과속단속 카메라" : "과속단속 카메라"
+        default:
+            return backward ? "후면 단속 카메라" : "단속 카메라"
         }
     }
 }
