@@ -21,6 +21,9 @@ struct DriveLogActivityAttributes: ActivityAttributes {
         var cameraDistanceM: Int = 0
         var cameraLimitKmh: Int = 0
         var cameraOverSpeed: Bool = false
+        var cameraIsSection: Bool = false
+        var cameraSectionAvgKmh: Int = 0
+        var cameraSectionRemainM: Int = 0
     }
     var title: String
 }

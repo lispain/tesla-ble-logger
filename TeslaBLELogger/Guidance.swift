@@ -38,6 +38,7 @@ struct CameraAlert {
     var limitKmh: Int?
     var name: String
     var isOverSpeed: Bool
+    var isSection: Bool = false
     var sectionAvgSpeedKmh: Int? = nil
     var sectionRemainM: Int? = nil
 }

@@ -126,7 +126,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         }
         var sectionAvg: Int?
         var sectionRemain: Int?
+        var isSection = false
         if let section = camera as? KNSafety_Section {
+            isSection = true
             sectionAvg = section.sectionAvrSpeed > 0 ? Int(section.sectionAvrSpeed) : nil
             sectionRemain = section.remainDist > 0 ? Int(section.remainDist) : nil
             if sectionRemain != nil { distance = Double(sectionRemain!) }
@@ -136,6 +138,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             limitKmh: camera.speedLimit > 0 ? Int(camera.speedLimit) : nil,
             name: Self.name(for: camera.code),
             isOverSpeed: camera.onViolation,
+            isSection: isSection,
             sectionAvgSpeedKmh: sectionAvg,
             sectionRemainM: sectionRemain
         )

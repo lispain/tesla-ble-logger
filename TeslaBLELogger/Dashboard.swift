@@ -101,9 +101,14 @@ final class LiveActivityManager: ObservableObject {
             state.cameraDistanceM = Int(camera.distanceM)
             state.cameraLimitKmh = camera.limitKmh ?? 0
             state.cameraOverSpeed = camera.isOverSpeed
+            state.cameraIsSection = camera.isSection
+            state.cameraSectionAvgKmh = camera.sectionAvgSpeedKmh ?? 0
+            state.cameraSectionRemainM = camera.sectionRemainM ?? 0
         } else if camera == nil, guide != nil {
             state.cameraName = ""; state.cameraDistanceM = 0
             state.cameraLimitKmh = 0; state.cameraOverSpeed = false
+            state.cameraIsSection = false; state.cameraSectionAvgKmh = 0
+            state.cameraSectionRemainM = 0
         }
         if !destinationName.isEmpty, state.destination.isEmpty {
             state.destination = destinationName
@@ -127,7 +132,7 @@ final class LiveActivityManager: ObservableObject {
         }
         if sample.gear.isDriving { parkedSince = nil }
         // Live Activity 갱신 예산 보호: 평소 4초 간격, 단속 경고 변화는 즉시.
-        let alertKey = "\(state.cameraName)|\(state.cameraOverSpeed)|\(state.nextGuidance)"
+        let alertKey = "\(state.cameraName)|\(state.cameraOverSpeed)|\(state.cameraIsSection)|\(state.cameraSectionAvgKmh)|\(state.nextGuidance)"
         let urgent = alertKey != lastAlertKey
         guard activity == nil || urgent || Date().timeIntervalSince(lastUpdate) >= 4 else { return }
         lastAlertKey = alertKey
@@ -339,13 +344,6 @@ struct DashboardView: View {
                 .foregroundStyle(DriveTheme.textSecondary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            // 제한속도는 속도계 표지판이 보여 주므로, 상단 줄에는 구간단속 평균만 남긴다.
-            if let avg = activeCamera?.sectionAvgSpeedKmh {
-                Text("구간 평균 \(avg) km/h")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(DriveTheme.textTertiary)
-                    .lineLimit(1)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -811,12 +809,20 @@ struct DashboardView: View {
             // 앞에 단속 카메라가 잡혀 있으면 표지판 바로 아래에 남은 거리 배지를 붙인다.
             // 표지판 값(카메라·도로 제한속도)이 없어도 카메라가 잡히면 배지만은 보여 준다.
             if limitSignKmh != nil || activeCamera != nil {
-                VStack(spacing: 5) {
-                    if let limit = limitSignKmh {
-                        SpeedLimitSign(limitKmh: limit, diameter: 100)
-                    }
+                Group {
                     if let camera = activeCamera {
-                        CameraDistanceBadge(distanceText: distanceText(camera.distanceM))
+                        // 단속 중: 확정 아이콘(일반/구간 + 남은 거리 배지).
+                        CameraAlertIcon(
+                            limitKmh: camera.limitKmh ?? limitSignKmh,
+                            distanceM: camera.isSection
+                                ? Double(camera.sectionRemainM ?? Int(camera.distanceM))
+                                : camera.distanceM,
+                            isSection: camera.isSection,
+                            sectionAvgSpeedKmh: camera.sectionAvgSpeedKmh,
+                            diameter: 88)
+                    } else if let limit = limitSignKmh {
+                        // 단속이 아닐 때는 도로 제한속도 표지판만.
+                        CameraAlertIcon(limitKmh: limit, diameter: 100)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)

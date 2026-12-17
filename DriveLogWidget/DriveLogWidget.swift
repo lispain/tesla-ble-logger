@@ -20,15 +20,24 @@ struct DriveLogWidget: Widget {
             let s = context.state
             VStack(spacing: 0) {
                 if !s.cameraName.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "camera.fill")
-                        Text("\(s.cameraName) \(distText(s.cameraDistanceM)) 앞 · 제한 \(s.cameraLimitKmh)")
-                            .font(.subheadline.bold()).lineLimit(1)
+                    HStack(spacing: 12) {
+                        CameraAlertIcon(
+                            limitKmh: s.cameraLimitKmh > 0 ? s.cameraLimitKmh : nil,
+                            distanceM: Double(s.cameraIsSection && s.cameraSectionRemainM > 0
+                                ? s.cameraSectionRemainM : s.cameraDistanceM),
+                            isSection: s.cameraIsSection,
+                            sectionAvgSpeedKmh: s.cameraSectionAvgKmh > 0 ? s.cameraSectionAvgKmh : nil,
+                            diameter: 52)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.cameraName).font(.subheadline.bold()).lineLimit(1)
+                            if s.cameraOverSpeed {
+                                Text("속도 줄이세요").font(.subheadline.bold())
+                                    .foregroundStyle(Color.red)
+                            }
+                        }
                         Spacer()
-                        if s.cameraOverSpeed { Text("속도 줄이세요").font(.subheadline.bold()) }
                     }
-                    .foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(s.cameraOverSpeed ? Color.red : Color.orange)
+                    .foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8)
                 }
                 if !s.nextGuidance.isEmpty {
                     HStack(spacing: 12) {
@@ -84,9 +93,18 @@ struct DriveLogWidget: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 2) {
                         if !s.cameraName.isEmpty {
-                            Text("\(s.cameraName) \(distText(s.cameraDistanceM)) 앞 · 제한 \(s.cameraLimitKmh)\(s.cameraOverSpeed ? " · 속도 줄이세요" : "")")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(s.cameraOverSpeed ? .red : .orange).lineLimit(1)
+                            HStack(spacing: 10) {
+                                CameraAlertIcon(
+                                    limitKmh: s.cameraLimitKmh > 0 ? s.cameraLimitKmh : nil,
+                                    distanceM: Double(s.cameraIsSection && s.cameraSectionRemainM > 0
+                                        ? s.cameraSectionRemainM : s.cameraDistanceM),
+                                    isSection: s.cameraIsSection,
+                                    sectionAvgSpeedKmh: s.cameraSectionAvgKmh > 0 ? s.cameraSectionAvgKmh : nil,
+                                    diameter: 40)
+                                Text("\(s.cameraName)\(s.cameraOverSpeed ? " · 속도 줄이세요" : "")")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(s.cameraOverSpeed ? .red : .primary).lineLimit(1)
+                            }
                         } else if !s.nextGuidance.isEmpty {
                             Text(s.nextGuidance).font(.subheadline.bold()).lineLimit(1)
                         }
@@ -95,8 +113,11 @@ struct DriveLogWidget: Widget {
                     }
                 }
             } compactLeading: {
-                if !s.cameraName.isEmpty {
-                    Image(systemName: "camera.fill").foregroundStyle(s.cameraOverSpeed ? .red : .orange)
+                if !s.cameraName.isEmpty, s.cameraLimitKmh > 0 {
+                    // 공간이 작아 제한속도 원만 표시한다.
+                    CameraAlertIcon(limitKmh: s.cameraLimitKmh,
+                                    isSection: s.cameraIsSection, diameter: 22,
+                                    showsSectionHeader: false)
                 } else if !s.nextGuidance.isEmpty {
                     Image(systemName: guideIcon(s.nextGuidance))
                 } else {
@@ -105,7 +126,13 @@ struct DriveLogWidget: Widget {
             } compactTrailing: {
                 Text("\(s.speedKmh)").foregroundStyle(s.cameraOverSpeed ? .red : .primary)
             } minimal: {
-                Text("\(s.speedKmh)")
+                if !s.cameraName.isEmpty, s.cameraLimitKmh > 0 {
+                    CameraAlertIcon(limitKmh: s.cameraLimitKmh,
+                                    isSection: s.cameraIsSection, diameter: 22,
+                                    showsSectionHeader: false)
+                } else {
+                    Text("\(s.speedKmh)")
+                }
             }
         }
     }
