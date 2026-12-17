@@ -88,6 +88,15 @@ final class AppModel: ObservableObject {
         placeIDCache[place.id] = id
     }
 
+    /// 이름·주소가 모두 비었거나 좌표가 0,0인 목적지는 보내지 않는다.
+    /// 그대로 보내면 차가 주소를 다시 검색해 A·B·C·D 후보 목록을 띄운다.
+    private func isSendable(_ place: DestinationPlace) -> Bool {
+        let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = place.address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !(name.isEmpty && address.isEmpty) else { return false }
+        return place.latitude != 0 || place.longitude != 0
+    }
+
     let service = TeslaBLEService()
     let recorder = TripRecorder()
     let locationManager = LocationManager()
@@ -215,9 +224,12 @@ final class AppModel: ObservableObject {
         saveSetting(companyLongitudeText, "companyLongitude")
         sendRecords = Self.loadSendRecords()
         // 0.6.1에서 기본 형식이 이름만+좌표에서 이름+주소+좌표로 바뀌었다.
-        // 예전 기본값이 저장돼 있어도 새 기본값을 쓰도록 한 번만 승계한다.
-        // 이후 진단에서 사용자가 직접 저장한 형식은 그대로 유지한다.
-        if UserDefaults.standard.integer(forKey: "preferredDestinationVariantVersion") >= 2,
+        // 0.7.53에서 한 번 더 승계한다: 실차 진단으로 골라 둔 형식(주소만·좌표만·
+        // Place ID 등)이 남아 있으면 차가 주소를 다시 검색해 A·B·C·D 검색 목록을
+        // 띄우므로, 저장돼 있던 값과 상관없이 기본값(이름+주소+좌표, order=0)으로 맞춘다.
+        // 이후 사용자가 진단 메뉴에서 직접 고른 값은 그대로 유지된다.
+        let variantVersion = 3
+        if UserDefaults.standard.integer(forKey: "preferredDestinationVariantVersion") >= variantVersion,
            let raw = UserDefaults.standard.string(forKey: "preferredDestinationVariant"),
            let variant = TeslaBLEService.DestinationVariant(rawValue: raw) {
             preferredDestinationVariant = variant
@@ -225,7 +237,7 @@ final class AppModel: ObservableObject {
             preferredDestinationVariant = .default
             UserDefaults.standard.set(preferredDestinationVariant.rawValue,
                                       forKey: "preferredDestinationVariant")
-            UserDefaults.standard.set(2, forKey: "preferredDestinationVariantVersion")
+            UserDefaults.standard.set(variantVersion, forKey: "preferredDestinationVariantVersion")
         }
         locationManager.onLocation = { [weak self] location in
             Task { @MainActor in
@@ -394,7 +406,9 @@ final class AppModel: ObservableObject {
     }
 
     func sendNextStop() {
-        guard hasActiveRoute else { return }
+        // 전송 중에 자동 전환과 버튼이 겹쳐 두 번 보내면 routeIndex가 건너뛰어
+        // 엉뚱한 목적지가 나가므로, 보내는 중이면 무시한다.
+        guard hasActiveRoute, !isSendingDestination else { return }
         routeIndex += 1
         sendCurrentStop()
     }
@@ -412,6 +426,13 @@ final class AppModel: ObservableObject {
         let index = routeIndex
         let total = routeStops.count
         guard vin.count == 17 else { destinationStatus = "VIN은 17자리여야 합니다"; return }
+        guard isSendable(stop.place) else {
+            // 이름·주소·좌표가 빈 목적지를 보내면 차가 주소 검색을 다시 해
+            // A·B·C·D 후보 목록을 띄우므로 여기서 막는다.
+            destinationStatus = "\(stop.place.name) 주소·좌표가 비어 있어 전송하지 않았어요"
+            service.onLog?("목적지 전송 건너뜀: 주소·좌표 비어 있음 · \(stop.place.name) · \(stop.place.address)")
+            return
+        }
         service.saveVIN(vin)
         isSendingDestination = true
         destinationStatus = "\(stop.place.name) 전송 중..."
@@ -538,13 +559,18 @@ final class AppModel: ObservableObject {
     func setPreferredDestinationVariant(_ variant: TeslaBLEService.DestinationVariant) {
         preferredDestinationVariant = variant
         UserDefaults.standard.set(variant.rawValue, forKey: "preferredDestinationVariant")
-        UserDefaults.standard.set(2, forKey: "preferredDestinationVariantVersion")
+        UserDefaults.standard.set(3, forKey: "preferredDestinationVariantVersion")
         destinationStatus = "기본 전송 형식을 저장했어요: \(variant.label)"
         service.onLog?("기본 목적지 전송 형식 저장: \(variant.label)")
     }
 
     func sendDestination(_ place: DestinationPlace, variant: TeslaBLEService.DestinationVariant) {
         guard vin.count == 17 else { destinationStatus = "VIN은 17자리여야 합니다"; return }
+        guard isSendable(place) else {
+            destinationStatus = "목적지 주소·좌표가 비어 있어 전송하지 않았어요"
+            service.onLog?("목적지 전송 건너뜀: 주소·좌표 비어 있음 · \(place.name) · \(place.address)")
+            return
+        }
         service.saveVIN(vin)
         isSendingDestination = true
         destinationStatus = "전송 중..."

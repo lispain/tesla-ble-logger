@@ -50,6 +50,22 @@ enum DriveSettingsKey {
     static let autoConnectOnLaunch = "settings.autoConnectOnLaunch"
     /// 다른 앱 위에 속도·단속 아이콘을 PiP로 띄울지. 기본값 true.
     static let pipEnabled = "settings.pipEnabled"
+
+    // 카카오내비 설정처럼 음성 안내를 항목별로 켜고 끈다(마스터는 voiceGuide).
+    /// 과속·신호·구간·후면 단속 카메라 안내. 기본값 true.
+    static let voiceCamera = "settings.voiceCamera"
+    /// 제한속도 초과 경고음·멘트. 기본값 true.
+    static let voiceOverSpeed = "settings.voiceOverSpeed"
+    /// 어린이보호구역 안내. 기본값 true.
+    static let voiceSchoolZone = "settings.voiceSchoolZone"
+    /// 버스전용차로 안내. 기본값 true.
+    static let voiceBusLane = "settings.voiceBusLane"
+    /// 교차로·방향 전환 안내. 기본값 true.
+    static let voiceTurn = "settings.voiceTurn"
+    /// 경로 이탈·경로 변경 안내. 기본값 true.
+    static let voiceRoute = "settings.voiceRoute"
+    /// 높이제한·중량제한·터널·휴게소 등 기타 시설·주의 안내. 기본값 false.
+    static let voiceFacility = "settings.voiceFacility"
 }
 
 enum DriveSettings {
@@ -81,6 +97,29 @@ enum DriveSettings {
     /// PiP 플로팅 표시를 켤지. 기본값 true.
     static var pipEnabled: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.pipEnabled) as? Bool ?? true
+    }
+    /// 음성 안내 세부 항목. 마스터(`voiceGuide`)가 켜져 있을 때만 의미가 있다.
+    static var voiceCamera: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.voiceCamera) as? Bool ?? true
+    }
+    static var voiceOverSpeed: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.voiceOverSpeed) as? Bool ?? true
+    }
+    static var voiceSchoolZone: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.voiceSchoolZone) as? Bool ?? true
+    }
+    static var voiceBusLane: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.voiceBusLane) as? Bool ?? true
+    }
+    static var voiceTurn: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.voiceTurn) as? Bool ?? true
+    }
+    static var voiceRoute: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.voiceRoute) as? Bool ?? true
+    }
+    /// 높이제한·중량제한·터널·휴게소 같은 시설·주의 안내는 기본으로 끈다.
+    static var voiceFacility: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.voiceFacility) as? Bool ?? false
     }
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {

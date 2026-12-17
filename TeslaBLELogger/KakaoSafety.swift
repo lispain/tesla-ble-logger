@@ -98,13 +98,14 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateAroundSafeties aSafeties: [KNSafety]?) {}
 
     // MARK: KNGuidance_VoiceGuideDelegate
-    // 과속단속·안전운행 안내는 그대로 유지하고, 그 외 경로안내 멘트만 최소로 줄인다.
+    // 음성 안내는 카카오내비 설정처럼 항목별로 켜고 끈다(설정 탭 > 네비 · 단속 안내).
     // shouldPlayVoiceGuide에서 true를 반환하면 SDK가 기본 음성을 재생한다.
     // 그래서 카카오 안내 중에는 앱 자체 비프/TTS(AlertSound)를 울리지 않는다.
     //
-    // 유지: 단속·안전운행(.safety), 단속 지점 경고음(.alram), 과속 경고(.alert),
-    //       어린이보호구역(.schoolZone), 버스전용차로(.busLaneGuide)
-    // 최소: 방향 안내는 가장 가까운 지점(.atPos)에서만, 경로 이탈·경로 변경만 추가
+    // 마스터: 음성 안내 멘트(voiceGuide)
+    // 항목:  단속 카메라(voiceCamera) · 과속 경고(voiceOverSpeed) · 어린이보호구역(voiceSchoolZone)
+    //        버스전용차로(voiceBusLane) · 방향 안내(voiceTurn) · 경로 안내(voiceRoute)
+    //        기타 주의/시설 안내(voiceFacility — 높이제한·중량제한·터널·휴게소 등, 기본 꺼짐)
     // 끔:   시작/종료, 상세 차선, 다중 경로, 하이패스, 직진, 교통 확인, 경로 유지,
     //       GPS 연결, 링크 음성 등 나머지 경로 멘트
     // 방향 안내 빈도 자체도 directionFreqModeNormalWay=.rare로 줄여 두었다.
@@ -115,12 +116,29 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 설정에서 음성 안내 멘트를 끄면 SDK 음성 안내를 재생하지 않는다.
         guard DriveSettings.voiceGuide else { return false }
         switch aVoiceGuide.voiceCode {
-        case .safety, .alram, .alert, .schoolZone, .busLaneGuide:
-            return true
+        case .safety, .alram:
+            // 안전운행 안내는 어떤 지점인지(guideObj)에 따라 항목이 갈린다.
+            guard let safety = aVoiceGuide.guideObj as? KNSafety else {
+                // 알람(통과 안내)처럼 지점 정보가 없으면 단속 안내로 본다.
+                return DriveSettings.voiceCamera
+            }
+            // 높이제한·중량제한·과적 같은 시설/화물 제한 안내는 기타 주의 항목(기본 꺼짐).
+            if Self.isFacilityCode(safety.code) { return DriveSettings.voiceFacility }
+            if safety.code == .childrenProtectionZone { return DriveSettings.voiceSchoolZone }
+            if safety is KNSafety_Camera { return DriveSettings.voiceCamera }
+            // 그 밖의 주의 지점(사고다발·안개·과속방지턱·졸음쉼터 등)은 시설/주의 항목을 따른다.
+            return DriveSettings.voiceFacility
+        case .alert:
+            return DriveSettings.voiceOverSpeed
+        case .schoolZone:
+            return DriveSettings.voiceSchoolZone
+        case .busLaneGuide:
+            return DriveSettings.voiceBusLane
         case .turn:
-            return aVoiceGuide.voiceDist == .atPos
+            // 방향 안내는 가장 가까운 지점에서만(빈도는 위에서 .rare로 줄여 두었다).
+            return DriveSettings.voiceTurn && aVoiceGuide.voiceDist == .atPos
         case .outOfRoute, .routeChanged:
-            return true
+            return DriveSettings.voiceRoute
         default:
             return false
         }
@@ -133,7 +151,10 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     // MARK: 변환
 
     private func updateAlert(safeties: [KNSafety]) {
-        let cameras = safeties.compactMap { $0 as? KNSafety_Camera }.filter { !$0.passed }
+        // 승용차 단속 카메라만 화면에 띄운다. 높이제한·중량제한·과적·적재불량·노후경유차·
+        // 주정차·정보수집 카메라는 주행 중 알릴 내용이 아니라서 배지로도 띄우지 않는다.
+        let cameras = safeties.compactMap { $0 as? KNSafety_Camera }
+            .filter { !$0.passed && Self.isDrivingCameraCode($0.code) }
         guard let camera = cameras.first else {
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
@@ -170,6 +191,40 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         )
         // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.
         // (카카오 키가 없어 OSM으로 대체될 때만 AlertSound가 동작한다)
+    }
+
+    // MARK: 코드 구분
+
+    /// 시설·화물 제한 안내 코드(높이제한·중량제한·과적·적재불량·노후경유차 운행제한).
+    /// 승용차 주행과 상관없는 안내라 `voiceFacility`(기본 꺼짐) 항목으로 따로 분리한다.
+    nonisolated static func isFacilityCode(_ code: KNSafetyCode) -> Bool {
+        switch code {
+        case .heightLimitPos,
+             .weightLimitPos,
+             .overloadViolationCamera,
+             .cargoViolationCamera,
+             .oldDieselCamera:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 주행 중 화면 단속 배지로 띄울 카메라인지.
+    /// 과속·신호·구간·후면·끼어들기·버스전용차로 같은 승용차 단속만 남긴다.
+    nonisolated static func isDrivingCameraCode(_ code: KNSafetyCode) -> Bool {
+        switch code {
+        case .heightLimitPos,
+             .weightLimitPos,
+             .overloadViolationCamera,
+             .cargoViolationCamera,
+             .oldDieselCamera,
+             .parkingViolationCamera,
+             .trafficColectionCamera:
+            return false
+        default:
+            return true
+        }
     }
 
     /// 뒤에서 찍는(후면) 단속 카메라 코드.

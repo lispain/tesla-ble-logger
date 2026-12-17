@@ -585,7 +585,8 @@ final class TeslaBLEService {
                           userInfo: [NSLocalizedDescriptionKey: "보낼 payload가 없는 형식입니다: \(variant.label)"])
         }
         let totalBytes = steps.reduce(0) { $0 + $1.payload.count }
-        log("목적지 BLE 전송 시작: \(place.name), \(variant.label), \(steps.count)단계 payload \(totalBytes)B")
+        // 어떤 주소가 실제로 나갔는지 로그에 남긴다. 저장된 주소가 엉동한 값이면 여기서 보인다.
+        log("목적지 BLE 전송 시작: \(place.name) · \(place.address) · \(variant.label), \(steps.count)단계 payload \(totalBytes)B")
         if let vehicle {
             vehicle.flags = TeslaVehicle.defaultFlags
             try await send(steps, using: vehicle)

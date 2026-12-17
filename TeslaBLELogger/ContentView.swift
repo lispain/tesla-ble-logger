@@ -32,6 +32,13 @@ struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
     @AppStorage(DriveSettingsKey.voiceGuide) private var voiceGuide = true
+    @AppStorage(DriveSettingsKey.voiceCamera) private var voiceCamera = true
+    @AppStorage(DriveSettingsKey.voiceOverSpeed) private var voiceOverSpeed = true
+    @AppStorage(DriveSettingsKey.voiceSchoolZone) private var voiceSchoolZone = true
+    @AppStorage(DriveSettingsKey.voiceBusLane) private var voiceBusLane = true
+    @AppStorage(DriveSettingsKey.voiceTurn) private var voiceTurn = true
+    @AppStorage(DriveSettingsKey.voiceRoute) private var voiceRoute = true
+    @AppStorage(DriveSettingsKey.voiceFacility) private var voiceFacility = false
     @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
@@ -191,8 +198,13 @@ struct SettingsView: View {
                                isOn: $cameraAlerts)
                 DriveHairline()
                 DriveToggleRow(title: "음성 안내 멘트",
-                               subtitle: "과속단속 안내는 그대로, 경로 안내 멘트만 최소로",
+                               subtitle: voiceGuide
+                                ? "항목별로 켜고 끌 수 있어요"
+                                : "꺼져 있으면 카카오 음성 안내를 모두 재생하지 않아요",
                                isOn: $voiceGuide)
+                if voiceGuide {
+                    voiceGuideItems
+                }
                 DriveHairline()
                 DriveToggleRow(title: "단속 경고음",
                                subtitle: "카카오 경고음 · 제한속도 초과 시 반복",
@@ -220,6 +232,47 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    /// 카카오내비처럼 음성 안내를 항목별로 켜고 끈다. 마스터(음성 안내 멘트)가 켜져 있을 때만 보인다.
+    /// 높이제한·중량제한 같은 시설·주의 안내는 기본이 꺼짐이라 주행 중에 뜨지 않는다.
+    private var voiceGuideItems: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("안내 항목")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(DriveTheme.textTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            voiceItemToggle("단속 카메라", "과속·신호·구간·후면 단속 안내", $voiceCamera)
+            voiceItemToggle("과속 경고", "제한속도 초과 경고음·멘트", $voiceOverSpeed)
+            voiceItemToggle("어린이보호구역", "어린이보호구역 진입 안내", $voiceSchoolZone)
+            voiceItemToggle("버스전용차로", "버스전용차로 안내", $voiceBusLane)
+            voiceItemToggle("방향 안내", "교차로·방향 전환 안내(가까울 때만)", $voiceTurn)
+            voiceItemToggle("경로 안내", "경로 이탈·경로 변경 안내", $voiceRoute)
+            voiceItemToggle("기타 주의 안내", "높이·중량제한·터널·휴게소 등", $voiceFacility)
+        }
+        .padding(.leading, 4)
+    }
+
+    /// 항목별 토글 한 줄. 마스터 스위치 아래에 붙는 작은 줄이라 글자를 조금 줄인다.
+    private func voiceItemToggle(_ title: String, _ subtitle: String,
+                                 _ isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(DriveTheme.green)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// 목적지 전송 형식 기본값을 고르는 줄 (실차 테스트 뒤 제거할 임시 항목).
