@@ -124,7 +124,6 @@ final class TeslaBLEService {
         connection = nil
         isDrivingPoll = false
         hasCachedChargeState = false
-        hasCachedLocationState = false
         status = .idle
     }
 
@@ -165,7 +164,6 @@ final class TeslaBLEService {
                 // 새 세션은 전체 카테고리를 한 번씩 읽으며 시작한다(캐시 초기화).
                 isDrivingPoll = false
                 hasCachedChargeState = false
-                hasCachedLocationState = false
                 lastChargeFetchAt = .distantPast
                 lastLocationFetchAt = .distantPast
 
@@ -499,12 +497,11 @@ final class TeslaBLEService {
     /// 주행 중 초고속 폴링 상태. true면 driveState만 0.2초 간격으로 읽고
     /// 충전·위치는 15초에 한 번만 새로 읽는다.
     private var isDrivingPoll = false
-    /// 주행 중에는 매 턴 충전·위치를 읽지 않으므로 마지막 값을 들고 있다가 합쳐,
-    /// 화면의 배터리·위치가 깜빡이거나 사라지지 않게 한다.
+    /// 주행 중에는 매 턴 배터리를 읽지 않으므로 마지막 값을 들고 있다가 합쳐,
+    /// 화면의 배터리 %가 깜빡이거나 사라지지 않게 한다.
+    /// 위치는 이렇게 캐시하지 않는다(낡은 좌표가 폰 GPS를 덮어쓰면 안 됨).
     private var cachedChargeState = CarServer_ChargeState()
-    private var cachedLocationState = CarServer_LocationState()
     private var hasCachedChargeState = false
-    private var hasCachedLocationState = false
     private var lastChargeFetchAt: Date = .distantPast
     private var lastLocationFetchAt: Date = .distantPast
     /// 주행 중 충전·위치를 새로 읽는 간격(초).
@@ -517,11 +514,14 @@ final class TeslaBLEService {
         var failed: [String] = []
         var lastError: Error?
 
-        // 주행 중에는 충전·위치를 15초에 한 번만 새로 읽고, 그 사이에는 캐시를 쓴다.
+        // 주행 중에는 충전을 15초에 한 번만 새로 읽고, 그 사이에는 캐시를 쓴다.
+        // 위치는 캐시하지 않는다. 15초 전 좌표를 매 턴 다시 싣으면 AppModel에서 폰 GPS를
+        // 덮어써 단속카메라·경로 안내가 15초마다 끊기므로, 실제로 받아온 턴에만 싣고
+        // 나머지 턴은 비워 AppModel이 폰 GPS로 채우게 한다.
         let now = Date()
         let refreshCharge = !isDrivingPoll || !hasCachedChargeState
             || now.timeIntervalSince(lastChargeFetchAt) >= slowCategoryInterval
-        let refreshLocation = !isDrivingPoll || !hasCachedLocationState
+        let refreshLocation = !isDrivingPoll
             || now.timeIntervalSince(lastLocationFetchAt) >= slowCategoryInterval
 
         // 주행(속도·기어·누적거리)을 먼저 읽어 주행 기록이 끊기지 않게 한다.
@@ -558,20 +558,14 @@ final class TeslaBLEService {
             lastLocationFetchAt = now
             do {
                 let data = try await Self.vehicleData(vehicle, charge: false, drive: false, location: true)
-                if data.hasLocationState {
-                    merged.locationState = data.locationState
-                    cachedLocationState = data.locationState
-                    hasCachedLocationState = true
-                }
+                // 받아온 턴에만 위치를 싣는다(캐시 유지 없음). 나머지 턴은 폰 GPS가 채운다.
+                if data.hasLocationState { merged.locationState = data.locationState }
                 succeeded.append("위치")
             } catch {
                 failed.append("위치")
                 lastError = error
                 log("데이터 요청 실패: 위치만, \(error.localizedDescription)")
             }
-        } else if hasCachedLocationState {
-            merged.locationState = cachedLocationState
-            succeeded.append("위치(유지)")
         }
 
         guard !succeeded.isEmpty else {

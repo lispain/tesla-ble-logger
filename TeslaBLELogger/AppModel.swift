@@ -147,10 +147,20 @@ final class AppModel: ObservableObject {
         service.onSample = { [weak self] sample in
             guard let self else { return }
             var sample = sample
-            // 차량 위치가 없으면 폰 GPS로 채운다.
-            if sample.latitude == nil, let location = self.locationManager.lastLocation {
-                sample.latitude = location.coordinate.latitude
-                sample.longitude = location.coordinate.longitude
+            // 위치는 폰 GPS를 우선한다. 차량 BLE locationState는 주행 중 15초에 한 번만
+            // 새로 읽으므로 그대로 쓰면 위치가 최대 15초 낡아, 단속카메라 안내와 경로
+            // 안내가 15초마다 뚝뚝 끊긴다. 폰 GPS(10m 단위, 기준 0.6초)가 살아 있으면
+            // 그 좌표로 덮어쓰고, 폰 GPS가 없거나 오래/부정확할 때만 차량 위치를 쓴다.
+            let phone = self.locationManager.lastLocation
+            let phoneFresh = phone.map { sample.date.timeIntervalSince($0.timestamp) < 20 } ?? false
+            let phoneAccurate = phone.map { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= 100 } ?? false
+            if let phone, phoneFresh, phoneAccurate {
+                sample.latitude = phone.coordinate.latitude
+                sample.longitude = phone.coordinate.longitude
+            } else if sample.latitude == nil, let phone {
+                // 차량 위치도 이번 턴에 못 받았으면, 정확도가 낮더라도 폰 GPS로 채운다.
+                sample.latitude = phone.coordinate.latitude
+                sample.longitude = phone.coordinate.longitude
             }
             self.lastSample = sample
             // 화면 밖 표시(PiP)용 공유 상태와 단속·제한속도 서비스를 여기서 구동한다.
