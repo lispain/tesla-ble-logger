@@ -799,6 +799,12 @@ struct DestinationView: View {
 
     // MARK: - 검색 결과
 
+    /// 검색 결과 한 행 높이 56 + 구분선 1. 최대 5행까지만 보인다.
+    private var searchResultsListHeight: CGFloat {
+        let visible = min(results.count, 5)
+        return CGFloat(visible * 56 + max(visible - 1, 0))
+    }
+
     @ViewBuilder
     private var searchResultsSection: some View {
         if showSearchResults && !results.isEmpty {
@@ -815,22 +821,28 @@ struct DestinationView: View {
                     .foregroundStyle(DriveTheme.textSecondary)
                     .buttonStyle(.plain)
                 }
-                VStack(spacing: 0) {
-                    ForEach(Array(results.enumerated()), id: \.element.id) { index, place in
-                        Button {
-                            select(place)
-                        } label: {
-                            searchResultRow(place)
-                        }
-                        .buttonStyle(.plain)
-                        if index < results.count - 1 {
-                            Rectangle()
-                                .fill(DriveTheme.stroke)
-                                .frame(height: 1)
-                                .padding(.leading, 60)
+                // 결과는 5개만 보이고 나머지는 목록 안에서 스크롤한다.
+                // 새 검색이면 목록을 새로 만들어 스크롤이 맨 위에서 시작한다.
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(results.enumerated()), id: \.element.id) { index, place in
+                            Button {
+                                select(place)
+                            } label: {
+                                searchResultRow(place)
+                            }
+                            .buttonStyle(.plain)
+                            if index < results.count - 1 {
+                                Rectangle()
+                                    .fill(DriveTheme.stroke)
+                                    .frame(height: 1)
+                                    .padding(.leading, 60)
+                            }
                         }
                     }
                 }
+                .id(results.map(\.id).joined(separator: "\n"))
+                .frame(height: searchResultsListHeight)
                 .background(DriveTheme.card)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
@@ -868,7 +880,7 @@ struct DestinationView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56, alignment: .leading)
         .background(selected ? DriveTheme.blue.opacity(0.22) : Color.clear)
         .contentShape(Rectangle())
     }
