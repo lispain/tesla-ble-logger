@@ -193,19 +193,19 @@ final class HighwayRestService {
         }
     }
 
-    /// 펼쳐 볼 때마다 충전 상태를 새로 받아 온다 (3분에 한 번).
+    /// 펼쳐 볼 때마다 충전 상태를 새로 받아 온다 (1분에 한 번).
     func refreshStatusesIfNeeded(dataGoKrKey: String) {
         let key = dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let keyAppeared = !key.isEmpty && !hasDataKey
         hasDataKey = !key.isEmpty
         if keyAppeared {
-            // 키를 새로 넣은 경우 3분 제한에 걸리지 않게 바로 다시 조회한다.
+            // 키를 새로 넣은 경우 1분 제한에 걸리지 않게 바로 다시 조회한다.
             lastStatusAttempt = .distantPast
             stationsFetchFailed = false
             if !seeds.isEmpty { note = noteText(); publish() }
         }
         guard !key.isEmpty, !statusRefreshing, !seeds.isEmpty else { return }
-        guard Date().timeIntervalSince(lastStatusAttempt) > 180 else { return }
+        guard Date().timeIntervalSince(lastStatusAttempt) > 60 else { return }
         lastStatusAttempt = Date()
         statusRefreshing = true
         let generation = self.generation
@@ -374,13 +374,18 @@ final class HighwayRestService {
             publish()
             return
         }
-        let fresh = !stations.isEmpty && Date().timeIntervalSince(stationsFetchedAt) < 12 * 3600
-        guard !fresh else {
+        // 첫 표시는 캐시로 즉시 보여 주되, 1분이 지난 캐시는 경로를 불러올 때
+        // 백그라운드에서 최신 조회로 교체한다. 오래된 캐시가 그대로 남지 않게 한다.
+        let fresh = !stations.isEmpty && Date().timeIntervalSince(stationsFetchedAt) < 60
+        guard !fresh, !statusRefreshing else {
             note = noteText()
             publish()
             return
         }
+        lastStatusAttempt = Date()
+        statusRefreshing = true
         let fetched = await Self.fetchStations(serviceKey: key)
+        statusRefreshing = false
         guard generation == self.generation else { return }
         if let fetched, !fetched.isEmpty {
             stationsFetchFailed = false

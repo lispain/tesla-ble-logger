@@ -354,7 +354,7 @@ final class RouteGuideService: ObservableObject {
         publish(lat: lat, lon: lon)
     }
 
-    /// 경로 상세를 펼칠 때 휴게소 충전 상태를 새로 받아 온다 (3분에 한 번).
+    /// 경로 상세를 펼칠 때 휴게소 충전 상태를 새로 받아 온다 (1분에 한 번).
     func refreshRestStatus(dataGoKrKey: String) {
         restService.refreshStatusesIfNeeded(dataGoKrKey: dataGoKrKey)
     }
