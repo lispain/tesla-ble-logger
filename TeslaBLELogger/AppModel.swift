@@ -11,6 +11,10 @@ final class AppModel: ObservableObject {
     @Published var statusText: String = "대기 중"
     @Published var isLogging = false
     @Published var isRecordingTrip = false
+    /// 진행 중인 구간의 실시간 거리·시간. 구간이 확정되기 전에도 주행 화면의
+    /// '이번 구간'·'주행 시간'이 채워지도록 샘플마다 갱신한다.
+    @Published var activeTripDistanceKm: Double = 0
+    @Published var activeTripDurationSeconds: Double = 0
     @Published var lastSample: VehicleSample?
     @Published var legs: [TripLeg] = []
     @Published var pairAsOwner = false
@@ -164,6 +168,7 @@ final class AppModel: ObservableObject {
                 self.handleFinalizedLeg(leg)
             }
             self.isRecordingTrip = self.recorder.isRecording
+            self.refreshActiveTrip()
             #if canImport(ActivityKit)
             LiveActivityManager.shared.update(sample: sample, speedLimit: nil, guide: nil, camera: nil)
             #endif
@@ -288,9 +293,22 @@ final class AppModel: ObservableObject {
             handleFinalizedLeg(leg)
         }
         isRecordingTrip = false
+        refreshActiveTrip()
         isLogging = false
         UserDefaults.standard.set(false, forKey: "wasLogging")
         autoStartSuppressedUntil = Date().addingTimeInterval(Self.autoStartSuppression)
+    }
+
+    /// 진행 중 구간의 실시간 거리·시간을 화면에 반영한다.
+    /// 기록이 끝났으면 0으로 되돌려 다음 구간 전까지 빈 값이 남지 않게 한다.
+    private func refreshActiveTrip() {
+        guard recorder.isRecording else {
+            if activeTripDistanceKm != 0 { activeTripDistanceKm = 0 }
+            if activeTripDurationSeconds != 0 { activeTripDurationSeconds = 0 }
+            return
+        }
+        activeTripDistanceKm = recorder.currentTripDistanceKm
+        activeTripDurationSeconds = recorder.currentTripDurationSeconds
     }
 
     func searchPlaces(keyword: String) async -> [DestinationPlace] {

@@ -132,6 +132,26 @@ final class TripRecorder {
         return finishTrip(endSample: lastSample)
     }
 
+    // MARK: - 진행 중 구간 실시간 값
+
+    /// 진행 중인 구간의 지금까지 거리(km).
+    /// 확정(finishTrip)과 같은 규칙으로 누적거리(odometer) 차이를 우선 쓰고,
+    /// 누적거리를 못 받을 때는 GPS 누적거리를 쓴다.
+    var currentTripDistanceKm: Double {
+        guard isRecording, let start = tripStart else { return 0 }
+        if let startOdo = start.odometerKm, let lastOdo = lastSample?.odometerKm,
+           lastOdo >= startOdo {
+            return max(0, lastOdo - startOdo)
+        }
+        return max(0, gpsDistanceKm)
+    }
+
+    /// 진행 중인 구간의 경과 시간(초). 시작 시각은 확정 때와 같은 tripStart를 쓴다.
+    var currentTripDurationSeconds: TimeInterval {
+        guard isRecording, let start = tripStart else { return 0 }
+        return max(0, (lastSample?.date ?? start.date).timeIntervalSince(start.date))
+    }
+
     func deleteLegs(at offsets: IndexSet, sortedDescending: [TripLeg]) {
         let ids = Set(offsets.map { sortedDescending[$0].id })
         legs.removeAll { ids.contains($0.id) }

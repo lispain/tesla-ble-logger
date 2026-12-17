@@ -122,6 +122,9 @@ final class TeslaBLEService {
         connection?.close()
         vehicle = nil
         connection = nil
+        isDrivingPoll = false
+        hasCachedChargeState = false
+        hasCachedLocationState = false
         status = .idle
     }
 
@@ -159,6 +162,13 @@ final class TeslaBLEService {
                 catch { log("ping 실패: \(error.localizedDescription)") }
                 status = .connected
 
+                // 새 세션은 전체 카테고리를 한 번씩 읽으며 시작한다(캐시 초기화).
+                isDrivingPoll = false
+                hasCachedChargeState = false
+                hasCachedLocationState = false
+                lastChargeFetchAt = .distantPast
+                lastLocationFetchAt = .distantPast
+
                 var failures = 0
                 while shouldStayConnected, !Task.isCancelled {
                     do {
@@ -166,12 +176,18 @@ final class TeslaBLEService {
                         if failures > 0 { log("데이터 조회 성공 (재시도 \(failures)회 후)") }
                         failures = 0
                         status = .connected
-                        onSample?(Self.sample(from: data))
-                        // 주행 중에는 촘촘히, 주차 중에는 느슨하게 읽는다.
-                        let gear = Self.gear(from: data)
-                        try await Task.sleep(nanoseconds: gear.isDriving ? 2_000_000_000 : 5_000_000_000)
+                        let sample = Self.sample(from: data)
+                        // 다음 턴부터는 이번에 읽은 기어 상태에 맞춰 요청 묶음과 간격을 고른다.
+                        isDrivingPoll = sample.gear.isDriving
+                        onSample?(sample)
+                        // 주행 중에는 0.2초로 속도·기어를 BLE가 응답하는 최대 속도로 갱신하고,
+                        // 주차 중에는 기존처럼 5초 간격으로 느슨하게 읽는다.
+                        try await Task.sleep(nanoseconds: isDrivingPoll ? 200_000_000 : 5_000_000_000)
                     } catch {
                         failures += 1
+                        // 주행 중 연속 실패는 초고속 폴링을 잠시 접고, 다음 턴에
+                        // 전체 카테고리를 한 번 읽어 상태를 되찾게 한다.
+                        if failures >= 2 { isDrivingPoll = false }
                         if failures >= 5 { throw error }
                         log("데이터 조회 실패 \(failures)/5: \(error.localizedDescription)")
                         status = .failed("데이터 조회 재시도 중 (\(failures)/5): \(error.localizedDescription)")
@@ -480,12 +496,33 @@ final class TeslaBLEService {
     /// flags는 항상 2(응답 암호화 비트)다. 0/1은 차가 fault 28로 거부한다.
     private var lastDataCompositionLog = ""
 
+    /// 주행 중 초고속 폴링 상태. true면 driveState만 0.2초 간격으로 읽고
+    /// 충전·위치는 15초에 한 번만 새로 읽는다.
+    private var isDrivingPoll = false
+    /// 주행 중에는 매 턴 충전·위치를 읽지 않으므로 마지막 값을 들고 있다가 합쳐,
+    /// 화면의 배터리·위치가 깜빡이거나 사라지지 않게 한다.
+    private var cachedChargeState = CarServer_ChargeState()
+    private var cachedLocationState = CarServer_LocationState()
+    private var hasCachedChargeState = false
+    private var hasCachedLocationState = false
+    private var lastChargeFetchAt: Date = .distantPast
+    private var lastLocationFetchAt: Date = .distantPast
+    /// 주행 중 충전·위치를 새로 읽는 간격(초).
+    private let slowCategoryInterval: TimeInterval = 15
+
     private func fetchDataWithFallbacks(_ vehicle: TeslaVehicle, attempt: Int) async throws -> CarServer_VehicleData {
         vehicle.flags = TeslaVehicle.defaultFlags
         var merged = CarServer_VehicleData()
         var succeeded: [String] = []
         var failed: [String] = []
         var lastError: Error?
+
+        // 주행 중에는 충전·위치를 15초에 한 번만 새로 읽고, 그 사이에는 캐시를 쓴다.
+        let now = Date()
+        let refreshCharge = !isDrivingPoll || !hasCachedChargeState
+            || now.timeIntervalSince(lastChargeFetchAt) >= slowCategoryInterval
+        let refreshLocation = !isDrivingPoll || !hasCachedLocationState
+            || now.timeIntervalSince(lastLocationFetchAt) >= slowCategoryInterval
 
         // 주행(속도·기어·누적거리)을 먼저 읽어 주행 기록이 끊기지 않게 한다.
         do {
@@ -497,23 +534,44 @@ final class TeslaBLEService {
             lastError = error
             log("데이터 요청 실패: 주행만, \(error.localizedDescription)")
         }
-        do {
-            let data = try await Self.vehicleData(vehicle, charge: true, drive: false, location: false)
-            if data.hasChargeState { merged.chargeState = data.chargeState }
-            succeeded.append("충전")
-        } catch {
-            failed.append("충전")
-            lastError = error
-            log("데이터 요청 실패: 충전만, \(error.localizedDescription)")
+        if refreshCharge {
+            // 실패해도 다음 15초까지는 다시 밀어붙이지 않는다.
+            lastChargeFetchAt = now
+            do {
+                let data = try await Self.vehicleData(vehicle, charge: true, drive: false, location: false)
+                if data.hasChargeState {
+                    merged.chargeState = data.chargeState
+                    cachedChargeState = data.chargeState
+                    hasCachedChargeState = true
+                }
+                succeeded.append("충전")
+            } catch {
+                failed.append("충전")
+                lastError = error
+                log("데이터 요청 실패: 충전만, \(error.localizedDescription)")
+            }
+        } else if hasCachedChargeState {
+            merged.chargeState = cachedChargeState
+            succeeded.append("충전(유지)")
         }
-        do {
-            let data = try await Self.vehicleData(vehicle, charge: false, drive: false, location: true)
-            if data.hasLocationState { merged.locationState = data.locationState }
-            succeeded.append("위치")
-        } catch {
-            failed.append("위치")
-            lastError = error
-            log("데이터 요청 실패: 위치만, \(error.localizedDescription)")
+        if refreshLocation {
+            lastLocationFetchAt = now
+            do {
+                let data = try await Self.vehicleData(vehicle, charge: false, drive: false, location: true)
+                if data.hasLocationState {
+                    merged.locationState = data.locationState
+                    cachedLocationState = data.locationState
+                    hasCachedLocationState = true
+                }
+                succeeded.append("위치")
+            } catch {
+                failed.append("위치")
+                lastError = error
+                log("데이터 요청 실패: 위치만, \(error.localizedDescription)")
+            }
+        } else if hasCachedLocationState {
+            merged.locationState = cachedLocationState
+            succeeded.append("위치(유지)")
         }
 
         guard !succeeded.isEmpty else {

@@ -214,8 +214,40 @@ final class LiveActivityManager: ObservableObject {
 
 // MARK: - 주행 탭 (시안 3: 속도 게이지 · 목적지 안내 · 배터리)
 
+/// 주행 화면을 보는 동안 아이폰 자동 잠금으로 화면이 어두워지지 않게 한다.
+/// 0.7.40까지는 isIdleTimerDisabled를 두는 곳이 없어, 아이폰 자동 잠금 시간이
+/// 지나면 주행 중에 화면이 꺼졌다. 대시보드가 화면에 떠 있고 앱이 포그라운드일
+/// 때만 켜고, 다른 탭·화면으로 옮겨 가거나 백그라운드로 내려가면 바로 되돌린다.
+@MainActor
+final class ScreenAwakeController {
+    static let shared = ScreenAwakeController()
+
+    private var dashboardVisible = false
+    private var foreground = true
+
+    func setDashboardVisible(_ visible: Bool) {
+        dashboardVisible = visible
+        apply()
+    }
+
+    func setForeground(_ isForeground: Bool) {
+        foreground = isForeground
+        apply()
+    }
+
+    private func apply() {
+        #if canImport(UIKit)
+        let disable = dashboardVisible && foreground
+        guard UIApplication.shared.isIdleTimerDisabled != disable else { return }
+        UIApplication.shared.isIdleTimerDisabled = disable
+        #endif
+    }
+}
+
 struct DashboardView: View {
     @EnvironmentObject var model: AppModel
+    /// 앱이 앞에 있는 동안만 자동 잠금을 막기 위해 본다.
+    @Environment(\.scenePhase) private var scenePhase
     // 단속·제한속도 서비스는 AppModel이 샘플마다 구동하는 공유 인스턴스를 본다.
     // (백그라운드 PiP 갱신이 대시보드 뷰에 의존하지 않게 하기 위함)
     @ObservedObject private var speedLimit = SpeedLimitService.shared
@@ -299,9 +331,20 @@ struct DashboardView: View {
                   })
         }
         .onAppear {
+            // 주행 화면을 보는 동안에는 자동 잠금으로 화면이 어두워지지 않게 한다.
+            ScreenAwakeController.shared.setForeground(scenePhase == .active)
+            ScreenAwakeController.shared.setDashboardVisible(true)
             // 앱을 새로 켰을 때 밤사이 남은 안내부터 정리한다. 차량 연결을
             // 기다리지 않으므로 어제 목적지가 상단에 다시 뜨지 않는다.
             expireStaleGuidanceIfNeeded(now: Date(), gear: model.lastSample?.gear)
+        }
+        .onDisappear {
+            // 다른 탭·화면으로 옮겨 가면 배터리를 아끼도록 바로 되돌린다.
+            ScreenAwakeController.shared.setDashboardVisible(false)
+        }
+        .onChange(of: scenePhase) { phase in
+            // 백그라운드로 내려가면 끄고, 다시 앞으로 나오면 다시 켠다.
+            ScreenAwakeController.shared.setForeground(phase == .active)
         }
         .onChange(of: routeGuide.guide == nil) { isNil in
             // 경로 안내가 끊기면 펼친 상세도 같이 접는다.
@@ -1078,14 +1121,29 @@ struct DashboardView: View {
     }
 
     private var lastTripDistance: String {
+        // 구간이 끝나기 전에도 이번 구간 거리가 바로 보이게 한다.
+        if model.isRecordingTrip {
+            return String(format: "%.1f km", model.activeTripDistanceKm)
+        }
         guard let leg = lastLeg else { return "-" }
         return String(format: "%.1f km", leg.distanceKm)
     }
 
     private var lastTripDuration: String {
-        guard let leg = lastLeg else { return "-" }
-        let seconds = max(0, Int(leg.endAt.timeIntervalSince(leg.startAt)))
-        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
+        let seconds: Int
+        if model.isRecordingTrip {
+            seconds = max(0, Int(model.activeTripDurationSeconds))
+        } else if let leg = lastLeg {
+            seconds = max(0, Int(leg.endAt.timeIntervalSince(leg.startAt)))
+        } else {
+            return "-"
+        }
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let rest = seconds % 60
+        // 한 시간이 넘는 주행은 시:분:초로 보여 준다.
+        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, rest) }
+        return String(format: "%02d:%02d", minutes, rest)
     }
 
     private func odometerText(_ sample: VehicleSample) -> String {
