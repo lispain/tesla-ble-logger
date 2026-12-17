@@ -19,22 +19,28 @@ struct DestinationPlace: Identifiable, Equatable, Codable {
     var longitude: Double
     /// 이 결과를 준 API. 저장된 기록과의 하위 호환을 위해 없으면 카카오로 본다.
     var source: PlaceSource = .kakao
+    /// 검색할 때 Google Places(New)가 준 Place ID(places.id).
+    /// 있으면 목적지 전송(Place ID 형식)에서 네트워크 재조회 없이 그대로 `refId:`로 쓴다.
+    /// 예전에 저장한 검색·전송 기록에는 이 값이 없으므로 옵셔널이고, 없으면 nil로 읽는다.
+    var googlePlaceId: String? = nil
 
     var id: String { "\(name)|\(latitude)|\(longitude)" }
     var address: String { roadAddress.isEmpty ? lotAddress : roadAddress }
 
     init(name: String, roadAddress: String, lotAddress: String,
-         latitude: Double, longitude: Double, source: PlaceSource = .kakao) {
+         latitude: Double, longitude: Double, source: PlaceSource = .kakao,
+         googlePlaceId: String? = nil) {
         self.name = name
         self.roadAddress = roadAddress
         self.lotAddress = lotAddress
         self.latitude = latitude
         self.longitude = longitude
         self.source = source
+        self.googlePlaceId = googlePlaceId
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, roadAddress, lotAddress, latitude, longitude, source
+        case name, roadAddress, lotAddress, latitude, longitude, source, googlePlaceId
     }
 
     init(from decoder: Decoder) throws {
@@ -45,6 +51,7 @@ struct DestinationPlace: Identifiable, Equatable, Codable {
         latitude = try container.decode(Double.self, forKey: .latitude)
         longitude = try container.decode(Double.self, forKey: .longitude)
         source = try container.decodeIfPresent(PlaceSource.self, forKey: .source) ?? .kakao
+        googlePlaceId = try container.decodeIfPresent(String.self, forKey: .googlePlaceId)
     }
 }
 
@@ -99,6 +106,9 @@ struct SendRecord: Identifiable, Codable {
     var longitude: Double
     var isClient: Bool
     var clientName: String
+    /// 전송에 실제로 쓴 Google Place ID. 있으면 다음에 같은 곳을 보낼 때 재조회 없이 쓴다.
+    /// (예전 저장 기록에는 없어서 옵셔널)
+    var googlePlaceId: String? = nil
 
     /// 차계부에 기록되는가 (업무용만).
     var logbookIncluded: Bool { purpose == .business }
@@ -110,7 +120,8 @@ struct SendRecord: Identifiable, Codable {
     var address: String { roadAddress.isEmpty ? lotAddress : roadAddress }
     var place: DestinationPlace {
         DestinationPlace(name: placeName, roadAddress: roadAddress,
-                         lotAddress: lotAddress, latitude: latitude, longitude: longitude)
+                         lotAddress: lotAddress, latitude: latitude, longitude: longitude,
+                         googlePlaceId: googlePlaceId)
     }
 }
 
@@ -327,9 +338,12 @@ enum GooglePlaceSearch {
             guard let location = item.location,
                   let name = item.displayName?.text, !name.isEmpty else { return nil }
             let address = item.formattedAddress ?? ""
+            // places.id 응답값을 그대로 보관한다. 이후 목적지 전송에서 재조회 없이 쓴다.
+            let placeId = item.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return DestinationPlace(name: name, roadAddress: address, lotAddress: "",
                                     latitude: location.latitude, longitude: location.longitude,
-                                    source: .google)
+                                    source: .google,
+                                    googlePlaceId: placeId.isEmpty ? nil : placeId)
         }
     }
 }
@@ -376,7 +390,15 @@ enum PlaceSearch {
         for place in kakaoPlaces ?? [] where !merged.contains(where: { isDuplicate(place, $0) }) {
             merged.append(place)
         }
-        for place in googlePlaces ?? [] where !merged.contains(where: { isDuplicate(place, $0) }) {
+        for place in googlePlaces ?? [] {
+            if let index = merged.firstIndex(where: { isDuplicate(place, $0) }) {
+                // 카카오 결과가 먼저 들어간 같은 장소면 Google Place ID만 옮겨 붙인다.
+                // 이렇게 해야 카카오로 검색한 장소도 Place ID 형식 전송에서 재조회를 건너뛴다.
+                if merged[index].googlePlaceId == nil, let id = place.googlePlaceId, !id.isEmpty {
+                    merged[index].googlePlaceId = id
+                }
+                continue
+            }
             merged.append(place)
         }
         let places = Array(ranked(merged, keyword: keyword).prefix(30))
@@ -530,10 +552,17 @@ enum NavigationActionEncoder {
         return action(vehicleActionField: 53, inner: inner)
     }
 
-    /// NavigationWaypointsRequest(field 90). 각 항목은 "refId:<Google Place ID>" 같은 문자열이다.
-    static func waypoints(_ values: [String]) -> Data {
+    /// NavigationWaypointsRequest(field 90).
+    /// proto는 `string waypoints = 1` 한 칸이고, 항목은 쉼표로 이어 붙인 한 문자열이다.
+    /// (`"refId:ChIJ…,refId:ChIJ…"` — 마지막 항목이 최종 목적지, 앞은 경유지)
+    /// 예전처럼 항목마다 field 1을 따로 실으면 같은 필드가 여러 번 나가 마지막 항목만 남는다.
+    /// 실차 제보로 항목은 9곳까지만 확실히 처리되고, Place ID는 `ChIJ`로 시작하는 온전한 값이어야 한다.
+    static func waypoints(_ entries: [String]) -> Data {
+        let values = entries
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         var inner = Data()
-        for value in values { inner.append(stringField(1, value)) }
+        if !values.isEmpty { inner.append(stringField(1, values.joined(separator: ","))) }
         return action(vehicleActionField: 90, inner: inner)
     }
 

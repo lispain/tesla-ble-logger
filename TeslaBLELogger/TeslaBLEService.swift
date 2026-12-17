@@ -420,12 +420,21 @@ final class TeslaBLEService {
 
     /// TesDrive 방식 BLE 직접 전송: Infotainment 세션 + AES-GCM 암호화 RoutableMessage.
     /// 기록 중이면 기존 연결을 쓰고, 아니면 일회성으로 연결해 보낸다.
+    /// 반환값은 이번 전송에 쓴 Google Place ID(없거나 쓰지 않았으면 nil).
+    @discardableResult
     func sendDestination(vin: String, place: DestinationPlace, variant: DestinationVariant,
-                         googlePlacesKey: String = "") async throws {
+                         googlePlacesKey: String = "") async throws -> String? {
         var googlePlaceId: String?
         if variant.requiresGooglePlaceId {
-            googlePlaceId = try await GooglePlaceIDLookup.placeID(for: place, apiKey: googlePlacesKey)
-            log("Google Place ID 조회 완료: \(place.name)")
+            // 검색할 때 받아 둔 Place ID가 있으면 그대로 쓴다(네트워크 재조회 생략).
+            let stored = place.googlePlaceId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !stored.isEmpty {
+                googlePlaceId = stored
+                log("저장된 Google Place ID 사용(재조회 생략): \(place.name) · \(stored)")
+            } else {
+                googlePlaceId = try await GooglePlaceIDLookup.placeID(for: place, apiKey: googlePlacesKey)
+                log("Google Place ID 조회 완료: \(place.name) · \(googlePlaceId ?? "")")
+            }
         }
         let payload = variant.payload(for: place, googlePlaceId: googlePlaceId)
         log("목적지 BLE 전송 시작: \(place.name), \(variant.label), payload \(payload.count)B")
@@ -433,7 +442,7 @@ final class TeslaBLEService {
             vehicle.flags = TeslaVehicle.defaultFlags
             let response = try await vehicle.sendRawInfotainmentAction(payload)
             log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
-            return
+            return googlePlaceId
         }
         let connection = try BLEConnection(vin: vin.uppercased())
         try await connection.connect(timeout: 20)
@@ -458,6 +467,7 @@ final class TeslaBLEService {
         vehicle.flags = TeslaVehicle.defaultFlags
         let response = try await vehicle.sendRawInfotainmentAction(payload)
         log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
+        return googlePlaceId
     }
 
     /// 카테고리를 하나씩 나눠 순차 요청하고 결과를 합친다.

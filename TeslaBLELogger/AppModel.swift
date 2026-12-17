@@ -66,6 +66,24 @@ final class AppModel: ObservableObject {
     private var routeGroupId = UUID()
     var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
 
+    /// 이번 실행 동안 알아낸 Google Place ID. 같은 장소를 다시 보낼 때 재조회를 건너뛰려고 둔다.
+    /// (장소 id는 이름+좌표라 재검색해도 같은 키가 나온다. 앱을 끄면 사라진다.)
+    private var placeIDCache: [String: String] = [:]
+
+    private func placeWithCachedID(_ place: DestinationPlace) -> DestinationPlace {
+        guard place.googlePlaceId == nil, let id = placeIDCache[place.id], !id.isEmpty else {
+            return place
+        }
+        var copy = place
+        copy.googlePlaceId = id
+        return copy
+    }
+
+    private func cachePlaceID(_ id: String?, for place: DestinationPlace) {
+        guard let id, !id.isEmpty else { return }
+        placeIDCache[place.id] = id
+    }
+
     let service = TeslaBLEService()
     let recorder = TripRecorder()
     let locationManager = LocationManager()
@@ -352,10 +370,12 @@ final class AppModel: ObservableObject {
         updateActiveRouteText()
         Task {
             do {
-                try await service.sendDestination(
-                    vin: vin, place: stop.place, variant: preferredDestinationVariant,
+                let place = placeWithCachedID(stop.place)
+                let usedPlaceId = try await service.sendDestination(
+                    vin: vin, place: place, variant: preferredDestinationVariant,
                     googlePlacesKey: googlePlacesKey)
-                recordSend(stop: stop, index: index, total: total)
+                cachePlaceID(usedPlaceId, for: place)
+                recordSend(stop: stop, index: index, total: total, googlePlaceId: usedPlaceId)
                 #if canImport(ActivityKit)
                 LiveActivityManager.shared.start(destination: stop.place.name,
                                                  sample: lastSample, reason: "목적지 전송")
@@ -406,7 +426,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func recordSend(stop: StopDraft, index: Int, total: Int) {
+    private func recordSend(stop: StopDraft, index: Int, total: Int, googlePlaceId: String? = nil) {
         let record = SendRecord(
             groupId: routeGroupId,
             sentAt: Date(),
@@ -422,7 +442,8 @@ final class AppModel: ObservableObject {
             latitude: stop.place.latitude,
             longitude: stop.place.longitude,
             isClient: stop.effectiveIsClient,
-            clientName: stop.effectiveClientName
+            clientName: stop.effectiveClientName,
+            googlePlaceId: googlePlaceId
         )
         sendRecords.append(record)
         Self.saveSendRecords(sendRecords)
@@ -480,8 +501,10 @@ final class AppModel: ObservableObject {
         destinationStatus = "전송 중..."
         Task {
             do {
-                try await service.sendDestination(vin: vin, place: place, variant: variant,
+                let placeWithID = placeWithCachedID(place)
+                let usedPlaceId = try await service.sendDestination(vin: vin, place: placeWithID, variant: variant,
                                                   googlePlacesKey: googlePlacesKey)
+                cachePlaceID(usedPlaceId, for: placeWithID)
                 destinationStatus = "전송 완료. 차 화면에서 바로 경로가 설정되는지 확인하세요"
                 #if canImport(ActivityKit)
                 LiveActivityManager.shared.start(destination: place.name,
