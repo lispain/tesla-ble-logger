@@ -135,17 +135,17 @@ struct CameraIconTuningView: View {
             }
             DriveHairline()
             sliderRow("숫자 가로 위치", value: $generalNumberDX, range: -0.15...0.15, step: 0.002,
-                      readout: signedPercent(generalNumberDX)) {
+                      readout: signedPercent(generalNumberDX)) { _ in
                 "오른쪽 +, 왼쪽 − (지름 대비)"
             }
             DriveHairline()
             sliderRow("숫자 세로 위치", value: $generalNumberDY, range: -0.15...0.15, step: 0.002,
-                      readout: signedPercent(generalNumberDY)) {
+                      readout: signedPercent(generalNumberDY)) { _ in
                 "아래 +, 위 − (지름 대비)"
             }
             DriveHairline()
             sliderRow("아이콘 지름", value: $generalDiameter, range: 50...140, step: 0.5,
-                      readout: "\(oneDecimal(generalDiameter))pt") {
+                      readout: "\(oneDecimal(generalDiameter))pt") { _ in
                 "주행 화면 속도계 옆 아이콘 크기"
             }
         }
@@ -164,7 +164,7 @@ struct CameraIconTuningView: View {
             }
             DriveHairline()
             sliderRow("\"구간\" 세로 위치", value: $sectionLabelDY, range: -0.15...0.15, step: 0.002,
-                      readout: signedPercent(sectionLabelDY)) {
+                      readout: signedPercent(sectionLabelDY)) { _ in
                 "기준 −12%에 더해집니다 (아래 +, 위 −)"
             }
             DriveHairline()
@@ -174,12 +174,12 @@ struct CameraIconTuningView: View {
             }
             DriveHairline()
             sliderRow("숫자 세로 위치", value: $sectionNumberDY, range: -0.15...0.15, step: 0.002,
-                      readout: signedPercent(sectionNumberDY)) {
+                      readout: signedPercent(sectionNumberDY)) { _ in
                 "기준 +17%에 더해집니다 (아래 +, 위 −)"
             }
             DriveHairline()
             sliderRow("아이콘 지름", value: $sectionDiameter, range: 50...140, step: 0.5,
-                      readout: "\(oneDecimal(sectionDiameter))pt") {
+                      readout: "\(oneDecimal(sectionDiameter))pt") { _ in
                 "주행 화면 속도계 옆 아이콘 크기"
             }
         }
