@@ -301,6 +301,12 @@ struct DashboardView: View {
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
+    /// 단속 아이콘 지름은 설정의 '임시: 단속 아이콘 튜닝'에서 정한 값을 쓴다.
+    /// (기본 94.2 / 82.8 — 2026-12-17 확정값)
+    @AppStorage(CameraIconTuning.generalDiameterKey)
+    private var cameraIconGeneralDiameter = CameraIconTuning.generalDiameter
+    @AppStorage(CameraIconTuning.sectionDiameterKey)
+    private var cameraIconSectionDiameter = CameraIconTuning.sectionDiameter
     /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
     @State private var routePanelExpanded = false
     /// P로 바꾼 시각. 5분이 지나면 경로 안내를 지운다(앱 재실행 뒤에도 이어지게 저장).
@@ -944,8 +950,8 @@ struct DashboardView: View {
                         // 단속 중: 확정 아이콘(일반/구간 + 남은 거리 배지).
                         // 위쪽 단속 카드는 두지 않고 속도 게이지 오른쪽 아래에만 표시한다.
                         // 확정값(2026-12-17, 미리보기 기준 지름 60·right 12·bottom 18):
-                        // 일반 크기 157%·가로 +7·세로 0 → 지름 94.2, trailing 5, bottom 18
-                        // 구간 크기 138%·가로 +8·세로 0 → 지름 82.8, trailing 4, bottom 18
+                        // 일반 94.2·trailing 5, 구간 82.8·trailing 4, bottom 18.
+                        // 지름은 튜닝 화면 값(CameraIconTuning)을 그대로 쓴다.
                         CameraAlertIcon(
                             limitKmh: camera.limitKmh ?? limitSignKmh,
                             distanceM: camera.isSection
@@ -953,7 +959,8 @@ struct DashboardView: View {
                                 : camera.distanceM,
                             isSection: camera.isSection,
                             sectionAvgSpeedKmh: camera.sectionAvgSpeedKmh,
-                            diameter: camera.isSection ? 82.8 : 94.2)
+                            diameter: CGFloat(camera.isSection
+                                ? cameraIconSectionDiameter : cameraIconGeneralDiameter))
                             .padding(.trailing, camera.isSection ? 4 : 5)
                             .padding(.bottom, 18)
                     } else if let limit = limitSignKmh {

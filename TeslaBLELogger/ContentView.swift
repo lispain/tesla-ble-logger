@@ -46,6 +46,8 @@ struct SettingsView: View {
     @State private var showPairing = false
     @State private var showKakaoKeys = false
     @State private var showPlaces = false
+    /// 임시: 단속 아이콘 모양을 슬라이더로 맞춰 보는 화면.
+    @State private var showIconTuning = false
 
     private let overSpeedChoices = [0, 5, 10, 15, 20]
 
@@ -56,6 +58,7 @@ struct SettingsView: View {
                     DriveScreenHeader(title: "설정", subtitle: "연결과 안내 방식을 정해요")
                     vehicleSection
                     navigationSection
+                    cameraIconTuningSection
                     restChargerSection
                     floatingSection
                     logbookSection
@@ -68,6 +71,7 @@ struct SettingsView: View {
             .background(DriveTheme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $logFile) { file in ShareSheet(items: [file.url]) }
+            .sheet(isPresented: $showIconTuning) { CameraIconTuningView() }
         }
         .environment(\.colorScheme, .dark)
     }
@@ -217,6 +221,25 @@ struct SettingsView: View {
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(DriveTheme.blue)
                     }
+                }
+            }
+        }
+    }
+
+    // MARK: 임시: 단속 아이콘 튜닝
+
+    /// 단속 아이콘의 테두리·숫자 크기·위치·지름을 앱 안에서 직접 맞춰 보는 입구.
+    /// 맞춘 값을 확정하면 이 섹션과 CameraIconTuningView를 지우고 기본값만 남기면 된다.
+    private var cameraIconTuningSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "임시: 단속 아이콘 튜닝")
+            DriveCard(spacing: 10) {
+                Text("일반·구간 단속 아이콘의 테두리 두께, 숫자·글자 크기, X/Y 위치, 지름을 슬라이더로 맞춰 보세요. 바꾼 값은 주행 화면 아이콘에 바로 반영되고, '수치 복사'로 마음에 든 값을 남길 수 있어요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                DrivePrimaryButton(title: "단속 아이콘 튜닝 열기", tint: DriveTheme.blue) {
+                    showIconTuning = true
                 }
             }
         }
