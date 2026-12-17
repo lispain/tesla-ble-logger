@@ -17,6 +17,10 @@ struct TeslaBLELoggerApp: App {
                 .onChange(of: scenePhase) { phase in
                     if phase == .active {
                         model.autoStartLogging()
+                        PiPManager.shared.prepareIfEnabled()
+                    } else if phase == .inactive {
+                        // 홈·다른 앱으로 나가는 순간 PiP를 띄운다(자동 시작 보조).
+                        PiPManager.shared.appWillResignActive()
                     }
                 }
         }

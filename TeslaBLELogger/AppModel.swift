@@ -149,6 +149,16 @@ final class AppModel: ObservableObject {
                 sample.longitude = location.coordinate.longitude
             }
             self.lastSample = sample
+            // 화면 밖 표시(PiP)용 공유 상태와 단속·제한속도 서비스를 여기서 구동한다.
+            // 대시보드 뷰가 떠 있지 않거나 앱이 백그라운드여도 갱신이 이어진다.
+            DriveLiveState.shared.updateVehicleSpeed(sample.speedKmh)
+            if let lat = sample.latitude, let lon = sample.longitude {
+                KakaoSafetyService.shared.startIfNeeded(nativeKey: self.kakaoNativeKey)
+                SpeedLimitService.shared.update(lat: lat, lon: lon)
+                SpeedCameraService.shared.update(
+                    lat: lat, lon: lon, speedKmh: sample.speedKmh,
+                    roadLimitKmh: SpeedLimitService.shared.limitKmh)
+            }
             if let leg = self.recorder.handle(sample) {
                 self.legs = self.recorder.legs
                 self.handleFinalizedLeg(leg)
@@ -199,7 +209,11 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(2, forKey: "preferredDestinationVariantVersion")
         }
         locationManager.onLocation = { [weak self] location in
-            Task { @MainActor in self?.checkAutoSwitch(location: location) }
+            Task { @MainActor in
+                DriveLiveState.shared.updateGPSSpeed(
+                    metersPerSecond: location.speed)
+                self?.checkAutoSwitch(location: location)
+            }
         }
         vehicleName = UserDefaults.standard.string(forKey: "vehicleName") ?? vehicleName
         batteryCapacityText = UserDefaults.standard.string(forKey: "batteryCapacity") ?? ""
@@ -380,6 +394,7 @@ final class AppModel: ObservableObject {
                 LiveActivityManager.shared.start(destination: stop.place.name,
                                                  sample: lastSample, reason: "목적지 전송")
                 #endif
+                PiPManager.shared.prepareIfEnabled()
                 if index < total - 1 {
                     destinationStatus = routeAutoSwitch
                         ? "\(stop.place.name) 전송 완료. 1km 전에 다음 목적지를 자동 전송해요"
@@ -510,6 +525,7 @@ final class AppModel: ObservableObject {
                 LiveActivityManager.shared.start(destination: place.name,
                                                  sample: lastSample, reason: "목적지 전송")
                 #endif
+                PiPManager.shared.prepareIfEnabled()
             } catch {
                 destinationStatus = "전송 실패: \(error.localizedDescription)"
                 service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription)")

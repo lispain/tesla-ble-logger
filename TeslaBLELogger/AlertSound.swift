@@ -12,8 +12,9 @@ import UIKit
 // - 제한속도 초과: 빠른 3연 비프(1320Hz)를 4초 간격 반복 + 진동,
 //   음성 "속도를 줄이세요"는 20초 간격으로만
 // 음성 안내는 AVSpeechSynthesizer(ko-KR)로 가능해 함께 구현했다.
-// 오디오 세션은 .playback + .duckOthers라 무음 스위치와 무관하게 들리고,
-// 재생 중인 음악은 잠깐 작아진다.
+// 오디오 세션은 .playback + .mixWithOthers라 무음 스위치와 무관하게 들리고,
+// 재생 중인 음악은 작아지지 않고 그대로 유지된다(ducking 없음).
+// PiP와 같은 카테고리를 써서 서로 세션을 뺏지 않는다.
 
 @MainActor
 final class AlertSound {
@@ -88,7 +89,7 @@ final class AlertSound {
         if engineReady, engine.isRunning { return true }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default, options: [.duckOthers])
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
             if !engine.isRunning { try engine.start() }
             engineReady = true

@@ -8,6 +8,8 @@ import ActivityKit
 /// 단속 카메라 안내는 Guidance.swift의 SpeedCameraService가 담당한다.
 @MainActor
 final class SpeedLimitService: ObservableObject {
+    /// PiP 타이머가 대시보드 뷰 없이 직접 읽을 수 있게 공유한다.
+    static let shared = SpeedLimitService()
     @Published var limitKmh: Int?
     private var lastFetch: Date = .distantPast
     private var lastLat = 0.0, lastLon = 0.0
@@ -214,9 +216,11 @@ final class LiveActivityManager: ObservableObject {
 
 struct DashboardView: View {
     @EnvironmentObject var model: AppModel
-    @StateObject private var speedLimit = SpeedLimitService()
-    @StateObject private var speedCamera = SpeedCameraService()
-    @StateObject private var kakaoSafety = KakaoSafetyService()
+    // 단속·제한속도 서비스는 AppModel이 샘플마다 구동하는 공유 인스턴스를 본다.
+    // (백그라운드 PiP 갱신이 대시보드 뷰에 의존하지 않게 하기 위함)
+    @ObservedObject private var speedLimit = SpeedLimitService.shared
+    @ObservedObject private var speedCamera = SpeedCameraService.shared
+    @ObservedObject private var kakaoSafety = KakaoSafetyService.shared
     @StateObject private var routeGuide = RouteGuideService()
     #if canImport(ActivityKit)
     private let liveActivity = LiveActivityManager.shared
@@ -307,11 +311,7 @@ struct DashboardView: View {
             guard let sample = model.lastSample else { return }
             updateGuidanceExpiry(sample: sample)
             if let lat = sample.latitude, let lon = sample.longitude {
-                kakaoSafety.startIfNeeded(nativeKey: model.kakaoNativeKey)
-                speedLimit.update(lat: lat, lon: lon)
-                speedCamera.update(lat: lat, lon: lon, speedKmh: sample.speedKmh,
-                                   roadLimitKmh: speedLimit.limitKmh,
-                                   overSpeedFactor: overSpeedFactorValue)
+                // 카카오 단속·제한속도·OSM 카메라는 AppModel.onSample이 구동한다.
                 if let destination = latestDestination(),
                    guidanceExpiredGroupId != destination.groupId.uuidString,
                    resumePrompt == nil {

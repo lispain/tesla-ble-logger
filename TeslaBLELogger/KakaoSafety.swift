@@ -19,6 +19,8 @@ import KNSDK
 final class KakaoSafetyService: NSObject, ObservableObject,
     KNGuidance_SafetyGuideDelegate, KNGuidance_LocationGuideDelegate,
     KNGuidance_VoiceGuideDelegate {
+    /// PiP 타이머·AppModel이 대시보드 뷰 없이 직접 읽고 구동할 수 있게 공유한다.
+    static let shared = KakaoSafetyService()
     @Published var alert: CameraAlert?
     @Published var statusText = ""
     private(set) var isRunning = false
@@ -70,6 +72,10 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         guidance.safetyGuideDelegate = self
         guidance.locationGuideDelegate = self
         guidance.voiceGuideDelegate = self
+        // 경로(방향) 안내 음성은 최소 빈도로, 단속·안전운행 안내는 전부 유지한다.
+        // (Rare를 안전운행에도 걸면 단속 안내 지점이 줄어들므로 방향에만 건다)
+        guidance.directionFreqModeNormalWay = .rare
+        guidance.safetyFreqModeNormalWay = .always
         // 목적지 없는 안전운행 모드
         guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
         statusText = "카카오 단속 안내 중"
@@ -92,16 +98,32 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateAroundSafeties aSafeties: [KNSafety]?) {}
 
     // MARK: KNGuidance_VoiceGuideDelegate
-    // SDK 음성 안내를 켜서 카카오내비 멘트와 단속 경고음이 그대로 나온다.
-    // (shouldPlayVoiceGuide에서 true를 반환하면 SDK가 기본 음성을 재생한다.
-    //  단속 지점 과속 경고음 KNVoiceCode_Alram 포함)
+    // 과속단속·안전운행 안내는 그대로 유지하고, 그 외 경로안내 멘트만 최소로 줄인다.
+    // shouldPlayVoiceGuide에서 true를 반환하면 SDK가 기본 음성을 재생한다.
     // 그래서 카카오 안내 중에는 앱 자체 비프/TTS(AlertSound)를 울리지 않는다.
+    //
+    // 유지: 단속·안전운행(.safety), 단속 지점 경고음(.alram), 과속 경고(.alert),
+    //       어린이보호구역(.schoolZone), 버스전용차로(.busLaneGuide)
+    // 최소: 방향 안내는 가장 가까운 지점(.atPos)에서만, 경로 이탈·경로 변경만 추가
+    // 끔:   시작/종료, 상세 차선, 다중 경로, 하이패스, 직진, 교통 확인, 경로 유지,
+    //       GPS 연결, 링크 음성 등 나머지 경로 멘트
+    // 방향 안내 빈도 자체도 directionFreqModeNormalWay=.rare로 줄여 두었다.
+    // 안전운행 빈도는 .always라 단속 안내 지점이 줄지 않는다.
 
     nonisolated func guidance(_ aGuidance: KNGuidance, shouldPlayVoiceGuide aVoiceGuide: KNGuide_Voice,
                               replaceSndData aNewData: AutoreleasingUnsafeMutablePointer<NSData?>?) -> Bool {
         // 설정에서 음성 안내 멘트를 끄면 SDK 음성 안내를 재생하지 않는다.
-        // (경로 안내와 단속 안내가 같은 델리게이트로 오므로 이 설정 하나로 함께 조절한다)
-        DriveSettings.voiceGuide
+        guard DriveSettings.voiceGuide else { return false }
+        switch aVoiceGuide.voiceCode {
+        case .safety, .alram, .alert, .schoolZone, .busLaneGuide:
+            return true
+        case .turn:
+            return aVoiceGuide.voiceDist == .atPos
+        case .outOfRoute, .routeChanged:
+            return true
+        default:
+            return false
+        }
     }
 
     nonisolated func guidance(_ aGuidance: KNGuidance, willPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {}
@@ -168,6 +190,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 /// KNSDK를 못 불러온 빌드용 스텁. OSM 안내로 대체된다.
 @MainActor
 final class KakaoSafetyService: ObservableObject {
+    static let shared = KakaoSafetyService()
     @Published var alert: CameraAlert?
     @Published var statusText = ""
     func startIfNeeded(nativeKey: String) {}

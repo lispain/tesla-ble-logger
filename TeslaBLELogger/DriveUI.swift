@@ -48,6 +48,8 @@ enum DriveSettingsKey {
     /// 앱을 열거나 포그라운드로 올라올 때 VIN이 있으면 알아서 연결·기록 시작.
     /// 단축어(drivelog://start)는 이 설정과 상관없이 항상 시작한다.
     static let autoConnectOnLaunch = "settings.autoConnectOnLaunch"
+    /// 다른 앱 위에 속도·단속 아이콘을 PiP로 띄울지. 기본값 true.
+    static let pipEnabled = "settings.pipEnabled"
 }
 
 enum DriveSettings {
@@ -75,6 +77,10 @@ enum DriveSettings {
     /// 앱을 열 때 자동으로 연결·기록을 시작할지. 기본값 true.
     static var autoConnectOnLaunch: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.autoConnectOnLaunch) as? Bool ?? true
+    }
+    /// PiP 플로팅 표시를 켤지. 기본값 true.
+    static var pipEnabled: Bool {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.pipEnabled) as? Bool ?? true
     }
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {

@@ -25,7 +25,8 @@ struct ContentView: View {
 // - 구간 자동 기록 = 실제 기록 시작/중지와 연결
 // - 과속 단속 경고 · 음성 안내 멘트 · 단속 경고음 · 과속 경고 기준 = 저장되는 설정으로,
 //   주행 화면/단속 안내가 이 값을 읽는다. 기본값은 기존 동작과 같다.
-// - 플로팅 팝업은 라이브 액티비티(잠금화면·다이내믹 아일랜드)로 동작한다.
+// - 플로팅 팝업은 PiP(다른 앱 위 속도·단속 아이콘)가 기본이고,
+//   라이브 액티비티(잠금화면·다이내믹 아일랜드)는 폴백으로 함께 유지한다.
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
@@ -36,6 +37,7 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
+    @ObservedObject private var pip = PiPManager.shared
     #if canImport(ActivityKit)
     @ObservedObject private var liveActivity = LiveActivityManager.shared
     #endif
@@ -189,7 +191,7 @@ struct SettingsView: View {
                                isOn: $cameraAlerts)
                 DriveHairline()
                 DriveToggleRow(title: "음성 안내 멘트",
-                               subtitle: "카카오 단속·경로 안내 멘트 재생",
+                               subtitle: "과속단속 안내는 그대로, 경로 안내 멘트만 최소로",
                                isOn: $voiceGuide)
                 DriveHairline()
                 DriveToggleRow(title: "단속 경고음",
@@ -305,12 +307,27 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             DriveSectionTitle(text: "플로팅 팝업")
             DriveCard(spacing: 10) {
+                DriveToggleRow(title: "다른 앱 위에 PiP 표시",
+                               subtitle: "속도 크게 + 단속 아이콘 옆 (A 미니멀)",
+                               isOn: pipBinding)
+                Text("상태: \(pip.statusText)")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Button("지금 표시해 보기") {
+                    pip.showNow()
+                }
+                .font(.system(size: 15, weight: .bold))
+                Text("켜 둔 상태에서 홈·다른 앱으로 나가면 자동으로 떠요. 재생 중인 음악은 줄지 않고 그대로 나와요. PiP 창의 X로 닫을 수 있고, 앱을 강제 종료하면 사라져요. 안 뜨면 아이폰 설정 > 일반 > 화면 속 화면에서 자동 시작이 켜져 있는지 확인해 주세요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                #if canImport(ActivityKit)
+                DriveHairline()
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("다른 앱 위에 표시")
+                        Text("잠금화면 표시")
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(DriveTheme.textPrimary)
-                        Text("홈으로 나가도 속도·안내가 떠요")
+                        Text("라이브 액티비티 폴백")
                             .font(.system(size: 12))
                             .foregroundStyle(DriveTheme.textSecondary)
                     }
@@ -318,7 +335,6 @@ struct SettingsView: View {
                     DriveBadge(text: "라이브 액티비티", background: DriveTheme.cardRaised,
                                foreground: DriveTheme.textSecondary)
                 }
-                #if canImport(ActivityKit)
                 Text("상태: \(liveActivity.statusText)")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(DriveTheme.textPrimary)
@@ -327,12 +343,19 @@ struct SettingsView: View {
                                        reason: "설정 테스트")
                 }
                 .font(.system(size: 15, weight: .bold))
-                #endif
-                Text("목적지를 보내거나 주행을 시작하면 홈·다른 앱·잠금화면에 속도, 기어, 배터리, 목적지 안내와 단속 경고가 떠요. 안 뜨면 위 상태와 아이폰 설정 > 드라이브로그 > 실시간 현황 허용을 확인해 주세요. 앱을 강제 종료하면 사라지고, P로 5분 이상 주차하면 종료돼요.")
+                Text("목적지를 보내거나 주행을 시작하면 잠금화면·다이내믹 아일랜드에 속도, 기어, 배터리, 목적지 안내와 단속 경고가 떠요. 안 뜨면 위 상태와 아이폰 설정 > 드라이브로그 > 실시간 현황 허용을 확인해 주세요. P로 5분 이상 주차하면 종료돼요.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
+                #endif
             }
         }
+    }
+
+    private var pipBinding: Binding<Bool> {
+        Binding(
+            get: { pip.isEnabled },
+            set: { pip.setEnabled($0) }
+        )
     }
 
     // MARK: 주소 · 백업

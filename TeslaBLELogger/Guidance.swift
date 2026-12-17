@@ -45,6 +45,8 @@ struct CameraAlert {
 
 @MainActor
 final class SpeedCameraService: ObservableObject {
+    /// PiP 타이머가 대시보드 뷰 없이 직접 읽을 수 있게 공유한다.
+    static let shared = SpeedCameraService()
     @Published var alert: CameraAlert?
 
     private struct Camera { var lat: Double; var lon: Double; var limitKmh: Int?; var name: String }
