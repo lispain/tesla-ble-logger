@@ -505,50 +505,46 @@ struct DashboardView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text("경로 상세")
-                    .font(.system(size: 13, weight: .heavy))
+                    .font(.system(size: 17, weight: .heavy))
                     .foregroundStyle(DriveTheme.textPrimary)
                 Spacer(minLength: 8)
                 if !guide.restInfoNote.isEmpty {
                     Text(guide.restInfoNote)
-                        .font(.system(size: 10))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(DriveTheme.textTertiary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 8)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
 
             if items.isEmpty {
                 Text("경로를 받아오면 분기점과 휴게소가 여기에 보여요")
-                    .font(.system(size: 12))
+                    .font(.system(size: 15))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 16)
             } else {
-                VStack(spacing: 0) {
+                // 전체 내역은 바깥 ScrollView에서 스크롤한다. 카드형으로 크게 보여 준다.
+                VStack(spacing: 10) {
                     ForEach(items) { item in
-                        routeTimelineRow(item)
-                        if item.id != items.last?.id {
-                            Rectangle()
-                                .fill(DriveTheme.stroke)
-                                .frame(height: 1)
-                                .padding(.leading, 56)
-                        }
+                        routeTimelineCard(item)
                     }
                 }
-                .padding(.bottom, 4)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    HStack(spacing: 3) {
-                        ChargerTypeBadge(connector: .nacs, count: nil)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    HStack(spacing: 6) {
+                        RestChargerIconView(icon: .nacs, size: 26)
                         Text("NACS")
                     }
-                    HStack(spacing: 3) {
-                        ChargerTypeBadge(connector: .combo, count: nil)
+                    HStack(spacing: 6) {
+                        RestChargerIconView(icon: .dcCombo, size: 26)
                         Text("DC콤보")
                     }
                     Text("사용가능/전체")
@@ -558,58 +554,127 @@ struct DashboardView: View {
                     Text("설정에서 공공데이터포털 키를 넣으면 휴게소별 실시간 충전 기수가 나와요")
                 }
             }
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(DriveTheme.textTertiary)
             .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 14)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DriveTheme.card)
         .id("routeDetail")
     }
 
-    private func routeTimelineRow(_ item: RouteTimelineItem) -> some View {
+    /// A 카드형: 휴게소·분기점마다 큰 카드. 이름은 휴게소와 분기점 모두 같은 크기로 크게.
+    private func routeTimelineCard(_ item: RouteTimelineItem) -> some View {
         let isRestArea = item.kind == .restArea
-        return HStack(alignment: .center, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isRestArea ? DriveTheme.green.opacity(0.16) : Color.white.opacity(0.06))
-                Image(systemName: isRestArea ? "cup.and.saucer.fill"
-                                             : guidanceIcon(item.title + " " + item.subtitle))
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(isRestArea ? DriveTheme.green : DriveTheme.textSecondary)
-            }
-            .frame(width: 30, height: 30)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                if isRestArea {
+                    RestChargerIconView(icon: .restArea, size: 48)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.white.opacity(0.07))
+                        Image(systemName: guidanceIcon(item.title + " " + item.subtitle))
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                    }
+                    .frame(width: 48, height: 48)
+                }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(item.title)
-                        .font(.system(size: 14, weight: .bold))
+                Text(item.title)
+                    .font(.system(size: 19, weight: .heavy))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+
+                Spacer(minLength: 8)
+
+                // 휴게소는 이름 옆 같은 행에 NACS·DC콤보 아이콘과 대수를 나란히 둔다.
+                if let area = item.restArea {
+                    restChargerTiles(area.chargers)
+                } else {
+                    Text(distanceText(item.distanceM))
+                        .font(.system(size: 18, weight: .heavy))
                         .foregroundStyle(DriveTheme.textPrimary)
                         .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Text(distanceText(item.distanceM))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(DriveTheme.textSecondary)
-                        .lineLimit(1)
                 }
+            }
+
+            HStack(spacing: 8) {
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
-                        .font(.system(size: 11))
+                        .font(.system(size: 14))
                         .foregroundStyle(DriveTheme.textSecondary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                 }
-                if let area = item.restArea {
-                    RestAreaChargerBadges(chargers: area.chargers)
-                        .padding(.top, 1)
+                Spacer(minLength: 8)
+                if isRestArea {
+                    Text(distanceText(item.distanceM))
+                        .font(.system(size: 18, weight: .heavy))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                        .lineLimit(1)
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(isRestArea ? 0.06 : 0.035))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(isRestArea ? DriveTheme.green.opacity(0.35) : DriveTheme.stroke,
+                        lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .contentShape(Rectangle())
+    }
+
+    /// NACS → DC콤보 순서 고정. 가용 대수 색상: 여유 초록, 1~2기 노랑, 없음 빨강.
+    @ViewBuilder
+    private func restChargerTiles(_ chargers: RestAreaChargers) -> some View {
+        HStack(spacing: 8) {
+            if let nacs = chargers.nacs {
+                chargerTile(icon: .nacs, label: "NACS", count: nacs)
+            }
+            if let combo = chargers.combo {
+                chargerTile(icon: .dcCombo, label: "DC콤보", count: combo)
+            }
+            if !chargers.hasAnyConnector {
+                if chargers.dataAvailable {
+                    Text("NACS·DC콤보 없음")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                } else {
+                    chargerTile(icon: .nacs, label: "NACS", count: nil)
+                    chargerTile(icon: .dcCombo, label: "DC콤보", count: nil)
+                }
+            }
+        }
+    }
+
+    private func chargerTile(icon: RestChargerIcon, label: String, count: ChargerCount?) -> some View {
+        let available = count?.available
+        let countColor: Color = {
+            guard let available else { return DriveTheme.textSecondary }
+            if available <= 0 { return DriveTheme.red }
+            if available <= 2 { return DriveTheme.yellow }
+            return DriveTheme.green
+        }()
+        return VStack(spacing: 3) {
+            RestChargerIconView(icon: icon, size: 34)
+            Text(count?.text ?? "?")
+                .font(.system(size: 17, weight: .heavy))
+                .foregroundStyle(countColor)
+                .lineLimit(1)
+            Text(label)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(DriveTheme.textTertiary)
+                .lineLimit(1)
+        }
+        .frame(minWidth: 52)
+        .accessibilityLabel("\(label) \(count?.text ?? "확인 전")")
     }
 
     private func routeDestinationCard(_ destination: String, sample: VehicleSample) -> some View {
