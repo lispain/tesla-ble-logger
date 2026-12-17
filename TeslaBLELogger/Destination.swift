@@ -527,17 +527,45 @@ enum GooglePlaceIDLookup {
 }
 
 enum NavigationActionEncoder {
+    /// 진단 전송의 한 단계. payload를 하나 보내고,
+    /// 다음 단계까지의 간격은 **다음 단계**의 delayNanoseconds가 정한다(0이면 간격 없이 바로).
+    struct Step {
+        let label: String
+        let payload: Data
+        let delayNanoseconds: UInt64
+
+        init(label: String, payload: Data, delayNanoseconds: UInt64 = 0) {
+            self.label = label
+            self.payload = payload
+            self.delayNanoseconds = delayNanoseconds
+        }
+    }
+
     /// name이 nil이면 destination 문자열 필드 자체를 빼고, 빈 문자열이면 빈 값으로 실어 보낸다.
     static func gpsDestination(name: String?, latitude: Double, longitude: Double, order: UInt64?) -> Data {
+        action(vehicleActionField: 106,
+               inner: gpsDestinationInner(name: name, latitude: latitude,
+                                          longitude: longitude, order: order))
+    }
+
+    /// field 106(GpsDestinationDefinition) 안쪽 바이트. 이름+주소+좌표와 order를 함께 싣는다.
+    static func gpsDestinationInner(name: String?, latitude: Double, longitude: Double,
+                                    order: UInt64?) -> Data {
         var inner = Data()
         inner.append(doubleField(1, latitude))
         inner.append(doubleField(2, longitude))
         if let name { inner.append(stringField(3, name)) }
         if let order { inner.append(varintField(4, order)) }
-        return action(vehicleActionField: 106, inner: inner)
+        return inner
     }
 
     static func address(_ text: String, order: UInt64) -> Data {
+        navigationText(text, order: order)
+    }
+
+    /// NavigationRequest(field 21)에 문자열 하나를 order와 함께 싣는다.
+    /// 진단 30은 여기에 `https://maps.google.com/?q=위도,경도` URL을 넣는다.
+    static func navigationText(_ text: String, order: UInt64) -> Data {
         var inner = Data()
         inner.append(stringField(1, text))
         inner.append(varintField(2, order))
@@ -545,11 +573,36 @@ enum NavigationActionEncoder {
     }
 
     static func gpsOnly(latitude: Double, longitude: Double, order: UInt64?) -> Data {
+        action(vehicleActionField: 53,
+               inner: gpsOnlyInner(latitude: latitude, longitude: longitude, order: order))
+    }
+
+    /// field 53(좌표만) 안쪽 바이트.
+    static func gpsOnlyInner(latitude: Double, longitude: Double, order: UInt64?) -> Data {
         var inner = Data()
         inner.append(doubleField(1, latitude))
         inner.append(doubleField(2, longitude))
         if let order { inner.append(varintField(3, order)) }
-        return action(vehicleActionField: 53, inner: inner)
+        return inner
+    }
+
+    /// 한 CarServer_VehicleAction 안에 내비 필드 두 개를 **동시에** 실은 Action 바이트(진단 26).
+    ///
+    /// vendored proto(TeslaBLEKeyKitCore)에는 내비 필드 21·53·90·106이 없어서
+    /// SwiftProtobuf의 `oneof(vehicleActionMsg)`로는 두 필드를 한 객체에 같이 넣을 수 없다.
+    /// 그래서 `CarServer_Action { vehicleAction(field 2) { <field 106><field 53> } }`를
+    /// wire format으로 직접 써서 만든다. 차 입장에서는 oneof를 위반한 패킷이 되고,
+    /// 그때 차가 두 번째 필드를 버리는지·거부하는지·둘 다 반영하는지가 이 진단의 대상이다.
+    /// (전송은 `TeslaVehicle.sendRawInfotainmentAction(Data)`가 바이트를 그대로 AES-GCM으로
+    ///  실어 보내므로 UnknownStorage를 거칠 필요가 없다 — 0.7.45에서 확인함.)
+    static func combinedNavigation(_ fields: [(field: UInt64, inner: Data)]) -> Data {
+        var vehicleAction = Data()
+        for field in fields {
+            vehicleAction.append(lengthDelimitedField(field.field, field.inner))
+        }
+        var action = Data()
+        action.append(lengthDelimitedField(2, vehicleAction))
+        return action
     }
 
     /// NavigationWaypointsRequest(field 90).
@@ -567,10 +620,8 @@ enum NavigationActionEncoder {
     }
 
     private static func action(vehicleActionField: UInt64, inner: Data) -> Data {
-        var vehicleAction = Data()
-        vehicleAction.append(lengthDelimitedField(vehicleActionField, inner))
         var action = Data()
-        action.append(lengthDelimitedField(2, vehicleAction))
+        action.append(lengthDelimitedField(2, lengthDelimitedField(vehicleActionField, inner)))
         return action
     }
 

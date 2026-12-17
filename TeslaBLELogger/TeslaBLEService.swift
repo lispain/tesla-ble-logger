@@ -230,6 +230,13 @@ final class TeslaBLEService {
         case gpsDestinationNoNameNoOrder
         case googlePlaceId
         case waypointsCoordinate
+        // 진단 24부터: 자동 시작 원인을 좁히기 위한 순서·간격·동시 전송 조합
+        case nameAddressThenGpsImmediate        // 24: field 106(order=0) → 즉시 field 53(order=1)
+        case gpsThenNameAddressImmediate        // 25: field 53(order=1) → 즉시 field 106(order=0)
+        case combinedNameAddressAndGps          // 26: 한 패킷에 field 106(order=0)+field 53(order=1)
+        case repeatNameAddressImmediate         // 27: field 106(order=0) → 즉시 같은 field 106
+        case nameAddressThenGpsAfterOneSecond   // 28: field 106(order=0) → 1초 → field 53(order=1)
+        case navigationURL(order: UInt64)       // 30: field 21에 구글지도 URL
 
         var label: String {
             switch self {
@@ -265,6 +272,18 @@ final class TeslaBLEService {
                 return "Google Place ID(field 90, refId)"
             case .waypointsCoordinate:
                 return "좌표 문자열(field 90)"
+            case .nameAddressThenGpsImmediate:
+                return "이름+주소(field 106, order=0) → 즉시 좌표(field 53, order=1)"
+            case .gpsThenNameAddressImmediate:
+                return "좌표(field 53, order=1) → 즉시 이름+주소(field 106, order=0)"
+            case .combinedNameAddressAndGps:
+                return "한 패킷에 field 106(order=0)+field 53(order=1) 동시"
+            case .repeatNameAddressImmediate:
+                return "이름+주소(field 106, order=0) → 즉시 같은 field 106 재전송"
+            case .nameAddressThenGpsAfterOneSecond:
+                return "이름+주소(field 106, order=0) → 1초 뒤 좌표(field 53, order=1)"
+            case .navigationURL(let order):
+                return "구글지도 URL(field 21, order=\(order))"
             }
         }
 
@@ -286,6 +305,12 @@ final class TeslaBLEService {
             case .gpsDestinationNoNameNoOrder: return "gpsDestinationNoName-none"
             case .googlePlaceId: return "googlePlaceId-0"
             case .waypointsCoordinate: return "waypointsCoordinate-0"
+            case .nameAddressThenGpsImmediate: return "nameAddressThenGpsImmediate-0"
+            case .gpsThenNameAddressImmediate: return "gpsThenNameAddressImmediate-0"
+            case .combinedNameAddressAndGps: return "combinedNameAddressAndGps-0"
+            case .repeatNameAddressImmediate: return "repeatNameAddressImmediate-0"
+            case .nameAddressThenGpsAfterOneSecond: return "nameAddressThenGpsAfterOneSecond-0"
+            case .navigationURL(let order): return "navigationURL-\(order)"
             }
         }
 
@@ -322,6 +347,13 @@ final class TeslaBLEService {
             case "gpsDestinationNoName": self = .gpsDestinationNoName(order: order)
             case "googlePlaceId": self = .googlePlaceId
             case "waypointsCoordinate": self = .waypointsCoordinate
+            // 진단 24~30은 붙는 숫자가 고정값(0)이라 파싱한 order를 버린다.
+            case "nameAddressThenGpsImmediate": self = .nameAddressThenGpsImmediate
+            case "gpsThenNameAddressImmediate": self = .gpsThenNameAddressImmediate
+            case "combinedNameAddressAndGps": self = .combinedNameAddressAndGps
+            case "repeatNameAddressImmediate": self = .repeatNameAddressImmediate
+            case "nameAddressThenGpsAfterOneSecond": self = .nameAddressThenGpsAfterOneSecond
+            case "navigationURL": self = .navigationURL(order: order)
             default: return nil
             }
         }
@@ -355,11 +387,98 @@ final class TeslaBLEService {
             .addressOnly(order: 1),                // 21
             .gpsDestinationAddress(order: 1),      // 22
             .gpsDestination(order: 1),             // 23
+            // 진단 24부터: 자동 시작이 되는 순간을 좀히기 위한 순서·간격·동시 전송
+            .nameAddressThenGpsImmediate,          // 24
+            .gpsThenNameAddressImmediate,          // 25
+            .combinedNameAddressAndGps,            // 26
+            .repeatNameAddressImmediate,           // 27
+            .nameAddressThenGpsAfterOneSecond,     // 28
+            .gpsDestinationNameAddress(order: 3),  // 29
+            .navigationURL(order: 0),              // 30
         ]
 
         var requiresGooglePlaceId: Bool { self == .googlePlaceId }
 
-        func payload(for place: DestinationPlace, googlePlaceId: String? = nil) -> Data {
+        /// 이 형식이 실제로 보낼 단계들. 대부분은 payload 하나지만,
+        /// 진단 24~28은 두 번 보내는 순서와 간격 자체가 관찰 대상이라 여러 단계다.
+        /// `delayNanoseconds`는 **그 단계를 보내기 전에** 쉬는 시간이다(0이면 간격 없이 바로).
+        func steps(for place: DestinationPlace, googlePlaceId: String? = nil) -> [NavigationActionEncoder.Step] {
+            let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let address = (place.roadAddress.isEmpty ? place.lotAddress : place.roadAddress)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let nameAddress = Self.joined(name: name, address: address, separator: "\n")
+
+            switch self {
+            case .nameAddressThenGpsImmediate:
+                return [
+                    NavigationActionEncoder.Step(
+                        label: "1/2 field 106 이름+주소 order=0",
+                        payload: NavigationActionEncoder.gpsDestination(
+                            name: nameAddress, latitude: place.latitude,
+                            longitude: place.longitude, order: 0)),
+                    NavigationActionEncoder.Step(
+                        label: "2/2 field 53 좌표만 order=1 (간격 없음)",
+                        payload: NavigationActionEncoder.gpsOnly(
+                            latitude: place.latitude, longitude: place.longitude, order: 1)),
+                ]
+            case .gpsThenNameAddressImmediate:
+                return [
+                    NavigationActionEncoder.Step(
+                        label: "1/2 field 53 좌표만 order=1",
+                        payload: NavigationActionEncoder.gpsOnly(
+                            latitude: place.latitude, longitude: place.longitude, order: 1)),
+                    NavigationActionEncoder.Step(
+                        label: "2/2 field 106 이름+주소 order=0 (간격 없음)",
+                        payload: NavigationActionEncoder.gpsDestination(
+                            name: nameAddress, latitude: place.latitude,
+                            longitude: place.longitude, order: 0)),
+                ]
+            case .combinedNameAddressAndGps:
+                // oneof 위반을 일부로 만드는 단계다. proto에 내비 필드가 없어서
+                // vehicleAction 안에 106과 53을 wire format으로 직접 이어 붙인다.
+                return [
+                    NavigationActionEncoder.Step(
+                        label: "한 패킷에 field 106(order=0)+field 53(order=1) 동시",
+                        payload: NavigationActionEncoder.combinedNavigation([
+                            (field: 106, inner: NavigationActionEncoder.gpsDestinationInner(
+                                name: nameAddress, latitude: place.latitude,
+                                longitude: place.longitude, order: 0)),
+                            (field: 53, inner: NavigationActionEncoder.gpsOnlyInner(
+                                latitude: place.latitude, longitude: place.longitude, order: 1)),
+                        ])),
+                ]
+            case .repeatNameAddressImmediate:
+                let payload = NavigationActionEncoder.gpsDestination(
+                    name: nameAddress, latitude: place.latitude,
+                    longitude: place.longitude, order: 0)
+                return [
+                    NavigationActionEncoder.Step(
+                        label: "1/2 field 106 이름+주소 order=0", payload: payload),
+                    NavigationActionEncoder.Step(
+                        label: "2/2 같은 field 106 재전송 (간격 없음)", payload: payload),
+                ]
+            case .nameAddressThenGpsAfterOneSecond:
+                return [
+                    NavigationActionEncoder.Step(
+                        label: "1/2 field 106 이름+주소 order=0",
+                        payload: NavigationActionEncoder.gpsDestination(
+                            name: nameAddress, latitude: place.latitude,
+                            longitude: place.longitude, order: 0)),
+                    NavigationActionEncoder.Step(
+                        label: "2/2 field 53 좌표만 order=1 (1초 대기 뒤)",
+                        payload: NavigationActionEncoder.gpsOnly(
+                            latitude: place.latitude, longitude: place.longitude, order: 1),
+                        delayNanoseconds: 1_000_000_000),
+                ]
+            default:
+                guard let payload = singlePayload(for: place, googlePlaceId: googlePlaceId) else { return [] }
+                return [NavigationActionEncoder.Step(label: label, payload: payload)]
+            }
+        }
+
+        /// 한 번만 보내는 형식의 payload.
+        /// 진단 24~28처럼 여러 단계인 형식은 `steps`가 만들고 여기서는 nil을 돌려준다.
+        func singlePayload(for place: DestinationPlace, googlePlaceId: String? = nil) -> Data? {
             let name = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let address = (place.roadAddress.isEmpty ? place.lotAddress : place.roadAddress)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -422,6 +541,16 @@ final class TeslaBLEService {
             case .waypointsCoordinate:
                 return NavigationActionEncoder.waypoints(
                     ["\(place.latitude),\(place.longitude)"])
+            case .navigationURL(let order):
+                // 차가 구글지도 URL을 직접 받아 목적지를 찾을 수 있는지 보는 형식(진단 30).
+                return NavigationActionEncoder.navigationText(
+                    "https://maps.google.com/?q=\(place.latitude),\(place.longitude)",
+                    order: order)
+            case .nameAddressThenGpsImmediate, .gpsThenNameAddressImmediate,
+                 .combinedNameAddressAndGps, .repeatNameAddressImmediate,
+                 .nameAddressThenGpsAfterOneSecond:
+                // 여러 단계 형식이라 `steps`가 직접 만든다.
+                return nil
             }
         }
 
@@ -450,12 +579,16 @@ final class TeslaBLEService {
                 log("Google Place ID 조회 완료: \(place.name) · \(googlePlaceId ?? "")")
             }
         }
-        let payload = variant.payload(for: place, googlePlaceId: googlePlaceId)
-        log("목적지 BLE 전송 시작: \(place.name), \(variant.label), payload \(payload.count)B")
+        let steps = variant.steps(for: place, googlePlaceId: googlePlaceId)
+        guard !steps.isEmpty else {
+            throw NSError(domain: "TeslaBLELogger", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "보낼 payload가 없는 형식입니다: \(variant.label)"])
+        }
+        let totalBytes = steps.reduce(0) { $0 + $1.payload.count }
+        log("목적지 BLE 전송 시작: \(place.name), \(variant.label), \(steps.count)단계 payload \(totalBytes)B")
         if let vehicle {
             vehicle.flags = TeslaVehicle.defaultFlags
-            let response = try await vehicle.sendRawInfotainmentAction(payload)
-            log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
+            try await send(steps, using: vehicle)
             return googlePlaceId
         }
         let connection = try BLEConnection(vin: vin.uppercased())
@@ -479,9 +612,37 @@ final class TeslaBLEService {
         do { _ = try await vehicle.ping(); log("ping 성공") }
         catch { log("ping 실패: \(error.localizedDescription)") }
         vehicle.flags = TeslaVehicle.defaultFlags
-        let response = try await vehicle.sendRawInfotainmentAction(payload)
-        log("목적지 BLE 전송 응답: \(response.actionStatus.result)")
+        try await send(steps, using: vehicle)
         return googlePlaceId
+    }
+
+    /// 단계들을 순서대로 보낸다. 진단 24~28은 두 단계의 순서·간격이 관찰 대상이라
+    /// 앞 단계가 거부돼도 기록만 남기고 다음 단계를 그대로 보낸다.
+    /// (한 번이라도 응답이 오면 성공으로 보고, 모두 실패했을 때만 첫 오류를 던진다.)
+    private func send(_ steps: [NavigationActionEncoder.Step], using vehicle: TeslaVehicle) async throws {
+        var failures: [String] = []
+        var firstError: Error?
+        for (index, step) in steps.enumerated() {
+            if step.delayNanoseconds > 0 {
+                let ms = step.delayNanoseconds / 1_000_000
+                log("목적지 BLE 전송 대기 " + "\(ms)ms 후 \(index + 1)/\(steps.count) 단계")
+                try await Task.sleep(nanoseconds: step.delayNanoseconds)
+            }
+            do {
+                let response = try await vehicle.sendRawInfotainmentAction(step.payload)
+                log("목적지 BLE 전송 응답 [\(index + 1)/\(steps.count)] \(step.label) · payload \(step.payload.count)B · \(response.actionStatus.result)")
+            } catch {
+                log("목적지 BLE 전송 실패 [\(index + 1)/\(steps.count)] \(step.label): \(error.localizedDescription)")
+                failures.append(step.label)
+                if firstError == nil { firstError = error }
+            }
+        }
+        if failures.count == steps.count, let firstError {
+            throw firstError
+        }
+        if !failures.isEmpty {
+            log("목적지 BLE 전송: \(steps.count - failures.count)/\(steps.count) 단계만 응답, 실패: \(failures.joined(separator: ", "))")
+        }
     }
 
     /// 카테고리를 하나씩 나눠 순차 요청하고 결과를 합친다.
