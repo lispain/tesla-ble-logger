@@ -115,6 +115,17 @@ final class LiveActivityManager: ObservableObject {
         if !destinationName.isEmpty, state.destination.isEmpty {
             state.destination = destinationName
         }
+        // 방어: 앱 쪽 안내가 끝났거나(만료·안내 종료) 목적지가 없는데 예전 안내 문구·
+        // 도착 시각·남은 거리가 lastState에 남아 잠금화면에 계속 보이는 일을 막는다.
+        // 차가 알려 주는 목적지(routeDestination)가 있으면 destinationName이 채워지므로
+        // 여기서는 지우지 않는다.
+        if guide == nil, destinationName.isEmpty {
+            state.nextGuidance = ""
+            state.nextDistanceM = 0
+            state.arrivalTimeText = ""
+            state.minutesToArrival = 0
+            state.kmToArrival = 0
+        }
 
         if sample.gear == .park {
             // 목적지가 있으면 P에서도 바로 지우지 않는다. 전송 직후 홈으로 나가도
@@ -197,6 +208,36 @@ final class LiveActivityManager: ObservableObject {
         } catch {
             logBlockOnce("request-\(error.localizedDescription)",
                          "시작 실패: \(error.localizedDescription)")
+        }
+    }
+
+    /// 앱 화면에서 목적지 안내를 만료·종료했을 때 잠금화면 표시에 남은 목적지 흔적을
+    /// 함께 지운다. 화면은 안내를 지웠는데 라이브 액티비티에만 예전 목적지·안내 문구가
+    /// 남아 엇갈리던 문제를 막는다.
+    /// 주차(P) 중이거나 목적지 없이 유지할 필요가 없으면 활동 자체를 바로 종료한다.
+    func clearDestination(reason: String = "목적지 안내 종료") {
+        let wasParked = lastState?.gear == "P" || parkedSince != nil
+        destinationName = ""
+        parkedSince = nil
+        lastAlertKey = ""
+        guard var state = lastState else {
+            // 표시 중인데 기억한 상태가 없으면 어중간하게 두지 않고 종료한다.
+            if activity != nil { end(reason: reason) }
+            return
+        }
+        state.destination = ""
+        state.nextGuidance = ""
+        state.nextDistanceM = 0
+        state.arrivalTimeText = ""
+        state.minutesToArrival = 0
+        state.kmToArrival = 0
+        lastState = state
+        guard activity != nil else { return }
+        if wasParked {
+            end(reason: reason)
+        } else {
+            // 주행 중이면 속도·배터리는 계속 보여 주되 목적지 안내만 비운다.
+            ensure(state: state, reason: reason, force: true)
         }
     }
 
@@ -328,6 +369,10 @@ struct DashboardView: View {
                   secondaryButton: .cancel(Text("안내 종료")) {
                       guidanceResumeDismissedGroupId = destination.groupId.uuidString
                       resumePrompt = nil
+                      #if canImport(ActivityKit)
+                      // 화면에서 안내를 끝냈으면 잠금화면 쪽 목적지도 같이 지운다.
+                      liveActivity.clearDestination()
+                      #endif
                   })
         }
         .onAppear {
@@ -1168,6 +1213,10 @@ struct DashboardView: View {
         }
         routeGuide.clear()
         routePanelExpanded = false
+        #if canImport(ActivityKit)
+        // 안내를 만료 처리했으면 잠금화면 표시에서도 목적지·안내 문구를 지운다.
+        liveActivity.clearDestination()
+        #endif
     }
 
     /// 앱 시작·차량 연결 시점에 오래된 안내를 정리한다.
