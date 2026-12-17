@@ -1,66 +1,47 @@
 import SwiftUI
 
-/// 단속 아이콘의 시각 파라미터. 설정 → "임시: 단속 아이콘 튜닝"에서 슬라이더로 직접 맞춘다.
+/// 단속 아이콘의 확정 시각 값(사용자 확정, 2026-12-17 미리보기 기준).
 ///
 /// 값은 모두 **원 지름(diameter)에 대한 비율**이라 어떤 크기로 그려도 같은 모양이 유지된다.
-/// 저장 위치는 UserDefaults.standard이고, 기본값은 2026-12-17 미리보기에서 확정한 값이라
-/// 아무것도 건드리지 않으면 이전과 똑같이 그려진다.
-/// (위젯은 앱과 UserDefaults를 공유하지 않으므로 위젯 안에서는 항상 기본값으로 그려진다.)
-enum CameraIconTuning {
+/// 임시 튜닝 화면에서 맞춘 "수치 복사" 값을 그대로 고정했다. 앱·PiP·위젯(`DriveLogWidget`)이
+/// 모두 이 상수를 쓰므로 어디서 그려도 같은 모양이 된다.
+enum CameraIconStyle {
     // 일반 단속
-    static let generalRingRatioKey = "cameraIcon.general.ringRatio"
-    static let generalNumberScaleKey = "cameraIcon.general.numberScale"
-    static let generalNumberDXKey = "cameraIcon.general.numberDX"
-    static let generalNumberDYKey = "cameraIcon.general.numberDY"
-    static let generalDiameterKey = "cameraIcon.general.diameter"
-    // 구간 단속
-    static let sectionRingRatioKey = "cameraIcon.section.ringRatio"
-    static let sectionLabelScaleKey = "cameraIcon.section.labelScale"
-    static let sectionLabelDYKey = "cameraIcon.section.labelDY"
-    static let sectionNumberScaleKey = "cameraIcon.section.numberScale"
-    static let sectionNumberDYKey = "cameraIcon.section.numberDY"
-    static let sectionDiameterKey = "cameraIcon.section.diameter"
-
-    /// 테두리 두께(지름 대비). 0.15 = 지름 100일 때 15pt.
-    static let generalRingRatio = 0.15
+    /// 테두리 두께(지름 대비). 지름 100일 때 6.5pt.
+    static let generalRingRatio: CGFloat = 0.065
     /// 일반 단속 숫자 크기 배율. 기준 크기(1자리 0.56·2자리 0.48·3자리 0.40)에 곱한다.
-    static let generalNumberScale = 0.91
-    /// 일반 단속 숫자 가로/세로 오프셋(지름 대비). 확정값 -1pt, -4pt(지름 76 기준).
-    static let generalNumberDX = -1.0 / 76.0
-    static let generalNumberDY = -4.0 / 76.0
+    static let generalNumberScale: CGFloat = 0.900
+    /// 일반 단속 숫자 가로/세로 오프셋(지름 대비). 튜닝 수치 그대로(거의 가운데).
+    static let generalNumberDX: CGFloat = 0.002
+    static let generalNumberDY: CGFloat = 0.004
     /// 주행 화면(속도계 오른쪽 아래)에서 쓰는 일반 단속 아이콘 지름.
-    static let generalDiameter = 94.2
+    static let generalDiameter: CGFloat = 94.2
 
-    static let sectionRingRatio = 0.15
+    // 구간 단속
+    /// 테두리 두께(지름 대비). 지름 100일 때 6.0pt.
+    static let sectionRingRatio: CGFloat = 0.060
     /// "구간" 글자 크기 배율. 기준 0.24에 곱한다.
-    static let sectionLabelScale = 0.96
-    /// "구간" 글자 세로 오프셋(지름 대비). 기준 -0.12에 더한다.
-    static let sectionLabelDY = -4.0 / 76.0
+    static let sectionLabelScale: CGFloat = 0.960
+    /// "구간" 글자 세로 오프셋(지름 대비).
+    /// 튜닝에서는 "기준 −12%에 더해집니다"였고 확정 수치는 −7.4%였으므로
+    /// 합계 −0.12 + (−0.074) = **−0.194** 가 미리보기와 같은 위치다.
+    static let sectionLabelDY: CGFloat = -0.194
     /// 구간 제한속도 숫자 크기 배율. 기준 0.41에 곱한다.
-    static let sectionNumberScale = 0.92
-    /// 구간 제한속도 숫자 세로 오프셋(지름 대비). 기준 0.17에 더한다.
-    static let sectionNumberDY = -6.0 / 76.0
+    static let sectionNumberScale: CGFloat = 1.010
+    /// 구간 제한속도 숫자 세로 오프셋(지름 대비).
+    /// 튜닝에서는 "기준 +17%에 더해집니다"였고 확정 수치는 −5.6%였으므로
+    /// 합계 +0.17 + (−0.056) = **+0.114** 가 미리보기와 같은 위치다.
+    static let sectionNumberDY: CGFloat = 0.114
     /// 주행 화면에서 쓰는 구간 단속 아이콘 지름.
-    static let sectionDiameter = 82.8
-
-    static let allKeys = [
-        generalRingRatioKey, generalNumberScaleKey, generalNumberDXKey,
-        generalNumberDYKey, generalDiameterKey,
-        sectionRingRatioKey, sectionLabelScaleKey, sectionLabelDYKey,
-        sectionNumberScaleKey, sectionNumberDYKey, sectionDiameterKey,
-    ]
+    static let sectionDiameter: CGFloat = 94.0
 }
 
 /// 과속단속/구간단속 알림 아이콘 (사용자 확정값, 2026-12-17).
 ///
-/// 미리보기에서 직접 맞춘 확정값을 원 지름(diameter) 기준 비율로 환산했다.
-/// 미리보기 원 지름 약 76pt 기준 오프셋(px)을 지름 비율로 바꿔
-/// 어떤 크기로 그려도 같은 모양이 유지된다.
-/// - 일반 숫자: 크기 91%, 가로 -1, 세로 -4
-/// - 구간 글씨: 크기 96%, 가로 0, 세로 -4
-/// - 구간 숫자: 크기 92%, 가로 0, 세로 -6
+/// 모든 수치는 `CameraIconStyle`의 확정 상수를 그대로 쓴다(임시 튜닝 UI 없음).
+/// - 일반: 테두리 6.5%, 숫자 90.0%, 위치 (0.2%, 0.4%)
+/// - 구간: 테두리 6.0%, "구간" 96.0% · 세로 -19.4%, 숫자 101.0% · 세로 +11.4%
 /// 현재 속도는 아이콘에 넣지 않는다.
-/// 위 값들은 이제 `CameraIconTuning`(AppStorage)에서 읽으므로 앱 안에서 바로 조절된다.
 struct CameraAlertIcon: View {
     let limitKmh: Int?
     /// 남은 거리(m). nil이면 아래 빨간 배지를 그리지 않는다(표지판만).
@@ -71,33 +52,13 @@ struct CameraAlertIcon: View {
     /// 다이나믹 아일랜드처럼 공간이 작을 때 검은 평균속도 상단을 뺀다(원만 표시).
     var showsSectionHeader: Bool = true
 
-    // 설정 → 임시: 단속 아이콘 튜닝에서 바꾸는 값. 슬라이더를 움직이면 즉시 다시 그려진다.
-    @AppStorage(CameraIconTuning.generalRingRatioKey)
-    private var generalRingRatio = CameraIconTuning.generalRingRatio
-    @AppStorage(CameraIconTuning.generalNumberScaleKey)
-    private var generalNumberScale = CameraIconTuning.generalNumberScale
-    @AppStorage(CameraIconTuning.generalNumberDXKey)
-    private var generalNumberDX = CameraIconTuning.generalNumberDX
-    @AppStorage(CameraIconTuning.generalNumberDYKey)
-    private var generalNumberDY = CameraIconTuning.generalNumberDY
-    @AppStorage(CameraIconTuning.sectionRingRatioKey)
-    private var sectionRingRatio = CameraIconTuning.sectionRingRatio
-    @AppStorage(CameraIconTuning.sectionLabelScaleKey)
-    private var sectionLabelScale = CameraIconTuning.sectionLabelScale
-    @AppStorage(CameraIconTuning.sectionLabelDYKey)
-    private var sectionLabelDY = CameraIconTuning.sectionLabelDY
-    @AppStorage(CameraIconTuning.sectionNumberScaleKey)
-    private var sectionNumberScale = CameraIconTuning.sectionNumberScale
-    @AppStorage(CameraIconTuning.sectionNumberDYKey)
-    private var sectionNumberDY = CameraIconTuning.sectionNumberDY
-
     private var ringWidth: CGFloat {
-        // 진단 24 이전과 같은 하한(4pt)을 둔다. 튜닝에서 얇게 줄여도 4pt 밑으로는 안 내려간다.
-        max(4, diameter * CGFloat(isSection ? sectionRingRatio : generalRingRatio))
+        // 진단 24 이전과 같은 하한(4pt)을 둔다. 위젯의 작은 원(22~52pt)에서도 테두리가 보이게 한다.
+        max(4, diameter * (isSection ? CameraIconStyle.sectionRingRatio : CameraIconStyle.generalRingRatio))
     }
     private var red: Color { Color(red: 0.949, green: 0.282, blue: 0.302) }
 
-    /// 일반 단속 제한속도 숫자 크기: 기본 비율 × 배율(기본 91%).
+    /// 일반 단속 제한속도 숫자 크기: 기본 비율 × 배율(90.0%).
     private var generalNumberSize: CGFloat {
         let base: CGFloat
         switch String(limitKmh ?? 0).count {
@@ -105,7 +66,7 @@ struct CameraAlertIcon: View {
         case 2: base = 0.48
         default: base = 0.40
         }
-        return diameter * base * CGFloat(generalNumberScale)
+        return diameter * base * CameraIconStyle.generalNumberScale
     }
 
     var body: some View {
@@ -151,22 +112,22 @@ struct CameraAlertIcon: View {
             Circle().fill(Color.white)
             Circle().strokeBorder(red, lineWidth: ringWidth)
             if isSection {
-                // 구간 글씨: 기본 0.24 × 배율(기본 96%), 세로 -0.12 + 오프셋(기본 -4/76).
+                // 구간 글씨: 기본 0.24 × 96.0%, 세로 -19.4%.
                 Text("구간")
-                    .font(.system(size: diameter * 0.24 * CGFloat(sectionLabelScale), weight: .semibold))
+                    .font(.system(size: diameter * 0.24 * CameraIconStyle.sectionLabelScale, weight: .semibold))
                     .foregroundStyle(Color.black)
-                    .offset(x: 0, y: diameter * (-0.12 + CGFloat(sectionLabelDY)))
-                // 구간 숫자: 기본 0.41 × 배율(기본 92%), 세로 0.17 + 오프셋(기본 -6/76).
+                    .offset(x: 0, y: diameter * CameraIconStyle.sectionLabelDY)
+                // 구간 숫자: 기본 0.41 × 101.0%, 세로 +11.4%.
                 Text(limitKmh.map { "\($0)" } ?? "-")
-                    .font(.system(size: diameter * 0.41 * CGFloat(sectionNumberScale), weight: .semibold))
+                    .font(.system(size: diameter * 0.41 * CameraIconStyle.sectionNumberScale, weight: .semibold))
                     .foregroundStyle(Color.black)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .frame(width: diameter * 0.66)
-                    .offset(x: 0, y: diameter * (0.17 + CGFloat(sectionNumberDY)))
+                    .offset(x: 0, y: diameter * CameraIconStyle.sectionNumberDY)
             } else {
-                // 일반 숫자: 배율(기본 91%), 가로·세로 오프셋(기본 -1pt, -4pt), 얇은 굵기(600).
+                // 일반 숫자: 90.0%, 가로 0.2%·세로 0.4%, 굵기 600.
                 Text(limitKmh.map { "\($0)" } ?? "-")
                     .font(.system(size: generalNumberSize, weight: .semibold))
                     .foregroundStyle(Color.black)
@@ -174,8 +135,8 @@ struct CameraAlertIcon: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .frame(width: diameter * 0.66)
-                    .offset(x: diameter * CGFloat(generalNumberDX),
-                            y: diameter * CGFloat(generalNumberDY))
+                    .offset(x: diameter * CameraIconStyle.generalNumberDX,
+                            y: diameter * CameraIconStyle.generalNumberDY)
             }
         }
         .frame(width: diameter, height: diameter)
