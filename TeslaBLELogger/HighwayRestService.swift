@@ -181,12 +181,19 @@ private final class ItemXMLParser: NSObject, XMLParserDelegate {
     }
 }
 
+private struct StationFetchOutcome {
+    var stations: [ChargerStation]?
+    var diagnostic: String
+}
+
 // MARK: - 서비스
 
 @MainActor
 final class HighwayRestService {
     /// (휴게소 목록, 안내 한 줄)을 돌려준다.
     var onUpdate: (@MainActor (_ seeds: [RestAreaSeed], _ note: String) -> Void)?
+    /// 진단 로그 (키·좌표는 남기지 않는다).
+    var onLog: ((String) -> Void)?
 
     private(set) var seeds: [RestAreaSeed] = []
     private(set) var note = ""
@@ -203,12 +210,16 @@ final class HighwayRestService {
     private var hasDataKey = false
     /// 키는 있는데 충전기 조회가 실패한 상태인지.
     private var stationsFetchFailed = false
+    private var lastDataKey = ""
+    private var statusRetryTask: Task<Void, Never>?
+    private var statusRetryCount = 0
 
     // MARK: 바깥에서 부르는 입구
 
     func load(routeKey: String, polyline: RoutePolyline, guideRestPoints: [RouteRestPoint],
               kakaoKey: String, dataGoKrKey: String) {
         hasDataKey = !dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        lastDataKey = dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if routeKey == self.routeKey, rebuilding || !seeds.isEmpty {
             refreshStatusesIfNeeded(dataGoKrKey: dataGoKrKey)
             return
@@ -227,8 +238,9 @@ final class HighwayRestService {
     }
 
     /// 펼쳐 볼 때마다 충전 상태를 새로 받아 온다 (1분에 한 번).
-    func refreshStatusesIfNeeded(dataGoKrKey: String) {
+    func refreshStatusesIfNeeded(dataGoKrKey: String, force: Bool = false) {
         let key = dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastDataKey = key
         let keyAppeared = !key.isEmpty && !hasDataKey
         hasDataKey = !key.isEmpty
         if keyAppeared {
@@ -238,21 +250,25 @@ final class HighwayRestService {
             if !seeds.isEmpty { note = noteText(); publish() }
         }
         guard !key.isEmpty, !statusRefreshing, !seeds.isEmpty else { return }
-        guard Date().timeIntervalSince(lastStatusAttempt) > 60 else { return }
+        guard force || Date().timeIntervalSince(lastStatusAttempt) > 60 else { return }
         lastStatusAttempt = Date()
         statusRefreshing = true
         let generation = self.generation
         Task {
-            let fetched = await Self.fetchStations(serviceKey: key)
+            let outcome = await Self.fetchStations(serviceKey: key)
             self.statusRefreshing = false
             guard generation == self.generation else { return }
-            guard let fetched, !fetched.isEmpty else {
+            self.onLog?("진단: 충전기 조회(갱신) · \(outcome.diagnostic)")
+            guard let fetched = outcome.stations, !fetched.isEmpty else {
                 self.stationsFetchFailed = self.stations.isEmpty
                 self.note = self.noteText()
                 self.publish()
+                self.scheduleStatusRetry()
                 return
             }
             self.stationsFetchFailed = false
+            self.statusRetryCount = 0
+            self.statusRetryTask?.cancel()
             self.stations = fetched
             self.stationsFetchedAt = Date()
             self.saveStationCache()
@@ -261,6 +277,8 @@ final class HighwayRestService {
     }
 
     func clear() {
+        statusRetryTask?.cancel()
+        statusRetryCount = 0
         generation += 1
         rebuilding = false
         routeKey = ""
@@ -333,11 +351,15 @@ final class HighwayRestService {
             guard projection.offsetM < 700 else { continue }
             var item = candidate
             item.alongM = projection.alongM
-            if resolved.contains(where: { $0.name == item.name && abs($0.alongM - item.alongM) < 600 }) { continue }
-            if resolved.contains(where: {
-                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: item.latitude, lon2: item.longitude) < 150
-            }) { continue }
+            // 같은 휴게소 본체와 부속 시설(화물차힐링센터 등)은 이름이 달라
+            // 기존 이름·150m 규칙을 피한다. 같은 본체명+가까운 위치면 하나로 합치고
+            // 방면이 적힌 본체를 남긴다. 반대 방면끼리는 서로 다른 휴게소라 합치지 않는다.
+            if let index = resolved.firstIndex(where: { Self.isSameRestArea($0, item) }) {
+                if Self.restAreaPriority(item.name) > Self.restAreaPriority(resolved[index].name) {
+                    resolved[index] = item
+                }
+                continue
+            }
             resolved.append(item)
         }
 
@@ -352,6 +374,39 @@ final class HighwayRestService {
         self.seeds = seeds
         self.note = noteText()
         publish()
+    }
+
+
+    nonisolated private static func isSameRestArea(_ lhs: RestAreaCandidate, _ rhs: RestAreaCandidate) -> Bool {
+        let distance = GeoMath.distanceM(lat1: lhs.latitude, lon1: lhs.longitude,
+                                         lat2: rhs.latitude, lon2: rhs.longitude)
+        if lhs.name == rhs.name && abs(lhs.alongM - rhs.alongM) < 600 { return true }
+        if distance < 150 { return true }
+        let lhsBase = baseName(lhs.name), rhsBase = baseName(rhs.name)
+        guard !lhsBase.isEmpty, lhsBase == rhsBase else { return false }
+        guard abs(lhs.alongM - rhs.alongM) < 1500, distance < 1500 else { return false }
+        let lhsDirection = restDirection(lhs.name), rhsDirection = restDirection(rhs.name)
+        // 반대 방면은 별개 휴게소다. 한쪽이 부속 시설(방면 없음)이면 같은 곳으로 본다.
+        return lhsDirection.isEmpty || rhsDirection.isEmpty || lhsDirection == rhsDirection
+    }
+
+    /// 부속 시설 이름 뒤에 붙는 말을 방면으로 오인하지 않게 걸러 낸 방면.
+    nonisolated private static func restDirection(_ name: String) -> String {
+        let value = direction(name)
+        let subsidiary = ["힐링", "화물", "쉼터", "주차", "센터", "주유", "충전", "편의"]
+        if subsidiary.contains(where: { value.contains($0) }) { return "" }
+        return value
+    }
+
+    /// 같은 곳이 겹치면 남길 우선순위. 방면 적힌 본체 > 본체 > 부속 시설.
+    nonisolated private static func restAreaPriority(_ name: String) -> Int {
+        var score = 0
+        if !restDirection(name).isEmpty { score += 40 }
+        if name.contains("방향") { score += 20 }
+        let subsidiary = ["힐링센터", "화물차", "쉼터", "주차장", "주유소", "충전소", "편의점"]
+        if subsidiary.contains(where: { name.contains($0) }) { score -= 50 }
+        score -= min(20, name.count)
+        return score
     }
 
     nonisolated private static func samplePoints(polyline: RoutePolyline, stepM: Double, maxCount: Int) -> [RoutePoint] {
@@ -442,19 +497,39 @@ final class HighwayRestService {
         }
         lastStatusAttempt = Date()
         statusRefreshing = true
-        let fetched = await Self.fetchStations(serviceKey: key)
+        let outcome = await Self.fetchStations(serviceKey: key)
         statusRefreshing = false
         guard generation == self.generation else { return }
-        if let fetched, !fetched.isEmpty {
+        onLog?("진단: 충전기 조회(경로) · \(outcome.diagnostic)")
+        if let fetched = outcome.stations, !fetched.isEmpty {
             stationsFetchFailed = false
+            statusRetryCount = 0
+            statusRetryTask?.cancel()
             stations = fetched
             stationsFetchedAt = Date()
             saveStationCache()
         } else if stations.isEmpty {
             stationsFetchFailed = true
+            scheduleStatusRetry()
         }
         note = noteText()
         publish()
+    }
+
+    /// 조회 실패 시 펼침을 기다리지 않고 15초→30초→60초 간격으로 다시 시도한다.
+    /// 성공하거나 경로가 끝나면 멈춘다. 정상 갱신 주기는 기존대로 1분이다.
+    private func scheduleStatusRetry() {
+        guard !lastDataKey.isEmpty, !seeds.isEmpty else { return }
+        statusRetryTask?.cancel()
+        let delay: UInt64 = statusRetryCount == 0 ? 15 : (statusRetryCount == 1 ? 30 : 60)
+        statusRetryCount += 1
+        let generation = self.generation
+        onLog?("진단: 충전기 조회 재시도 예약 · \(delay)초 뒤 · \(statusRetryCount)번째")
+        statusRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            guard !Task.isCancelled, let self, generation == self.generation else { return }
+            self.refreshStatusesIfNeeded(dataGoKrKey: self.lastDataKey, force: true)
+        }
     }
 
     private func applyChargers() {
@@ -468,6 +543,8 @@ final class HighwayRestService {
             updated[index].chargers = matchChargers(for: updated[index])
         }
         seeds = updated
+        let matched = updated.filter { $0.chargers.hasAnyConnector }.count
+        onLog?("진단: 충전기 매칭 · 충전소 \(stations.count)곳 · 휴게소 \(matched)/\(updated.count)곳에 기수 표시")
         note = noteText()
         publish()
     }
@@ -486,7 +563,7 @@ final class HighwayRestService {
         }
         if !hasDataKey { return "충전 정보 미확인 · 설정에서 키 등록" }
         if stations.isEmpty || stationsFetchFailed {
-            return "충전 정보를 불러오지 못했어요 · 잠시 뒤 다시 펼쳐 보세요"
+            return "충전 정보를 불러오지 못했어요 · 자동으로 다시 시도 중"
         }
         return "이 경로 휴게소의 충전기 정보가 없어요"
     }
@@ -629,13 +706,16 @@ final class HighwayRestService {
 
     // MARK: 공공데이터 조회
 
-    nonisolated private static func fetchStations(serviceKey: String) async -> [ChargerStation]? {
+    nonisolated private static func fetchStations(serviceKey: String) async -> StationFetchOutcome {
         let trimmed = serviceKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty else {
+            return StationFetchOutcome(stations: nil, diagnostic: "키 없음")
+        }
         // 공공데이터포털은 인코딩된 키와 디코딩된 키를 모두 준다. %가 있으면 이미 인코딩된 키다.
         let key = trimmed.contains("%") ? (trimmed.removingPercentEncoding ?? trimmed) : trimmed
         var rows: [[String: String]] = []
         var page = 1
+        var lastDiagnostic = "응답 없음"
         while page <= 6 {
             var components = URLComponents(string: "https://apis.data.go.kr/B552584/EvCharger/getChargerInfo")
             components?.queryItems = [
@@ -647,31 +727,51 @@ final class HighwayRestService {
                 URLQueryItem(name: "kind", value: "C0"),
                 URLQueryItem(name: "kindDetail", value: "C001"),
             ]
-            guard let url = components?.url else { return finish(rows) }
+            guard let url = components?.url else {
+                return StationFetchOutcome(stations: finish(rows), diagnostic: "URL 생성 실패 · 누적 행 \(rows.count)")
+            }
             var request = URLRequest(url: url)
             request.timeoutInterval = 20
-            guard let (data, response) = try? await URLSession.shared.data(for: request) else {
-                return finish(rows)
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: request)
+            } catch {
+                // 네트워크 오류는 키 문제와 구분되게 남긴다 (키 자체는 기록하지 않는다).
+                return StationFetchOutcome(stations: finish(rows),
+                                           diagnostic: "네트워크 오류 \((error as NSError).code) · 누적 행 \(rows.count)")
             }
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return finish(rows)
+                return StationFetchOutcome(stations: finish(rows),
+                                           diagnostic: "HTTP \(http.statusCode) · 누적 행 \(rows.count)")
             }
             let payload = parsePayload(data)
+            lastDiagnostic = payload.diagnostic
             // 서버가 kind 필터를 무시하면 전국 20만 건을 받게 된다. 그런 응답은 포기하고 아이콘만 쓴다.
-            if let total = payload.totalCount, total > 20_000 { return nil }
+            if let total = payload.totalCount, total > 20_000 {
+                return StationFetchOutcome(stations: nil,
+                                           diagnostic: "kind 필터 무시 의심 · totalCount=\(total)")
+            }
             guard !payload.rows.isEmpty else { break }
             // 응답에 구분 코드가 실려 있으면 한 번 더 걸러 둔다.
             let filtered = payload.rows.filter { row in
                 guard let kind = row["kind"], let detail = row["kindDetail"] else { return true }
                 return kind.uppercased() == "C0" && detail.uppercased() == "C001"
             }
-            guard !filtered.isEmpty else { break }
+            guard !filtered.isEmpty else {
+                lastDiagnostic += " · kindDetail 필터 후 0행"
+                break
+            }
             rows.append(contentsOf: filtered)
-            if rows.count > 20_000 { return nil }
+            if rows.count > 20_000 {
+                return StationFetchOutcome(stations: nil, diagnostic: "행 수 초과 \(rows.count)")
+            }
             if payload.rows.count < 9999 { break }
             page += 1
         }
-        return finish(rows)
+        let stations = finish(rows)
+        return StationFetchOutcome(stations: stations,
+                                   diagnostic: "\(lastDiagnostic) · 행 \(rows.count) · 충전소 \(stations?.count ?? 0)곳")
     }
 
     nonisolated private static func finish(_ rows: [[String: String]]) -> [ChargerStation]? {
@@ -679,20 +779,26 @@ final class HighwayRestService {
         return stations(from: rows)
     }
 
-    nonisolated private static func parsePayload(_ data: Data) -> (rows: [[String: String]], totalCount: Int?) {
+    nonisolated private static func parsePayload(_ data: Data)
+        -> (rows: [[String: String]], totalCount: Int?, diagnostic: String) {
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let parsed = jsonPayload(json) {
             return parsed
         }
-        return xmlPayload(data)
+        let xml = xmlPayload(data)
+        return (xml.rows, xml.totalCount,
+                xml.rows.isEmpty ? "JSON/XML 파싱 결과 0행 · \(data.count)바이트" : "XML 응답 · \(xml.rows.count)행")
     }
 
-    nonisolated private static func jsonPayload(_ json: [String: Any]) -> (rows: [[String: String]], totalCount: Int?)? {
+    nonisolated private static func jsonPayload(_ json: [String: Any])
+        -> (rows: [[String: String]], totalCount: Int?, diagnostic: String)? {
         guard let response = json["response"] as? [String: Any] else { return nil }
-        if let header = response["header"] as? [String: Any],
-           let resultCode = header["resultCode"] as? String,
-           resultCode != "00", resultCode != "0" {
-            return ([], nil)
+        let header = response["header"] as? [String: Any]
+        let resultCode = header?["resultCode"] as? String ?? ""
+        let resultMsg = header?["resultMsg"] as? String ?? ""
+        if !resultCode.isEmpty, resultCode != "00", resultCode != "0" {
+            // 키 미등록·한도 초과 등은 resultCode로 구분된다.
+            return ([], nil, "API 오류 resultCode=\(resultCode) \(resultMsg)")
         }
         let body = response["body"] as? [String: Any]
         var total = (body?["totalCount"] as? NSNumber)?.intValue
@@ -702,7 +808,9 @@ final class HighwayRestService {
         if total == nil, let text = body?["totalCount"] as? String {
             total = Int(text)
         }
-        guard let items = body?["items"] as? [String: Any] else { return ([], total) }
+        guard let items = body?["items"] as? [String: Any] else {
+            return ([], total, "items 없음 · resultCode=\(resultCode) · totalCount=\(total.map(String.init) ?? "-")")
+        }
         var raw: [Any] = []
         if let list = items["item"] as? [Any] {
             raw = list
@@ -721,7 +829,7 @@ final class HighwayRestService {
             }
             return row.isEmpty ? nil : row
         }
-        return (rows, total)
+        return (rows, total, "정상 응답 · resultCode=\(resultCode.isEmpty ? "-" : resultCode) · totalCount=\(total.map(String.init) ?? "-")")
     }
 
     nonisolated private static func xmlPayload(_ data: Data) -> (rows: [[String: String]], totalCount: Int?) {

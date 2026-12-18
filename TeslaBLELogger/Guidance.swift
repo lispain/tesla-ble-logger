@@ -339,6 +339,9 @@ final class RouteGuideService: ObservableObject {
     static let shared = RouteGuideService()
 
     @Published var guide: RouteGuide?
+    var onLog: ((String) -> Void)? {
+        didSet { restService.onLog = onLog }
+    }
 
     /// 경로상 휴게소·충전기 (HighwayRestService.swift)
     private let restService = HighwayRestService()
