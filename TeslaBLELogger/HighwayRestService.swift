@@ -294,6 +294,8 @@ final class HighwayRestService {
     private var mappingLoaded = false
     private var catalogNote = ""
     private var lastExKey = ""
+    /// 도로공사 목록 없이 카카오 안내 문구의 휴게소만으로 표시 중인지.
+    private var guideFallback = false
 
     // MARK: 바깥에서 부르는 입구
 
@@ -314,6 +316,7 @@ final class HighwayRestService {
         self.routeKey = routeKey
         seedZcodes = [:]
         extraZcodes = []
+        guideFallback = false
         generation += 1
         let generation = self.generation
         rebuilding = true
@@ -364,6 +367,7 @@ final class HighwayRestService {
         seedZcodes = [:]
         extraZcodes = []
         routeKey = ""
+        guideFallback = false
         seeds = []
         note = ""
         publish()
@@ -395,14 +399,26 @@ final class HighwayRestService {
     private func searchRestAreas(polyline: RoutePolyline, roadSegments: [RouteRoadSegment],
                                  guideRestPoints: [RouteRestPoint],
                                  kakaoKey: String, exDataKey: String, generation: Int) async {
-        // 도로공사 코드·노선·방면 목록이 없으면 방면을 확정할 수 없어 전부 숨긴다.
+        // 도로공사 목록을 못 받으면 코드·노선·방면 검증은 못 하더라도, 카카오 안내
+        // 문구에 들어 있는 정방향 휴게소를 살려 표시한다. 그마저 없을 때만 비운다.
         guard let catalog = await loadCatalog(exDataKey: exDataKey) else {
             guard generation == self.generation else { return }
-            seeds = []
-            note = catalogNote.isEmpty ? "휴게소 방면 확인 정보가 없어요" : catalogNote
+            seeds = Self.guideRestAreaSeeds(from: guideRestPoints, polyline: polyline)
+            guideFallback = !seeds.isEmpty
+            if seeds.isEmpty {
+                note = catalogNote.isEmpty ? "휴게소 방면 확인 정보가 없어요" : catalogNote
+            } else {
+                refreshChargerMapping()
+                for index in seeds.indices {
+                    seeds[index].chargers = matchChargers(for: seeds[index])
+                }
+                note = noteText()
+                onLog?("진단: 도로공사 목록 없음 · 카카오 안내 문구 휴게소 \(seeds.count)곳 표시")
+            }
             publish()
             return
         }
+        guideFallback = false
         guard generation == self.generation else { return }
 
         let guideKeys = Set(guideRestPoints.map {
@@ -435,18 +451,27 @@ final class HighwayRestService {
         candidates.sort { $0.alongM < $1.alongM }
         candidates = Array(candidates.prefix(30))
 
-        // 카카오 경유지 경로로 진입을 대조한다. 경로가 나왔다는 사실만으로 정방향을
-        // 확정하지 않고, 우회·역주행이 드러나는 경우만 탈락시킨다. 안내 문구도 없고
-        // 좌우 판정도 애매한 후보는 경유지 확인이 돼야만 남는다.
-        var verified: [RestAreaSeed] = []
+        // 카카오 경유지 경로로 진입을 대조한다. 노선·방면·우측통행만으로 정방향이
+        // 확실한 후보는 대조를 생략하고, 양방향이거나 좌우 판정이 애매한 후보,
+        // 안내 문구와 좌우가 어긋나는 예외만 경유지 API로 확인한다.
+        var checkIndices: [Int] = []
+        for (index, candidate) in candidates.enumerated() {
+            let bothWays = candidate.area.upDown.contains("양")
+                || candidate.area.directionName == "양방향"
+            if Self.needsEntryCheck(side: candidate.side, guide: candidate.guide, bothWays: bothWays) {
+                checkIndices.append(index)
+            }
+        }
+        var checkResults: [Int: EntryCheck] = [:]
         var start = 0
-        while start < candidates.count {
+        while start < checkIndices.count {
             guard generation == self.generation else { return }
-            let batch = Array(candidates[start..<min(start + 4, candidates.count)])
+            let batch = Array(checkIndices[start..<min(start + 4, checkIndices.count)])
             let checks = await withTaskGroup(of: (Int, EntryCheck).self) { group -> [(Int, EntryCheck)] in
-                for (offset, candidate) in batch.enumerated() {
+                for index in batch {
+                    let candidate = candidates[index]
                     group.addTask {
-                        (offset, await Self.entryCheck(polyline: polyline, alongM: candidate.alongM,
+                        (index, await Self.entryCheck(polyline: polyline, alongM: candidate.alongM,
                                                        lat: candidate.area.latitude,
                                                        lon: candidate.area.longitude,
                                                        kakaoKey: kakaoKey))
@@ -454,39 +479,72 @@ final class HighwayRestService {
                 }
                 var collected: [(Int, EntryCheck)] = []
                 for await item in group { collected.append(item) }
-                return collected.sorted { $0.0 < $1.0 }
+                return collected
             }
-            for (offset, check) in checks {
-                let candidate = batch[offset]
-                let bothWays = candidate.area.upDown.contains("양")
-                    || candidate.area.directionName == "양방향"
-                let sideClear = candidate.side < -20
-                let keep: Bool
-                switch check {
-                case .ok:
-                    keep = candidate.guide || sideClear || bothWays
-                case .bad:
-                    keep = false
-                case .inconclusive:
-                    keep = candidate.guide || (sideClear && !bothWays)
-                }
-                guard keep else { continue }
-                var seed = RestAreaSeed(id: candidate.area.stdRestCd, name: candidate.area.name,
-                                        latitude: candidate.area.latitude,
-                                        longitude: candidate.area.longitude,
-                                        alongM: candidate.alongM,
-                                        routeName: candidate.area.routeName,
-                                        directionName: candidate.area.directionName)
-                seed.chargers = matchChargers(for: seed)
-                verified.append(seed)
-            }
+            for (index, check) in checks { checkResults[index] = check }
             start += batch.count
+        }
+        guard generation == self.generation else { return }
+        var verified: [RestAreaSeed] = []
+        for (index, candidate) in candidates.enumerated() {
+            // 대조를 생략한 후보는 확실한 정방향이므로 .ok로 통과시킨다.
+            let check = checkResults[index] ?? .ok
+            let bothWays = candidate.area.upDown.contains("양")
+                || candidate.area.directionName == "양방향"
+            let sideClear = candidate.side < -20
+            let keep: Bool
+            switch check {
+            case .ok:
+                keep = candidate.guide || sideClear || bothWays
+            case .bad:
+                keep = false
+            case .inconclusive:
+                keep = candidate.guide || (sideClear && !bothWays)
+            }
+            guard keep else { continue }
+            var seed = RestAreaSeed(id: candidate.area.stdRestCd, name: candidate.area.name,
+                                    latitude: candidate.area.latitude,
+                                    longitude: candidate.area.longitude,
+                                    alongM: candidate.alongM,
+                                    routeName: candidate.area.routeName,
+                                    directionName: candidate.area.directionName)
+            seed.chargers = matchChargers(for: seed)
+            verified.append(seed)
         }
         guard generation == self.generation else { return }
         seeds = verified
         note = noteText()
-        onLog?("진단: 휴게소 방면 검증 · 후보 \(candidates.count)곳 · 표시 \(verified.count)곳")
+        onLog?("진단: 휴게소 방면 검증 · 후보 \(candidates.count)곳 · 경유지 대조 \(checkIndices.count)곳 · 표시 \(verified.count)곳")
         publish()
+    }
+
+    /// 도로공사 목록이 없을 때 카카오 안내 문구의 휴게소 지점을 표시용 씨앗으로 바꾼다.
+    /// 같은 본체명·방면은 한 번만 담는다.
+    nonisolated private static func guideRestAreaSeeds(from points: [RouteRestPoint],
+                                                        polyline: RoutePolyline) -> [RestAreaSeed] {
+        var result: [RestAreaSeed] = []
+        var seen: Set<String> = []
+        for point in points {
+            let base = baseName(point.name)
+            guard !base.isEmpty else { continue }
+            let directionName = normalizeDirection(direction(point.name))
+            let id = "guide:\(base)|\(directionName)"
+            guard seen.insert(id).inserted else { continue }
+            let alongM = polyline.project(lat: point.latitude, lon: point.longitude).alongM
+            result.append(RestAreaSeed(id: id, name: point.name,
+                                       latitude: point.latitude, longitude: point.longitude,
+                                       alongM: alongM, routeName: "", directionName: directionName))
+        }
+        return result.sorted { $0.alongM < $1.alongM }
+    }
+
+    /// 노선·방면·우측통행 판정만으로 정방향이 확실하면 false다.
+    /// 양방향이거나, 좌우가 애매한 후보(-40m 이상)이거나, 안내 문구는 정방향인데
+    /// 진행 방향 왼쪽(20m 초과)인 예외만 카카오 경유지로 대조한다.
+    nonisolated private static func needsEntryCheck(side: Double, guide: Bool, bothWays: Bool) -> Bool {
+        if bothWays { return true }
+        if guide { return side > 20 }
+        return side >= -40
     }
 
     /// 경로 진행 방향 기준 부호 있는 거리. 오른쪽이면 음수, 왼쪽이면 양수.
@@ -939,7 +997,10 @@ final class HighwayRestService {
 
     private func noteText() -> String {
         // 앱 카카오 경로 기준임을 항상 밝힌다. 차량 내비 경로와 다를 수 있다.
-        let basis = "앱 카카오 경로 기준"
+        // 도로공사 목록 없이 안내 문구만으로 찾은 경우에는 그 사실도 함께 남긴다.
+        let basis = guideFallback
+            ? "카카오 안내 문구 기준 · 앱 카카오 경로 기준"
+            : "앱 카카오 경로 기준"
         if seeds.isEmpty {
             return catalogNote.isEmpty ? "정방향으로 확인된 휴게소가 없어요 · \(basis)" : catalogNote
         }
@@ -986,8 +1047,10 @@ final class HighwayRestService {
     }
 
     /// 대응표에 새 항목을 넣는 검증. 이름·거리만으로는 부족하므로 모두 요구한다:
-    /// 본체명 정확히 일치, 방면 지명 정확히 일치(양방향은 충전소 방면도 양방향/없음),
+    /// 본체명 정확히 일치, 방면 지명 정규화 일치(양방향은 충전소 방면도 양방향/없음),
     /// 800m 이내, 그리고 같은 충전소를 다른 표시 휴게소가 함께 주장하지 않을 것.
+    /// 양방향이 아닌 단일 방면 휴게소라도 충전소 이름에 방면이 없고 400m 이내이며
+    /// 같은 본체명의 반대 방면 휴게소가 경로에 함께 없으면 매칭을 허용한다.
     /// 하나라도 어긋나면 대응을 만들지 않고 기수를 숨긴다.
     private func refreshChargerMapping() {
         guard !stations.isEmpty else { return }
@@ -996,18 +1059,26 @@ final class HighwayRestService {
         for seed in seeds {
             let base = Self.baseName(seed.name)
             var ids: [String] = []
+            let seedDirection = Self.normalizeDirection(seed.directionName)
+            let bothWays = seedDirection.isEmpty || seedDirection == "양"
+            let oppositeSeedExists = Self.hasOppositeDirectionSeed(seedID: seed.id, base: base,
+                                                                    direction: seedDirection, in: seeds)
             for station in stations {
                 guard Self.baseName(station.name) == base, !base.isEmpty else { continue }
-                let stationDirection = Self.direction(station.name)
-                let bothWays = seed.directionName == "양방향" || seed.directionName.isEmpty
-                if bothWays {
-                    guard stationDirection.isEmpty || stationDirection == "양방향" else { continue }
-                } else {
-                    guard stationDirection == seed.directionName else { continue }
-                }
+                let stationDirection = Self.normalizeDirection(Self.direction(station.name))
                 let distance = GeoMath.distanceM(lat1: seed.latitude, lon1: seed.longitude,
                                                  lat2: station.lat, lon2: station.lon)
-                guard distance < 800 else { continue }
+                if bothWays {
+                    guard stationDirection.isEmpty || stationDirection == "양" else { continue }
+                    guard distance < 800 else { continue }
+                } else if !stationDirection.isEmpty, stationDirection == seedDirection {
+                    guard distance < 800 else { continue }
+                } else if stationDirection.isEmpty, distance <= 400, !oppositeSeedExists {
+                    // 충전소 이름에 방면이 없으면 가까이 있고 반대 방면 휴게소가
+                    // 경로에 함께 잡혀 있지 않을 때만 붙인다.
+                } else {
+                    continue
+                }
                 ids.append(station.statId)
                 claims[station.statId, default: []].insert(seed.id)
             }
@@ -1024,6 +1095,19 @@ final class HighwayRestService {
             }
         }
         if changed { saveChargerMapping() }
+    }
+
+    /// 같은 본체명의 반대 방면 휴게소가 이 경로의 표시 목록에 함께 있는지.
+    nonisolated private static func hasOppositeDirectionSeed(seedID: String, base: String,
+                                                             direction: String,
+                                                             in seeds: [RestAreaSeed]) -> Bool {
+        guard !base.isEmpty else { return false }
+        return seeds.contains { other in
+            guard other.id != seedID, baseName(other.name) == base else { return false }
+            let otherDirection = normalizeDirection(other.directionName)
+            guard !otherDirection.isEmpty, otherDirection != "양" else { return false }
+            return otherDirection != direction
+        }
     }
 
     /// 기수는 대응표에 들어간 충전소 ID로만 붙인다. 대응이 없으면 숨긴다.
@@ -1132,13 +1216,23 @@ final class HighwayRestService {
             text = String(text[text.index(after: open)..<close])
         } else if let range = text.range(of: "휴게소") {
             text = String(text[range.upperBound...])
+            // 괄호 없이 붙은 꼬리는 방향 표시가 있을 때만 방면으로 본다.
+            // "OO휴게소 E-pit" 같은 부속 명칭을 방면으로 오인하지 않는다.
+            guard text.contains("방향") || text.contains("방면") else { return "" }
         } else {
             return ""
         }
-        if let range = text.range(of: "방향") {
-            text = String(text[text.startIndex..<range.lowerBound])
+        return normalizeDirection(text)
+    }
+
+    /// 방면 문자열 비교용 정규화. "방향"·"방면"·공백·괄호를 제거한다.
+    /// 예: "서울방향", "(서울 방면)" → "서울"
+    nonisolated private static func normalizeDirection(_ text: String) -> String {
+        var value = text
+        for token in ["방향", "방면", "(", ")", "[", "]", "{", "}", "（", "）", "【", "】"] {
+            value = value.replacingOccurrences(of: token, with: "")
         }
-        return text
+        return value.components(separatedBy: .whitespacesAndNewlines).joined()
     }
 
     // MARK: 공공데이터 조회
