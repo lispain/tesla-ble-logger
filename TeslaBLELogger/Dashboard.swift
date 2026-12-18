@@ -675,9 +675,16 @@ struct DashboardView: View {
         if let guide = routeGuide.guide {
             guideDestinationCard(guide)
         } else if let sample = model.lastSample, let destination = sample.routeDestination {
-            // 안내를 접어 둔 상태(주차 5분·도착)여도 차가 아직 목적지를 들고 있으면 그 목적지를
-            // 카드로 보여 준다. 안내를 다시 켜는 것은 차가 달리기 시작할 때다.
-            routeDestinationCard(destination, sample: sample)
+            // 차가 아직 옛 목적지(경유지 등)를 들고 있는데 앱 최신 전송이 다른 곳이면,
+            // 옛 목적지를 잠깐 다시 띄우지 않고 최신 전송 목적지를 보여 준다.
+            if let latest = latestDestination(),
+               !destinationMatches(car: destination, record: latest) {
+                routeDestinationCard(latest.placeName, sample: sample)
+            } else {
+                // 안내를 접어 둔 상태(주차 5분·도착)여도 차가 아직 목적지를 들고 있으면 그 목적지를
+                // 카드로 보여 준다. 안내를 다시 켜는 것은 차가 달리기 시작할 때다.
+                routeDestinationCard(destination, sample: sample)
+            }
         } else {
             emptyDestinationCard
         }

@@ -69,6 +69,9 @@ final class AppModel: ObservableObject {
     /// 현재 정차지 전송이 성공했는지. 실패하면 자동 재시도하고,
     /// 성공 전에는 다음 목적지로 넘어가지 않는다.
     private var routeCurrentSent = false
+    /// 전송 세대. 새 경로를 보내거나 취소하면 올라가서, 늦게 끝난 옛 전송
+    /// (경유지 재시도 등)이 새 목적지 기록·상태를 덮지 못하게 한다.
+    private var routeGeneration = 0
     private var lastRouteSendAttemptAt: Date?
     private var lastAutoSwitchDiagLogAt: Date?
     var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
@@ -496,6 +499,7 @@ final class AppModel: ObservableObject {
     /// 나머지는 자동(2km 전) 또는 수동 버튼으로 이어 보낸다.
     func sendRoute(waypoints: [StopDraft], final: StopDraft,
                    purpose: TripPurpose, autoSwitch: Bool) {
+        routeGeneration += 1
         routeStops = waypoints + [final]
         routeIndex = 0
         routePurpose = purpose
@@ -521,6 +525,8 @@ final class AppModel: ObservableObject {
     }
 
     func cancelRoute() {
+        routeGeneration += 1
+        isSendingDestination = false
         routeStops = []
         routeIndex = 0
         routeCurrentSent = false
@@ -548,12 +554,15 @@ final class AppModel: ObservableObject {
         }
         service.saveVIN(vin)
         lastRouteSendAttemptAt = Date()
+        let generation = routeGeneration
         isSendingDestination = true
         destinationStatus = "\(stop.place.name) 전송 중..."
         updateActiveRouteText()
         Task {
             do {
                 try await service.sendDestination(vin: vin, place: stop.place)
+                // 그 사이 새 목적지를 보냈으면 옛 전송 완료가 새 상태를 덮지 않는다.
+                guard generation == routeGeneration else { return }
                 routeCurrentSent = true
                 saveRouteState()
                 recordSend(stop: stop, index: index, total: total)
@@ -575,6 +584,7 @@ final class AppModel: ObservableObject {
                     activeRouteText = ""
                 }
             } catch {
+                guard generation == routeGeneration else { return }
                 // 실패해도 경로를 버리지 않는다. 타이머가 20초 간격으로 현재 정차지를
                 // 다시 보내므로, 자동 전환 전송이 한 번 실패해도 다음 목적지가 나간다.
                 routeCurrentSent = false

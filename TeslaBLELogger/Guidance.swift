@@ -347,6 +347,9 @@ final class RouteGuideService: ObservableObject {
     private var fetchLat = 0.0, fetchLon = 0.0
     private var destinationKey = ""
     private var requestedKey = ""
+    /// 길찾기 요청 세대. 목적지가 바뀌거나 clear되면 올라가서,
+    /// 늦게 도착한 옛 목적지 응답이 새 안내를 덮지 못하게 한다.
+    private var fetchGeneration = 0
 
     private var polyline = RoutePolyline()
     private var steps: [RoutePlannedStep] = []
@@ -381,6 +384,19 @@ final class RouteGuideService: ObservableObject {
         lastPosition = (lat, lon)
         let key = "\(destLat),\(destLon)"
         let moved = GeoMath.distanceM(lat1: fetchLat, lon1: fetchLon, lat2: lat, lon2: lon)
+        // 목적지가 바뀌면 옛 안내(경유지 등)를 즉시 지운다. 새 길찾기 응답이
+        // 오기 전까지 publish가 옛 polyline으로 옛 목적지를 다시 띄우던 문제 방지.
+        if key != destinationKey {
+            fetchGeneration += 1
+            guide = nil
+            publishedKey = ""
+            polyline = RoutePolyline()
+            steps = []
+            restSeeds = []
+            restNote = ""
+            destinationName = destinationName
+            restService.clear()
+        }
         // 네트워크 호출만 제한하고, 남은 거리 계산은 매 표본마다 새로 한다.
         if key != destinationKey || moved > 300 || Date().timeIntervalSince(lastFetch) > 30 {
             destinationKey = key
@@ -399,6 +415,7 @@ final class RouteGuideService: ObservableObject {
     }
 
     func clear() {
+        fetchGeneration += 1
         guide = nil
         publishedKey = ""
         restVersion += 1
@@ -418,10 +435,12 @@ final class RouteGuideService: ObservableObject {
                             destLon: Double, apiKey: String, dataGoKrKey: String) {
         let key = "\(destLat),\(destLon)"
         requestedKey = key
+        fetchGeneration += 1
+        let generation = fetchGeneration
         Task {
             guard let parsed = await Self.requestRoute(lat: lat, lon: lon, destLat: destLat,
                                                        destLon: destLon, apiKey: apiKey),
-                  self.requestedKey == key else { return }
+                  self.requestedKey == key, self.fetchGeneration == generation else { return }
             self.polyline = parsed.polyline
             self.steps = parsed.steps
             self.destinationName = destinationName
