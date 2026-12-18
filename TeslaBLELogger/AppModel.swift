@@ -724,6 +724,26 @@ final class AppModel: ObservableObject {
         sendRecords.sorted { $0.sentAt > $1.sentAt }
     }
 
+    /// 주행 중 경유지를 끼워 넣을 때 쓸 현재 최종 목적지.
+    /// 목적지 하나로 가는 중이면 마지막 전송 기록(최종 목적지)을 그대로
+    /// 최종 목적지로 채워, 경유지만 검색해 추가하면 바로 전송할 수 있게 한다.
+    /// 이미 경유 경로가 진행 중이거나 도착·안내 종료된 목적지는 채우지 않는다.
+    func currentFinalStopForWaypoint() -> (stop: StopDraft, purpose: TripPurpose)? {
+        guard !hasActiveRoute,
+              let record = sendRecordsDescending.first(where: { !$0.isWaypoint }),
+              Date().timeIntervalSince(record.sentAt) < 12 * 3600 else { return nil }
+        let defaults = UserDefaults.standard
+        let arrivedGroup = defaults.string(forKey: "guidanceArrivedGroupId") ?? ""
+        let endedGroup = defaults.string(forKey: "guidanceEndedGroupId") ?? ""
+        guard arrivedGroup != record.groupId.uuidString,
+              endedGroup != record.groupId.uuidString else { return nil }
+        let stop = StopDraft(place: record.place, kind: record.kind,
+                             isClient: record.isClient,
+                             clientName: record.clientName.isEmpty
+                                 ? record.placeName : record.clientName)
+        return (stop, record.purpose)
+    }
+
     /// 최근 전송 목록용. 집/회사는 처음부터 넣지 않는다.
     /// (차계부 자동 연결용 내부 전송 기록은 그대로 유지한다.)
     var recentSendRecords: [SendRecord] {

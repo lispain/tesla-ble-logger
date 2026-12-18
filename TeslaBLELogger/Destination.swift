@@ -323,6 +323,8 @@ struct DestinationView: View {
     @State private var showSearchResults = false
     @State private var scrollRequest: String?
     @State private var highlightedWaypointID: UUID?
+    /// 현재 최종 목적지를 한 번만 자동으로 채웠는지. 해제하면 다시 채우지 않는다.
+    @State private var didPrefillFinalStop = false
     @FocusState private var searchFocused: Bool
 
     /// 최하단에 고정 표시하는 경로 요약.
@@ -400,7 +402,18 @@ struct DestinationView: View {
             .background(DriveTheme.background.ignoresSafeArea())
             .safeAreaInset(edge: .bottom) { routeSummaryBar }
             .toolbar(.hidden, for: .navigationBar)
-            .onAppear { model.startLocationForDestination() }
+            .onAppear {
+                model.startLocationForDestination()
+                // 목적지 하나로 주행 중이면 지금 가는 곳을 최종 목적지로 채워 둔다.
+                // 경유지만 검색해 추가하고 "경유지부터 전송"을 누르면,
+                // 경유지 2km 전에 최종 목적지로 자동 전환된다.
+                if !didPrefillFinalStop, finalStop == nil,
+                   let current = model.currentFinalStopForWaypoint() {
+                    finalStop = current.stop
+                    purpose = current.purpose
+                    didPrefillFinalStop = true
+                }
+            }
         }
         .environment(\.colorScheme, .dark)
     }
@@ -643,6 +656,7 @@ struct DestinationView: View {
                     .foregroundStyle(DriveTheme.textSecondary)
                 Spacer(minLength: 8)
                 Button("해제") {
+                    didPrefillFinalStop = true
                     withAnimation(.easeInOut(duration: 0.2)) { finalStop = nil }
                 }
                 .font(.system(size: 12, weight: .semibold))
