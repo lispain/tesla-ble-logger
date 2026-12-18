@@ -376,16 +376,6 @@ struct DashboardView: View {
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
-    /// 단속 이미지 임시 튜닝 값(종류별 크기%·가로·세로). 기본값이면 기존 확정 위치 그대로다.
-    @AppStorage(DriveSettingsKey.cameraGeneralScale) private var cameraGeneralScale = 100.0
-    @AppStorage(DriveSettingsKey.cameraGeneralDX) private var cameraGeneralDX = 0.0
-    @AppStorage(DriveSettingsKey.cameraGeneralDY) private var cameraGeneralDY = 0.0
-    @AppStorage(DriveSettingsKey.cameraSectionScale) private var cameraSectionScale = 100.0
-    @AppStorage(DriveSettingsKey.cameraSectionDX) private var cameraSectionDX = 0.0
-    @AppStorage(DriveSettingsKey.cameraSectionDY) private var cameraSectionDY = 0.0
-    @AppStorage(DriveSettingsKey.cameraBackwardScale) private var cameraBackwardScale = 100.0
-    @AppStorage(DriveSettingsKey.cameraBackwardDX) private var cameraBackwardDX = 0.0
-    @AppStorage(DriveSettingsKey.cameraBackwardDY) private var cameraBackwardDY = 0.0
     /// 단속 아이콘 지름은 `CameraIconStyle`의 확정값을 그대로 쓴다(일반 94.2 / 구간 94.0 — 2026-12-17 확정).
     ///
     /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
@@ -1219,11 +1209,12 @@ struct DashboardView: View {
         liveState.displaySpeedKmh ?? sample?.speedKmh ?? 0
     }
 
-    /// 임시 튜닝 값: 구간 > 후면 > 일반 순으로 종류를 정한다(아이콘 표시 우선순위와 같다).
-    private func cameraTuning(_ camera: CameraAlert) -> (scale: Double, dx: Double, dy: Double) {
-        if camera.isSection { return (cameraSectionScale, cameraSectionDX, cameraSectionDY) }
-        if camera.isBackward { return (cameraBackwardScale, cameraBackwardDX, cameraBackwardDY) }
-        return (cameraGeneralScale, cameraGeneralDX, cameraGeneralDY)
+    /// 단속 아이콘 확정 배치(2026-12-18, 속도 100km/h 기준 튜닝 확정값).
+    /// 구간 > 후면 > 일반 순으로 종류를 정한다(아이콘 표시 우선순위와 같다).
+    private func cameraPlacement(_ camera: CameraAlert) -> (scale: Double, dx: Double, dy: Double) {
+        if camera.isSection { return (100, 37, 36) }
+        if camera.isBackward { return (111, 32, 28) }
+        return (105, 25, 22)
     }
 
     private func gauge(sample: VehicleSample?) -> some View {
@@ -1310,11 +1301,11 @@ struct DashboardView: View {
                             sectionAvgSpeedKmh: camera.sectionAvgSpeedKmh,
                             diameter: (camera.isSection || camera.isBackward
                                 ? CameraIconStyle.sectionDiameter : CameraIconStyle.generalDiameter)
-                                * CGFloat(cameraTuning(camera).scale) / 100)
+                                * CGFloat(cameraPlacement(camera).scale) / 100)
                             .padding(.trailing, camera.isSection ? 4 : 5)
                             .padding(.bottom, 18)
-                            .offset(x: CGFloat(cameraTuning(camera).dx),
-                                    y: CGFloat(cameraTuning(camera).dy))
+                            .offset(x: CGFloat(cameraPlacement(camera).dx),
+                                    y: CGFloat(cameraPlacement(camera).dy))
                     } else if let limit = limitSignKmh {
                         // 단속이 아닐 때는 도로 제한속도 표지판만(기존 크기·위치 유지).
                         CameraAlertIcon(limitKmh: limit, diameter: 100)
