@@ -2,6 +2,11 @@ import SwiftUI
 
 @main
 struct TeslaBLELoggerApp: App {
+    init() {
+        // 미니멀 컨셉 제거(0.7.77): 예전 미니멀 선택을 원형으로 마이그레이션.
+        DriveSettings.migrateLegacyDriveUIStyle()
+    }
+
     @StateObject private var model = AppModel()
     @Environment(\.scenePhase) private var scenePhase
 

@@ -140,8 +140,9 @@ struct PiPMinimalView: View {
     private static let infoText = Color(red: 203.0 / 255.0, green: 213.0 / 255.0, blue: 225.0 / 255.0)
 
     private var hasCamera: Bool { state.cameraDistanceM != nil }
-    /// 단속구간 진입 또는 과속 주의 — 카드 전체를 붉은 계열로 강조한다.
-    private var isAlertMode: Bool { hasCamera || state.isOverSpeed }
+    /// 카드 전체 붉은 강조는 설정 퍼센테이지 이상 속도(번쩍임 조건)에서만.
+    /// 카메라가 잡혔다는 이유만으로는 붉어지지 않는다(0.7.77).
+    private var isAlertMode: Bool { state.overSpeedFlashActive }
 
     /// 과속 번쩍임의 켜진 위상인지.
     private var isFlashingOn: Bool { state.overSpeedFlashActive && state.flashOn }
@@ -679,8 +680,8 @@ final class PiPManager: NSObject, ObservableObject,
             : nil
         let roadLimit = SpeedLimitService.shared.limitKmh
         let limit = camera?.limitKmh ?? roadLimit
-        let over = camera?.isOverSpeed
-            ?? limit.map { (speed ?? 0) > Double($0) * DriveSettings.overSpeedFactor }
+        // 과속 표시도 번쩍임과 같은 기준: 설정 퍼센테이지 이상 속도에서만.
+        let over = limit.map { (speed ?? 0) >= Double($0) * DriveSettings.overSpeedFactor }
             ?? false
         // 과속 번쩍임: 단속구간에서 설정 퍼센테이지 이상 속도면 경고음 옵션이
         // 꺼져 있어도 무조건 번쩍인다. 위상은 0.5초마다 토글하고 프레임 상태에

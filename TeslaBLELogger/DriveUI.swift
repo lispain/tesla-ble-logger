@@ -46,7 +46,8 @@ enum DriveSettingsKey {
     static let autoConnectOnLaunch = "settings.autoConnectOnLaunch"
     /// 다른 앱 위에 속도·단속 아이콘을 PiP로 띄울지. 기본값 true.
     static let pipEnabled = "settings.pipEnabled"
-    /// 주행 화면 스타일. "classic"(원형 게이지, 기본) 또는 "minimal"(미니멀 UI).
+    /// 예전 주행 화면 스타일 키(0.7.77에서 미니멀 컨셉 제거).
+    /// 저장돼 있던 "minimal" 선택을 원형으로 마이그레이션할 때만 쓴다.
     static let driveUIStyle = "settings.driveUIStyle"
 
     /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
@@ -102,10 +103,14 @@ enum DriveSettings {
     static var pipEnabled: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.pipEnabled) as? Bool ?? true
     }
-    /// 주행 화면 스타일. 기본값은 기존 원형 게이지.
-    static var driveUIStyle: DriveUIStyle {
-        DriveUIStyle(rawValue: UserDefaults.standard.string(forKey: DriveSettingsKey.driveUIStyle) ?? "")
-            ?? .classic
+    /// 미니멀 컨셉 제거(0.7.77) 마이그레이션: 예전에 "minimal"을 골라 둔
+    /// 사용자는 원형 게이지로 되돌린다. 주행 화면은 이제 원형만 있다.
+    static func migrateLegacyDriveUIStyle() {
+        let defaults = UserDefaults.standard
+        if let saved = defaults.string(forKey: DriveSettingsKey.driveUIStyle),
+           saved != "classic" {
+            defaults.set("classic", forKey: DriveSettingsKey.driveUIStyle)
+        }
     }
     /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
     static var highwayCameraAlertDistance: Int {
@@ -143,23 +148,6 @@ enum DriveSettings {
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {
         1 + Double(max(0, overSpeedPercent)) / 100
-    }
-}
-
-// MARK: - 주행 화면 스타일
-
-/// 주행 탭 계기판 스타일. 설정 > 주행 화면 스타일에서 고른다.
-enum DriveUIStyle: String, CaseIterable {
-    /// 기존 원형 속도계(파워·회생 게이지).
-    case classic
-    /// 신규 미니멀(리니어) UI — 가운데 속도, 가로 파워 바, 3칸 정보 카드.
-    case minimal
-
-    var label: String {
-        switch self {
-        case .classic: return "원형 게이지"
-        case .minimal: return "미니멀"
-        }
     }
 }
 

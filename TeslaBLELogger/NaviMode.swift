@@ -799,7 +799,6 @@ struct NaviModeView: View {
     var rangeKm: Double?
     var tripDistanceText: String
     var cameraWarning: Bool
-    var cameraWarningStrong: Bool
     var onShowDashboard: () -> Void
     var onEndGuidance: () -> Void
 
@@ -1060,10 +1059,10 @@ struct NaviModeView: View {
                 .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 8, lineCap: .round))
             if cameraWarning {
                 Circle()
-                    .fill(DriveTheme.red.opacity(cameraWarningStrong ? 0.55 : 0.35))
+                    .fill(DriveTheme.red.opacity(0.55))
                     .scaleEffect(0.86)
                     .opacity(cameraPulseOn ? 1 : 0.15)
-                    .animation(.easeInOut(duration: cameraWarningStrong ? 0.55 : 0.85)
+                    .animation(.easeInOut(duration: 0.55)
                         .repeatForever(autoreverses: true), value: cameraPulseOn)
                     .onAppear { cameraPulseOn = true }
                     .onDisappear { cameraPulseOn = false }

@@ -47,8 +47,6 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
-    /// 주행 화면 스타일(원형 게이지 ↔ 미니멀).
-    @AppStorage(DriveSettingsKey.driveUIStyle) private var driveUIStyleRaw = DriveUIStyle.classic.rawValue
     @ObservedObject private var pip = PiPManager.shared
 
     @State private var logFile: IdentifiableURL?
@@ -66,7 +64,6 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     DriveScreenHeader(title: "설정", subtitle: "연결과 안내 방식을 정해요")
                     vehicleSection
-                    driveStyleSection
                     apiKeySection
                     navigationSection
                     floatingSection
@@ -168,175 +165,6 @@ struct SettingsView: View {
                 .foregroundStyle(DriveTheme.textTertiary)
         }
         .padding(.top, 4)
-    }
-
-    // MARK: 주행 화면 스타일 (원형 게이지 ↔ 미니멀 UI)
-
-    private var driveStyleSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "주행 화면 스타일")
-            DriveCard(spacing: 12) {
-                DriveSegmented(
-                    options: [
-                        (value: DriveUIStyle.classic.rawValue, label: DriveUIStyle.classic.label),
-                        (value: DriveUIStyle.minimal.rawValue, label: DriveUIStyle.minimal.label)
-                    ],
-                    selection: $driveUIStyleRaw)
-                HStack(spacing: 10) {
-                    ForEach(DriveUIStyle.allCases, id: \.self) { style in
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.15)) { driveUIStyleRaw = style.rawValue }
-                        } label: {
-                            VStack(spacing: 6) {
-                                stylePreview(style)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 118)
-                                    .background(DriveTheme.background)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(driveUIStyleRaw == style.rawValue ? DriveTheme.blue : DriveTheme.stroke,
-                                                    lineWidth: driveUIStyleRaw == style.rawValue ? 2 : 1)
-                                    )
-                                Text(style.label)
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(driveUIStyleRaw == style.rawValue ? DriveTheme.blue : DriveTheme.textSecondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Text(driveUIStyleRaw == DriveUIStyle.minimal.rawValue
-                     ? "미니멀 UI: 가운데 속도 · 가로 파워/회생 바 · TPMS·온도·누적거리 · 이번 구간·주행 시간·평균 전비"
-                     : "원형 게이지: 원형 속도계(파워·회생 호) · 배터리·주행가능 · 이번 구간·주행 시간·누적거리")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DriveTheme.textTertiary)
-            }
-        }
-    }
-
-    /// 주행 화면 스타일 선택 카드에 붙는 작은 미리보기 목업.
-    /// 원형 게이지(파워·회생 호 + 우하단 제한속도 표지판) vs 미니멀(가운데 속도 + 가로 바 + 3칸 카드).
-    @ViewBuilder
-    private func stylePreview(_ style: DriveUIStyle) -> some View {
-        switch style {
-        case .classic:
-            VStack(spacing: 6) {
-                ZStack {
-                    Circle()
-                        .stroke(Color.white.opacity(0.12), lineWidth: 5)
-                    Circle()
-                        .trim(from: 0, to: 0.20)
-                        .stroke(DriveTheme.blue, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Circle()
-                        .trim(from: 0, to: 0.09)
-                        .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                        .scaleEffect(x: -1, y: 1)
-                    VStack(spacing: 0) {
-                        Text("68")
-                            .font(.system(size: 25, weight: .heavy))
-                            .foregroundStyle(Color.white)
-                            .monospacedDigit()
-                        Text("km/h")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(DriveTheme.textSecondary)
-                    }
-                }
-                .frame(width: 70, height: 70)
-                .overlay(alignment: .bottomTrailing) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(DriveTheme.red.opacity(0.88))
-                        .frame(width: 20, height: 9)
-                        .overlay(
-                            Text("60")
-                                .font(.system(size: 6, weight: .heavy))
-                                .foregroundStyle(Color.white)
-                        )
-                        .padding(.trailing, 1)
-                        .padding(.bottom, 2)
-                }
-                HStack(spacing: 4) {
-                    previewTile()
-                    previewTile()
-                }
-                .padding(.horizontal, 8)
-            }
-        case .minimal:
-            VStack(spacing: 5) {
-                HStack(spacing: 0) {
-                    Text("P  R  N  D")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(DriveTheme.green)
-                    Spacer(minLength: 4)
-                    Text("78% · 312 km")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-                Text("68")
-                    .font(.system(size: 29, weight: .heavy))
-                    .foregroundStyle(Color.white)
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity)
-                GeometryReader { geo in
-                    let w = geo.size.width
-                    ZStack {
-                        Capsule()
-                            .fill(Color.white.opacity(0.14))
-                            .frame(width: w, height: 3)
-                        HStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            Capsule()
-                                .fill(DriveTheme.green)
-                                .frame(width: w * 0.12, height: 4)
-                            Rectangle()
-                                .fill(Color.white)
-                                .frame(width: 1.5, height: 8)
-                            Capsule()
-                                .fill(DriveTheme.blue)
-                                .frame(width: w * 0.22, height: 4)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    .frame(width: w, height: geo.size.height)
-                }
-                .frame(height: 9)
-                HStack(spacing: 4) {
-                    previewTile(text: "38 38\n38 38")
-                    previewTile(text: "12° 21°")
-                    previewTile(text: "167k")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-        }
-    }
-
-    /// 스타일 미리보기 안의 작은 다크 카드 타일.
-    private func previewTile(text: String? = nil) -> some View {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-            .fill(DriveTheme.card)
-            .frame(maxWidth: .infinity)
-            .frame(height: text == nil ? 14 : 22)
-            .overlay(
-                Group {
-                    if let text {
-                        Text(text)
-                            .font(.system(size: 6, weight: .semibold))
-                            .foregroundStyle(DriveTheme.textSecondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.6)
-                    } else {
-                        Capsule()
-                            .fill(Color.white.opacity(0.22))
-                            .frame(width: 22, height: 3)
-                    }
-                }
-            )
     }
 
     // MARK: API · 외부 키 설정
