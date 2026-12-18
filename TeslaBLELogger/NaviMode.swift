@@ -1,6 +1,141 @@
 import SwiftUI
 import MapKit
 import UIKit
+
+// MARK: - 현위치 보간 (GPS 1Hz 수신을 60fps 표시로)
+
+/// 폰 GPS는 보통 1초에 한 번 오므로, 받은 좌표를 그대로 찍으면 현위치가
+/// 계단식으로 끊겨 보인다. 마지막 GPS 속도·진행 방향으로 다음 수신까지
+/// 위치를 예측하고, 화면 갱신마다 표시 위치를 예측 위치 쪽으로 부드럽게
+/// 당겨 내비 앱처럼 연속으로 움직이게 한다.
+/// 경로선에서 30m 안이면 경로선 쪽으로 끌어당겨(스냅) 도로를 벗어나 흔들리지 않게 한다.
+struct NaviLocationSmoother {
+    private(set) var displayed: CLLocationCoordinate2D?
+    private(set) var heading: Double = 0
+    private var hasHeading = false
+    private var targetHeading: Double = 0
+    private var fixCoordinate: CLLocationCoordinate2D?
+    private var fixTime: TimeInterval = 0
+    private var velocityEast: Double = 0
+    private var velocityNorth: Double = 0
+    private var lastFrameTime: TimeInterval = 0
+
+    private static func metersPerDegLon(at lat: Double) -> Double {
+        111_320.0 * max(0.2, cos(lat * .pi / 180))
+    }
+
+    private static func offset(_ c: CLLocationCoordinate2D, east: Double, north: Double)
+        -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(
+            latitude: c.latitude + north / 111_320.0,
+            longitude: c.longitude + east / metersPerDegLon(at: c.latitude))
+    }
+
+    private static func delta(from a: CLLocationCoordinate2D, to b: CLLocationCoordinate2D)
+        -> (east: Double, north: Double) {
+        ((b.longitude - a.longitude) * metersPerDegLon(at: a.latitude),
+         (b.latitude - a.latitude) * 111_320.0)
+    }
+
+    /// 새 GPS 좌표를 받는다. 같은 수신이 SwiftUI 갱신으로 여러 번 들어와도 한 번만 반영한다.
+    mutating func ingest(coordinate raw: CLLocationCoordinate2D,
+                         timestamp: TimeInterval?,
+                         speedMps: Double?,
+                         course: Double?,
+                         route: RoutePolyline) {
+        let now = Date().timeIntervalSince1970
+        let time = timestamp ?? now
+        var coordinate = raw
+        // 경로 스냅: 가까울수록 강하게 경로선에 붙인다.
+        if !route.isEmpty {
+            let projection = route.project(lat: raw.latitude, lon: raw.longitude)
+            if projection.offsetM <= 30 {
+                let snapped = route.point(at: projection.alongM)
+                let weight = projection.offsetM <= 10
+                    ? 1.0 : (30 - projection.offsetM) / 20 * 0.7
+                coordinate = CLLocationCoordinate2D(
+                    latitude: raw.latitude + (snapped.lat - raw.latitude) * weight,
+                    longitude: raw.longitude + (snapped.lon - raw.longitude) * weight)
+            }
+        }
+        guard let previousFix = fixCoordinate, displayed != nil else {
+            displayed = coordinate
+            fixCoordinate = coordinate
+            fixTime = time
+            lastFrameTime = now
+            if let course, course >= 0, (speedMps ?? 0) > 2.5 {
+                heading = course; targetHeading = course; hasHeading = true
+            }
+            return
+        }
+        let dt = time - fixTime
+        // 중복·역행 수신은 버린다(같은 좌표로 속도를 0으로 만들지 않게).
+        guard dt > 0.05 else { return }
+        let jump = GeoMath.distanceM(lat1: previousFix.latitude, lon1: previousFix.longitude,
+                                     lat2: coordinate.latitude, lon2: coordinate.longitude)
+        // 터널 출구처럼 크게 튄 위치는 보간으로 끌지 않고 바로 다시 잡는다.
+        if jump > 250 || dt > 10 {
+            displayed = coordinate
+            velocityEast = 0; velocityNorth = 0
+        } else {
+            let d = Self.delta(from: previousFix, to: coordinate)
+            var measuredEast = d.east / dt
+            var measuredNorth = d.north / dt
+            let measuredSpeed = (measuredEast * measuredEast + measuredNorth * measuredNorth).squareRoot()
+            if measuredSpeed > 45 {
+                measuredEast *= 45 / measuredSpeed
+                measuredNorth *= 45 / measuredSpeed
+            }
+            // GPS 흔들림이 속도에 그대로 실리지 않게 완만히 섞는다.
+            velocityEast += (measuredEast - velocityEast) * 0.45
+            velocityNorth += (measuredNorth - velocityNorth) * 0.45
+            if let speedMps, speedMps >= 0, let course, course >= 0, speedMps > 2.5 {
+                let rad = course * .pi / 180
+                velocityEast += (sin(rad) * speedMps - velocityEast) * 0.35
+                velocityNorth += (cos(rad) * speedMps - velocityNorth) * 0.35
+            } else if let speedMps, speedMps >= 0, speedMps < 0.5 {
+                velocityEast *= 0.4
+                velocityNorth *= 0.4
+            }
+        }
+        if let course, course >= 0, (speedMps ?? 0) > 2.5 {
+            targetHeading = course; hasHeading = true
+        } else if jump > 6 {
+            targetHeading = GeoMath.bearing(lat1: previousFix.latitude, lon1: previousFix.longitude,
+                                            lat2: coordinate.latitude, lon2: coordinate.longitude)
+            hasHeading = true
+        }
+        if !hasHeading { heading = targetHeading }
+        fixCoordinate = coordinate
+        fixTime = time
+    }
+
+    /// 화면 갱신마다 호출해 표시 위치·방위를 한 프레임만큼 전진시킨다.
+    @discardableResult
+    mutating func advance(now: TimeInterval = Date().timeIntervalSince1970)
+        -> CLLocationCoordinate2D? {
+        guard let current = displayed, let fix = fixCoordinate else { return nil }
+        let dt = min(max(now - lastFrameTime, 0), 0.1)
+        lastFrameTime = now
+        guard dt > 0 else { return current }
+        // 다음 GPS가 오기 전까지 속도만큼 예측하되, 수신이 끊기면 1.5초 뒤 멈춘다.
+        let age = min(max(now - fixTime, 0), 1.5)
+        let predicted = Self.offset(fix, east: velocityEast * age, north: velocityNorth * age)
+        let alpha = 1 - exp(-dt / 0.18)
+        let d = Self.delta(from: current, to: predicted)
+        displayed = Self.offset(current, east: d.east * alpha, north: d.north * alpha)
+        if hasHeading {
+            var diff = (targetHeading - heading).truncatingRemainder(dividingBy: 360)
+            if diff > 180 { diff -= 360 }
+            if diff < -180 { diff += 360 }
+            let step = diff * (1 - exp(-dt / 0.35))
+            heading = (heading + max(-75 * dt, min(75 * dt, step)) + 360)
+                .truncatingRemainder(dividingBy: 360)
+        }
+        return displayed
+    }
+}
+
 #if canImport(KNSDK)
 import KNSDK
 #endif
@@ -91,6 +226,10 @@ struct NaviMapView: UIViewRepresentable {
     var destination: CLLocationCoordinate2D?
     var destinationName: String
     var location: CLLocationCoordinate2D?
+    /// GPS 수신 시각·속도·진행 방향. 현위치 보간 예측에 쓴다.
+    var locationTimestamp: TimeInterval? = nil
+    var locationSpeedMps: Double? = nil
+    var locationCourse: Double? = nil
     /// 앞쪽 단속 카메라까지 남은 거리(m). 경로선 위에 마커를 찍는다.
     var cameraAheadM: Double?
     /// 현위치를 계속 따라갈지. 사용자가 지도를 움직이면 false가 된다.
@@ -111,6 +250,10 @@ struct NaviMapView: UIViewRepresentable {
         context.coordinator.parent = self
         context.coordinator.attachIfNeeded(to: container)
         context.coordinator.apply()
+    }
+
+    static func dismantleUIView(_ container: NaviMapContainerView, coordinator: Coordinator) {
+        coordinator.detach()
     }
 
     @MainActor
@@ -142,9 +285,8 @@ struct NaviMapView: UIViewRepresentable {
         private let destinationIcon = NaviMapIcons.place(isCamera: false)
         private let cameraIcon = NaviMapIcons.place(isCamera: true)
 
-        private var heading: Double = 0
-        private var lastCenter: CLLocationCoordinate2D?
-        private var lastCameraCenter: CLLocationCoordinate2D?
+        private var smoother = NaviLocationSmoother()
+        private var displayLink: CADisplayLink?
         private var lastProject: CLLocationCoordinate2D?
         private var alongM: Double = 0
         private var lastFollow = false
@@ -211,6 +353,8 @@ struct NaviMapView: UIViewRepresentable {
         }
 
         func detach() {
+            displayLink?.invalidate()
+            displayLink = nil
             for marker in [vehicleMarker, destinationMarker, cameraMarker].compactMap({ $0 }) {
                 map?.remove(marker)
             }
@@ -310,22 +454,34 @@ struct NaviMapView: UIViewRepresentable {
         }
 
         private func updateVehicle(on map: KNMapView) {
-            guard let coordinate = parent.location,
+            guard let coordinate = parent.location else { return }
+            smoother.ingest(coordinate: coordinate,
+                            timestamp: parent.locationTimestamp,
+                            speedMps: parent.locationSpeedMps,
+                            course: parent.locationCourse,
+                            route: line)
+            startDisplayLinkIfNeeded()
+            renderVehicleFrame(on: map)
+        }
+
+        private func startDisplayLinkIfNeeded() {
+            guard displayLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(displayLinkTick))
+            link.preferredFramesPerSecond = 60
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        @objc private func displayLinkTick() {
+            guard let map else { return }
+            renderVehicleFrame(on: map)
+            updateCameraFollow(on: map)
+        }
+
+        /// 보간된 현위치를 마커에 찍는다(GPS 수신 때가 아니라 매 프레임).
+        private func renderVehicleFrame(on map: KNMapView) {
+            guard let coordinate = smoother.advance(),
                   let katec = toFloatPoint(coordinate) else { return }
-            let moved = lastCenter.map {
-                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
-            } ?? .greatestFiniteMagnitude
-            if moved > 8 {
-                if let lastCenter {
-                    let to = GeoMath.bearing(lat1: lastCenter.latitude, lon1: lastCenter.longitude,
-                                             lat2: coordinate.latitude, lon2: coordinate.longitude)
-                    // 8m 넘게 움직였을 때만 방위를 새로 잡는다(GPS 흔들림으로 화면이 돌지 않게).
-                    // 진행 방향에서 12도 이상 틀어졌을 때만 바꿔, 곡선에서 천천히 따라 돈다.
-                    if heading == 0 || GeoMath.angleDiff(to, heading) >= 12 { heading = to }
-                }
-                lastCenter = coordinate
-            }
             if let marker = vehicleMarker {
                 marker.coordinate = katec
             } else {
@@ -398,33 +554,28 @@ struct NaviMapView: UIViewRepresentable {
         }
 
         private func updateCameraFollow(on map: KNMapView) {
-            guard let coordinate = parent.location, let katec = toFloatPoint(coordinate) else { return }
             let recentered = parent.follow && !lastFollow
             lastFollow = parent.follow
-            guard parent.follow else { return }
-            let moved = lastCameraCenter.map {
-                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
-            } ?? .greatestFiniteMagnitude
-            let headingChanged = GeoMath.angleDiff(Double(map.bearing), heading) > 2
-            guard recentered || !didSetInitialZoom || moved > 2 || headingChanged else { return }
-            lastCameraCenter = coordinate
+            guard parent.follow, let coordinate = smoother.displayed,
+                  let katec = toFloatPoint(coordinate) else { return }
             if !didSetInitialZoom {
                 didSetInitialZoom = true
                 let update = KNMapCameraUpdate.cameraUpdate()
                     .target(to: katec)
                     .zoom(to: 1.0)
-                    .bearing(to: Float(heading))
+                    .bearing(to: Float(smoother.heading))
                 map.moveCamera(update, withUserLocation: false)
-            } else {
+            } else if recentered {
                 let update = KNMapCameraUpdate.cameraUpdate()
                     .target(to: katec)
-                    .bearing(to: Float(heading))
-                if recentered {
-                    map.moveCamera(update, withUserLocation: false)
-                } else {
-                    map.animateCamera(update, duration: 350, withUserLocation: false)
-                }
+                    .bearing(to: Float(smoother.heading))
+                map.animateCamera(update, duration: 350, withUserLocation: false)
+            } else {
+                // 매 프레임 보간 위치로 조금씩 옮겨 지도 자체가 끊기지 않게 한다.
+                let update = KNMapCameraUpdate.cameraUpdate()
+                    .target(to: katec)
+                    .bearing(to: Float(smoother.heading))
+                map.moveCamera(update, withUserLocation: false)
             }
         }
 
@@ -511,6 +662,10 @@ struct NaviMapView: UIViewRepresentable {
     var destination: CLLocationCoordinate2D?
     var destinationName: String
     var location: CLLocationCoordinate2D?
+    /// GPS 수신 시각·속도·진행 방향. 현위치 보간 예측에 쓴다.
+    var locationTimestamp: TimeInterval? = nil
+    var locationSpeedMps: Double? = nil
+    var locationCourse: Double? = nil
     /// 앞쪽 단속 카메라까지 남은 거리(m). 경로선 위에 마커를 찍는다.
     var cameraAheadM: Double?
     /// 현위치를 계속 따라갈지. 사용자가 지도를 움직이면 false가 된다.
@@ -541,6 +696,10 @@ struct NaviMapView: UIViewRepresentable {
         context.coordinator.apply()
     }
 
+    static func dismantleUIView(_ map: MKMapView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: NaviMapView
         private weak var map: MKMapView?
@@ -556,10 +715,8 @@ struct NaviMapView: UIViewRepresentable {
         private var destinationMarker: NaviPlaceAnnotation?
         private var cameraMarker: NaviPlaceAnnotation?
 
-        private var heading: Double = 0
-        private var lastCenter: CLLocationCoordinate2D?
-        /// 카메라를 마지막으로 옮긴 위치. updateVehicle이 lastCenter를 먼저 갱신하므로 따로 둔다.
-        private var lastCameraCenter: CLLocationCoordinate2D?
+        private var smoother = NaviLocationSmoother()
+        private var displayLink: CADisplayLink?
         private var lastProject: CLLocationCoordinate2D?
         private var alongM: Double = 0
         private var lastFollow = false
@@ -574,6 +731,12 @@ struct NaviMapView: UIViewRepresentable {
 
         func bind(map: MKMapView) {
             self.map = map
+        }
+
+        func detach() {
+            displayLink?.invalidate()
+            displayLink = nil
+            map = nil
         }
 
         // MARK: 갱신
@@ -618,20 +781,31 @@ struct NaviMapView: UIViewRepresentable {
 
         private func updateVehicle(on map: MKMapView) {
             guard let coordinate = parent.location else { return }
-            let moved = lastCenter.map {
-                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
-            } ?? .greatestFiniteMagnitude
-            if moved > 8 {
-                if let lastCenter {
-                    let to = GeoMath.bearing(lat1: lastCenter.latitude, lon1: lastCenter.longitude,
-                                             lat2: coordinate.latitude, lon2: coordinate.longitude)
-                    // 8m 넘게 움직였을 때만 방위를 새로 잡는다(GPS 흔들림으로 화면이 돌지 않게).
-                    // 진행 방향에서 12도 이상 틀어졌을 때만 바꿔, 곡선에서 천천히 따라 돈다.
-                    if heading == 0 || GeoMath.angleDiff(to, heading) >= 12 { heading = to }
-                }
-                lastCenter = coordinate
-            }
+            smoother.ingest(coordinate: coordinate,
+                            timestamp: parent.locationTimestamp,
+                            speedMps: parent.locationSpeedMps,
+                            course: parent.locationCourse,
+                            route: line)
+            startDisplayLinkIfNeeded()
+            renderVehicleFrame(on: map)
+        }
+
+        private func startDisplayLinkIfNeeded() {
+            guard displayLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(displayLinkTick))
+            link.preferredFramesPerSecond = 60
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+
+        @objc private func displayLinkTick() {
+            guard let map else { return }
+            renderVehicleFrame(on: map)
+            updateCameraFollow(on: map)
+        }
+
+        private func renderVehicleFrame(on map: MKMapView) {
+            guard let coordinate = smoother.advance() else { return }
             vehicle.coordinate = coordinate
             if !vehicleAdded {
                 map.addAnnotation(vehicle)
@@ -689,20 +863,12 @@ struct NaviMapView: UIViewRepresentable {
         }
 
         private func updateCameraFollow(on map: MKMapView) {
-            guard let coordinate = parent.location else { return }
             let recentered = parent.follow && !lastFollow
             lastFollow = parent.follow
-            guard parent.follow else { return }
-            let moved = lastCameraCenter.map {
-                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
-            } ?? .greatestFiniteMagnitude
-            let headingChanged = GeoMath.angleDiff(map.camera.heading, heading) > 2
-            guard recentered || moved > 2 || headingChanged else { return }
-            lastCameraCenter = coordinate
+            guard parent.follow, let coordinate = smoother.displayed else { return }
             let camera = MKMapCamera(lookingAtCenter: coordinate, fromDistance: 900,
-                                     pitch: 0, heading: heading)
-            map.setCamera(camera, animated: !recentered)
+                                     pitch: 0, heading: smoother.heading)
+            map.setCamera(camera, animated: recentered)
         }
 
         static func routeKey(_ points: [RoutePoint]) -> String {
@@ -755,8 +921,8 @@ struct NaviMapView: UIViewRepresentable {
         /// 지도가 돌아간 만큼 현위치 화살표도 화면 위쪽을 향하게 맞춘다.
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             guard let view = mapView.view(for: vehicle) as? NaviVehicleMarkerView else { return }
-            let offset = heading - mapView.camera.heading
-            view.markerHeading = GeoMath.angleDiff(heading, mapView.camera.heading) < 6 ? 0 : offset
+            let offset = smoother.heading - mapView.camera.heading
+            view.markerHeading = GeoMath.angleDiff(smoother.heading, mapView.camera.heading) < 6 ? 0 : offset
         }
 
         func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
@@ -789,6 +955,9 @@ struct NaviModeView: View {
     var destinationLongitude: Double?
     var currentLatitude: Double?
     var currentLongitude: Double?
+    var currentTimestamp: TimeInterval? = nil
+    var currentSpeedMps: Double? = nil
+    var currentCourse: Double? = nil
     var camera: CameraAlert?
     var limitKmh: Int?
     /// 앞쪽 단속 카메라까지 남은 거리. 지도 마커 위치를 잡는 데 쓴다.
@@ -823,6 +992,9 @@ struct NaviModeView: View {
                         destination: destinationCoordinate,
                         destinationName: destinationName,
                         location: currentCoordinate,
+                        locationTimestamp: currentTimestamp,
+                        locationSpeedMps: currentSpeedMps,
+                        locationCourse: currentCourse,
                         cameraAheadM: cameraAheadM,
                         follow: following,
                         onUserMove: { following = false })

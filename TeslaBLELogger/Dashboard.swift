@@ -506,6 +506,9 @@ struct DashboardView: View {
                 destinationLongitude: destination?.longitude,
                 currentLatitude: model.lastPhoneLocation?.coordinate.latitude ?? sample?.latitude,
                 currentLongitude: model.lastPhoneLocation?.coordinate.longitude ?? sample?.longitude,
+                currentTimestamp: model.lastPhoneLocation?.timestamp.timeIntervalSince1970,
+                currentSpeedMps: model.lastPhoneLocation?.speed,
+                currentCourse: model.lastPhoneLocation?.course,
                 camera: activeCamera,
                 limitKmh: limitSignKmh,
                 cameraAheadM: activeCamera.map {
