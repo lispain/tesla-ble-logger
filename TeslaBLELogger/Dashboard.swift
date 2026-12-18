@@ -407,39 +407,19 @@ struct DashboardView: View {
     /// 오래된 안내인지 판단하려고 저장한다.
     @AppStorage("guidanceUpdatedAt") private var guidanceUpdatedAt = 0.0
     @AppStorage("guidanceGroupId") private var guidanceGroupId = ""
+    /// 사용자가 '안내 종료'를 눌러 끝낸 전송 그룹. 차에 같은 목적지가 살아 있어도
+    /// 새 목적지를 보낼 때까지 다시 이어서 안내하지 않는다.
+    @AppStorage("guidanceEndedGroupId") private var guidanceEndedGroupId = ""
+    /// 계기판 화면 ↔ 내비 모드. 주행 탭을 열면 마지막에 보던 화면으로 시작한다.
+    @AppStorage("naviMode") private var naviMode = false
 
     var body: some View {
         ZStack {
             DriveTheme.background.ignoresSafeArea()
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 16) {
-                        statusLine
-                        // 상단 단속 카메라 배너는 없앴다. 카메라 안내는 속도계 오른쪽 아래
-                        // 제한속도 표지판 밑의 거리 배지로만 보여 준다.
-                        destinationCard
-                        gauge(sample: model.lastSample)
-                        if let sample = model.lastSample {
-                            batteryRow(sample)
-                            tripSummaryCard(sample)
-                        } else {
-                            emptyCard
-                        }
-                        footer
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 6)
-                    .padding(.bottom, 28)
-                }
-                .onChange(of: routePanelExpanded) { expanded in
-                    guard expanded else { return }
-                    // 펼친 다음 프레임에 스크롤해야 목록 위로 부드럽게 내려간다.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        withAnimation(.easeInOut(duration: 0.35)) {
-                            proxy.scrollTo("routeDetail", anchor: .top)
-                        }
-                    }
-                }
+            if naviMode {
+                naviModeContent
+            } else {
+                dashboardContent
             }
         }
         .environment(\.colorScheme, .dark)
@@ -491,6 +471,96 @@ struct DashboardView: View {
         }
     }
 
+    // MARK: 계기판 ↔ 내비 모드
+
+    /// 내비 모드 화면(지도 + HUD + 하단 콤팩트 바). 상단 상태줄은 계기판과 같은 것을 쓴다.
+    private var naviModeContent: some View {
+        let sample = model.lastSample
+        let guide = routeGuide.guide
+        let destination = latestDestination()
+        return VStack(spacing: 8) {
+            statusLine
+                .padding(.horizontal, 18)
+                .padding(.top, 6)
+            NaviModeView(
+                guide: guide,
+                destinationName: guide?.destinationName
+                    ?? (sample?.routeDestination ?? destination?.placeName ?? ""),
+                destinationLatitude: destination?.latitude,
+                destinationLongitude: destination?.longitude,
+                currentLatitude: sample?.latitude,
+                currentLongitude: sample?.longitude,
+                camera: activeCamera,
+                limitKmh: limitSignKmh,
+                cameraAheadM: activeCamera.map {
+                    $0.isSection
+                        ? Double($0.sectionRemainM ?? Int($0.distanceM))
+                        : $0.distanceM
+                },
+                speedKmh: displayedSpeed(sample),
+                powerKw: sample?.powerKw,
+                batteryPercent: sample?.batteryPercent,
+                rangeKm: sample?.rangeKm,
+                tripDistanceText: lastTripDistance,
+                cameraWarning: cameraWarningActive,
+                cameraWarningStrong: cameraWarningStrong,
+                onShowDashboard: {
+                    withAnimation(.easeInOut(duration: 0.22)) { naviMode = false }
+                },
+                onEndGuidance: { endGuidance() })
+        }
+        .padding(.bottom, 8)
+    }
+
+    /// 내비 모드의 '안내 종료'. 앱 경로 안내와 잠금화면 안내를 함께 끝내고,
+    /// 차에 같은 목적지가 살아 있어도 새 목적지를 보낼 때까지 다시 이어서 안내하지 않는다.
+    private func endGuidance() {
+        if let destination = latestDestination() {
+            guidanceEndedGroupId = destination.groupId.uuidString
+            holdGuidance(destination, reason: "안내 종료")
+        } else {
+            if routeGuide.guide != nil { routeGuide.clear() }
+            #if canImport(ActivityKit)
+            liveActivity.clearDestination(reason: "안내 종료")
+            #endif
+        }
+        withAnimation(.easeInOut(duration: 0.22)) { naviMode = false }
+    }
+
+    /// 계기판 화면(2026-12-17 시안 그대로).
+    private var dashboardContent: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 16) {
+                    statusLine
+                    // 상단 단속 카메라 배너는 없앴다. 카메라 안내는 속도계 오른쪽 아래
+                    // 제한속도 표지판 밑의 거리 배지로만 보여 준다.
+                    destinationCard
+                    gauge(sample: model.lastSample)
+                    if let sample = model.lastSample {
+                        batteryRow(sample)
+                        tripSummaryCard(sample)
+                    } else {
+                        emptyCard
+                    }
+                    footer
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 6)
+                .padding(.bottom, 28)
+            }
+            .onChange(of: routePanelExpanded) { expanded in
+                guard expanded else { return }
+                // 펼친 다음 프레임에 스크롤해야 목록 위로 부드럽게 내려간다.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        proxy.scrollTo("routeDetail", anchor: .top)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: 상단 상태
 
     private var statusLine: some View {
@@ -505,10 +575,34 @@ struct DashboardView: View {
                 .minimumScaleFactor(0.75)
                 .layoutPriority(1)
             Spacer(minLength: 8)
+            // 계기판 ↔ 내비 모드 전환은 기록 중지 왼쪽의 작은 알약 버튼으로 한다.
+            naviModeButton
             // 기록 중지는 맨 윗줄 오른쪽 끝의 작은 버튼으로만 둔다(화면에 카드가 다 들어오게).
             recordingButton
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 상단 상태줄의 `내비 모드` / `계기판` 전환 알약 버튼.
+    private var naviModeButton: some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.22)) { naviMode.toggle() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: naviMode ? "speedometer" : "map.fill")
+                    .font(.system(size: 10, weight: .bold))
+                Text(naviMode ? "계기판" : "내비 모드")
+                    .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(DriveTheme.blue)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
     }
 
     /// `● 연결됨, 기록 중 · 카카오 단속 안내 중`처럼 한 줄로 이어 붙이는 상태 문구.
@@ -1326,6 +1420,7 @@ struct DashboardView: View {
         if !guidanceGroupId.isEmpty, guidanceGroupId != groupId {
             guidanceHeldGroupId = ""
             guidanceCarConfirmedGroupId = ""
+            guidanceEndedGroupId = ""
             carDestinationMissingSince = nil
             guidanceParkedAt = 0
             guidanceUpdatedAt = 0
@@ -1394,7 +1489,9 @@ struct DashboardView: View {
         } else if sample.gear.isDriving {
             if guidanceParkedAt != 0 { guidanceParkedAt = 0 }
             // 접어 둔 안내라도 차에 같은 목적지가 살아 있으면 묻지 않고 바로 이어서 안내한다.
-            if guidanceHeldGroupId == groupId, carHasDestination,
+            // 단, 사용자가 '안내 종료'를 누른 그룹은 새 목적지를 보낼 때까지 되살리지 않는다.
+            if guidanceHeldGroupId == groupId, guidanceEndedGroupId != groupId,
+               carHasDestination,
                destinationMatches(car: sample.routeDestination ?? "", record: destination) {
                 guidanceHeldGroupId = ""
             }

@@ -256,6 +256,8 @@ struct RouteGuide {
     var restAreas: [RouteRestArea] = []
     /// 휴게소·충전기 안내 한 줄 (예: "충전 상태 12:03 기준")
     var restInfoNote: String = ""
+    /// 내비 모드 지도에 그릴 경로선(카카오 길찾기 roads를 이어 붙인 좌표).
+    var routePoints: [RoutePoint] = []
 
     /// 파란 박스를 펼쳤을 때 보여 줄 분기점 + 휴게소 통합 목록 (가까운 순).
     var timeline: [RouteTimelineItem] {
@@ -511,6 +513,7 @@ final class RouteGuideService: ObservableObject {
             second.map { "\($0.guidance)|\(Int($0.distanceM / 10))" } ?? "-",
             "\(Int(remaining / 100))",
             "\(upcoming.count)",
+            "\(polyline.points.count)",
             "\(restVersion)",
             restNote
         ].joined(separator: "#")
@@ -528,7 +531,8 @@ final class RouteGuideService: ObservableObject {
             secondDistanceM: second?.distanceM ?? 0,
             upcomingSteps: upcoming,
             restAreas: Array(areas.prefix(30)),
-            restInfoNote: restNote)
+            restInfoNote: restNote,
+            routePoints: polyline.points)
     }
 
     private static func text(of step: RouteStep?, fallback: String) -> String {
