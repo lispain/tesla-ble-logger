@@ -991,6 +991,10 @@ struct NaviModeView: View {
             compactBar
         }
         .padding(.horizontal, 14)
+        .onAppear {
+            // 내비 모드로 들어온 순간의 파워에서 바로 출발한다(값이 그대로면 onChange가 안 온다).
+            if let power = powerKw { gaugePowerKw = Double(power) }
+        }
         .onChange(of: powerKw) { newPower in
             guard let newPower else { gaugePowerKw = 0; return }
             gaugePowerKw += (Double(newPower) - gaugePowerKw) * 0.55

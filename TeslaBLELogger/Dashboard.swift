@@ -433,6 +433,8 @@ struct DashboardView: View {
         .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
+            // 화면이 새로 뜬 직후 값이 아직 안 바뀌어도 현재 파워에서 바로 출발하도록 맞춰 둔다.
+            if let power = model.lastSample?.powerKw { gaugePowerKw = Double(power) }
             // 주행 화면을 보는 동안에는 자동 잠금으로 화면이 어두워지지 않게 한다.
             ScreenAwakeController.shared.setForeground(scenePhase == .active)
             ScreenAwakeController.shared.setDashboardVisible(true)
