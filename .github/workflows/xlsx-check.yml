@@ -1,0 +1,24 @@
+name: xlsx check (temporary)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build generator
+        run: swiftc -O tools/xlsx_check/main.swift TeslaBLELogger/LogbookWorkbook.swift -o xlsxgen
+      - name: Generate xlsx
+        run: ./xlsxgen
+      - name: Install openpyxl
+        run: python3 -m pip install --quiet openpyxl
+      - name: Validate
+        run: python3 tools/xlsx_check/validate.py
+      - name: Upload xlsx outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xlsx-outputs
+          path: out/

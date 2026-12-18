@@ -93,8 +93,11 @@ public enum LogbookWorkbook {
 
         // 지정 월 시트를 찾고, 없으면 가장 최근 월 시트를 복제한다.
         var targetIndex = sheets.firstIndex(where: { $0.parsedYear == year && $0.parsedMonth == month })
+        /// 템플릿에 원래 있던 대상 시트의 위치. 복제한 경우에는 nil.
+        /// 남길 시트 하나만 남기면 시트 번호가 0부터 다시 시작하므로,
+        /// 이 시트에 딸린 정의된 이름(인쇄 영역)의 localSheetId를 0으로 옮길 때 쓴다.
+        let existingTargetIndex = targetIndex
         var clonedPath: String? = nil
-        var insertIndex: Int? = nil
 
         if targetIndex == nil {
             var sourceIndex: Int? = nil
@@ -140,7 +143,6 @@ public enum LogbookWorkbook {
             }
             sheets.insert(newSheet, at: position)
             targetIndex = position
-            insertIndex = position
             clonedPath = newPath
             entries.append(LogbookZipEntry(name: newPath, data: Data(clonedXML.utf8)))
 
@@ -177,34 +179,42 @@ public enum LogbookWorkbook {
         // 이미 그 달의 시트가 있던 경우(예: "26' 12월 초안")에는 기존 셀 값을 보존하고
         // 비어 있는 칸만 채운다. 다른 달 시트를 복제한 경우에는 데이터를 비우고 새로 채운다.
         let preserveExisting = clonedPath == nil
-        let filledXML = fillSheet(targetXML, year: year, month: month, rows: rows,
+        var filledXML = fillSheet(targetXML, year: year, month: month, rows: rows,
                                   preserveExisting: preserveExisting,
                                   sharedStrings: &sharedStrings)
+        // 사용 범위를 실제 내용에 맞춘다. 템플릿 시트는 `<dimension ref="A1:M1048576"/>`이고
+        // 아주 먼 행(1048576)에 값이 하나 남아 있어, Google Sheets가 시트 하나를 1,363만 셀로
+        // 세고 그런 시트가 70개라 2,000만 셀 한도를 넘었다(2026-12-18 확인).
+        filledXML = normalizeSheetRange(filledXML)
         entries[targetEntry].data = Data(filledXML.utf8)
         sharedStrings.writeBack(entries: &entries)
 
-        // 숨긴 시트에 tabSelected가 남아 있으면 Excel이 복구를 요구할 수 있어
-        // 대상 시트만 선택 상태로 맞춘다. 서식이 아니라 보기 상태만 바꾼다.
-        for (index, sheet) in sheets.enumerated() {
-            let path: String?
-            if index == target {
-                path = targetPath
-            } else if let rel = relMap[sheet.rid] {
-                path = normalizedPartPath(rel)
-            } else {
-                path = nil
-            }
-            guard let sheetPath = path, let entry = entryIndex(sheetPath),
-                  let xml = String(data: entries[entry].data, encoding: .utf8) else {
-                continue
-            }
-            let updated = setTabSelected(xml, selected: index == target)
+        // 월별 파일(차계부_YYYY-MM.xlsx)이므로 대상 월 시트 하나만 남긴다.
+        // 나머지 69개 시트는 숨기는 것이 아니라 시트 XML·관계·프린터 설정·콘텐츠 형식·
+        // 정의된 이름에서 모두 지운다.
+        let keptSheet = sheets[target]
+        let namedRanges = keptDefinedNameTitles(workbookXML,
+                                                localSheetId: existingTargetIndex,
+                                                sheetName: keptSheet.name)
+        pruneSheets(entries: &entries,
+                    relsXML: &relsXML,
+                    contentTypesXML: &contentTypesXML,
+                    keptSheet: keptSheet,
+                    keptPath: targetPath,
+                    allSheets: sheets,
+                    relMap: relMap,
+                    namedRangeTitles: namedRanges)
+        workbookXML = singleSheetWorkbook(workbookXML, sheet: keptSheet,
+                                          keepLocalSheetId: existingTargetIndex)
+
+        // 남긴 시트만 선택 상태로 맞춘다(서식이 아니라 보기 상태만 바꾼다).
+        if let entry = entryIndex(targetPath),
+           let xml = String(data: entries[entry].data, encoding: .utf8) {
+            let updated = setTabSelected(xml, selected: true)
             if updated != xml {
                 entries[entry].data = Data(updated.utf8)
             }
         }
-
-        workbookXML = rebuildWorkbook(workbookXML, sheets: sheets, targetIndex: target, insertIndex: insertIndex)
 
         // calcChain은 옛 수식 위치 목록이라 제거하고, 열 때 전체 재계산을 켠다.
         entries.removeAll(where: { $0.name == "xl/calcChain.xml" })
@@ -713,56 +723,271 @@ public enum LogbookWorkbook {
         return Int(String(rid.dropFirst(3)))
     }
 
-    private static func rebuildWorkbook(_ workbookXML: String, sheets: [SheetInfo], targetIndex: Int, insertIndex: Int?) -> String {
-        var result = workbookXML
+    // MARK: - 시트 정리 (월별 파일에는 대상 월 시트 하나만)
+    //
+    // 템플릿(logbook-template.xlsx)은 2021년 1월부터 2026년 12월까지 70개 월 시트를 담고 있고,
+    // 각 시트가 `<dimension ref="A1:M1048576"/>`라 시트 하나를 13×1,048,576 = 1,363만 셀로 센다.
+    // 70개면 9억 셀이 넘어 Google Sheets의 2,000만 셀 한도를 넘기므로, 월별 파일에는
+    // 대상 월 시트 하나만 남기고 나머지 시트와 그에 딸린 파트를 모두 지운다.
 
-        // 복제 시트를 중간에 끼워 넣으면 뒤 시트들의 localSheetId(인쇄 영역 등)를 민다.
-        if let insertIndex = insertIndex {
-            let matches = LogbookXML.allMatches("(<definedName[^>]*\\slocalSheetId=\")([0-9]+)(\")", in: result)
-            for match in matches.reversed() {
-                if let localId = Int(LogbookXML.substring(result, match.range(at: 2))), localId >= insertIndex {
-                    result = LogbookXML.replacing(result, range: match.range(at: 2), with: String(localId + 1))
+    /// 파트의 `_rels` 경로. `xl/worksheets/sheet70.xml` → `xl/worksheets/_rels/sheet70.xml.rels`
+    private static func relationshipsPath(for part: String) -> String {
+        guard let slash = part.range(of: "/", options: .backwards) else { return "" }
+        let directory = String(part[..<slash.lowerBound])
+        let file = String(part[slash.upperBound...])
+        return "\(directory)/_rels/\(file).rels"
+    }
+
+    /// 기준 폴더(`xl/worksheets` 등)에서 본 상대 경로를 패키지 안 경로로 바꾼다.
+    /// 예) baseDirectory `xl/worksheets`, target `../printerSettings/printerSettings68.bin`
+    ///     → `xl/printerSettings/printerSettings68.bin`
+    private static func resolvePartPath(baseDirectory: String, target: String) -> String {
+        if target.hasPrefix("/") { return String(target.dropFirst()) }
+        var components = baseDirectory.split(separator: "/").map(String.init)
+        for piece in target.split(separator: "/").map(String.init) {
+            if piece.isEmpty || piece == "." { continue }
+            if piece == ".." {
+                if !components.isEmpty { components.removeLast() }
+                continue
+            }
+            components.append(piece)
+        }
+        return components.joined(separator: "/")
+    }
+
+    /// 남길 시트 하나를 기준으로 나머지 시트 파트·관계·프린터 설정·콘텐츠 형식·
+    /// `docProps/app.xml`의 시트 목록을 정리한다.
+    private static func pruneSheets(entries: inout [LogbookZipEntry],
+                                    relsXML: inout String,
+                                    contentTypesXML: inout String,
+                                    keptSheet: SheetInfo,
+                                    keptPath: String,
+                                    allSheets: [SheetInfo],
+                                    relMap: [String: String],
+                                    namedRangeTitles: [String]) {
+        func index(of name: String) -> Int? {
+            entries.firstIndex(where: { $0.name == name })
+        }
+        func text(of name: String) -> String? {
+            guard let index = index(of: name) else { return nil }
+            return String(data: entries[index].data, encoding: .utf8)
+        }
+
+        // 남길 시트가 쓰는 프린터 설정은 남긴다.
+        let keptRelsPath = relationshipsPath(for: keptPath)
+        var keptPrinterPaths = Set<String>()
+        if let keptRels = text(of: keptRelsPath) {
+            for match in LogbookXML.allMatches("<Relationship\\s[^>]*/>", in: keptRels) {
+                let tag = LogbookXML.substring(keptRels, match.range)
+                if let target = LogbookXML.attrValue(tag, "Target") {
+                    keptPrinterPaths.insert(
+                        resolvePartPath(baseDirectory: "xl/worksheets", target: target))
                 }
             }
         }
 
-        var sheetTags = ""
-        for (index, sheet) in sheets.enumerated() {
-            var tag = "<sheet"
-            for (key, value) in sheet.attrs where key != "state" {
-                tag += " \(key)=\"\(LogbookXML.escapeAttr(value))\""
+        var removed = Set<String>()
+        for sheet in allSheets where sheet.rid != keptSheet.rid {
+            // 복제해 새로 만든 시트는 relMap에 없다(지울 것도 없다).
+            guard let target = relMap[sheet.rid] else { continue }
+            let path = normalizedPartPath(target)
+            guard path != keptPath else { continue }
+            removed.insert(path)
+            let relsPath = relationshipsPath(for: path)
+            guard let rels = text(of: relsPath) else { continue }
+            for match in LogbookXML.allMatches("<Relationship\\s[^>]*/>", in: rels) {
+                let tag = LogbookXML.substring(rels, match.range)
+                guard let target = LogbookXML.attrValue(tag, "Target") else { continue }
+                let printerPath = resolvePartPath(baseDirectory: "xl/worksheets", target: target)
+                if !keptPrinterPaths.contains(printerPath) { removed.insert(printerPath) }
             }
-            if index == targetIndex {
-                // 대상 시트는 보이게 둔다.
-            } else if sheet.parsedYear != nil && sheet.parsedMonth != nil {
-                // 다른 달 시트는 숨긴다.
-                tag += " state=\"hidden\""
-            } else if let state = sheet.attrs.first(where: { $0.0 == "state" })?.1,
-                      state != "visible" {
-                // 월 시트가 아닌 보조 시트(예: "구간 검토용")는 원래 상태를 유지한다.
-                tag += " state=\"\(LogbookXML.escapeAttr(state))\""
-            }
-            tag += "/>"
-            sheetTags += tag
+            removed.insert(relsPath)
         }
+
+        entries.removeAll { removed.contains($0.name) }
+
+        // [Content_Types].xml 에서 지운 파트의 Override를 뺀다.
+        var partNames = Set<String>()
+        for path in removed { partNames.insert("/" + path) }
+        contentTypesXML = removeContentTypeOverrides(contentTypesXML, partNames: partNames)
+
+        // workbook.xml.rels 에서 지운 시트의 관계를 뺀다(스타일·테마·sharedStrings는 남는다).
+        let relationshipMatches = LogbookXML.allMatches("<Relationship\\s[^>]*/>", in: relsXML)
+        for match in relationshipMatches.reversed() {
+            let tag = LogbookXML.substring(relsXML, match.range)
+            guard let target = LogbookXML.attrValue(tag, "Target") else { continue }
+            let path = resolvePartPath(baseDirectory: "xl", target: target)
+            if removed.contains(path) {
+                relsXML = LogbookXML.replacing(relsXML, range: match.range, with: "")
+            }
+        }
+
+        // docProps/app.xml 의 시트 목록도 남긴 시트 기준으로 다시 쓴다.
+        // (70개 시트 이름이 남아 있으면 Excel이 문서 속성을 어긋난 것으로 본다)
+        var parts: [String] = [keptSheet.name] + namedRangeTitles
+        let titles = parts.map { "<vt:lpstr>\(LogbookXML.escapeText($0))</vt:lpstr>" }.joined()
+        let headingPairs: String
+        if namedRangeTitles.isEmpty {
+            headingPairs = "<vt:variant><vt:lpstr>워크시트</vt:lpstr></vt:variant>"
+                + "<vt:variant><vt:i4>1</vt:i4></vt:variant>"
+        } else {
+            headingPairs = "<vt:variant><vt:lpstr>워크시트</vt:lpstr></vt:variant>"
+                + "<vt:variant><vt:i4>1</vt:i4></vt:variant>"
+                + "<vt:variant><vt:lpstr>이름 지정된 범위</vt:lpstr></vt:variant>"
+                + "<vt:variant><vt:i4>\(namedRangeTitles.count)</vt:i4></vt:variant>"
+        }
+        let vectorSize = namedRangeTitles.isEmpty ? 2 : 4
+        let appXML = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"
+            + "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\""
+            + " xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\">"
+            + "<Application>Microsoft Excel</Application><DocSecurity>0</DocSecurity>"
+            + "<ScaleCrop>false</ScaleCrop>"
+            + "<HeadingPairs><vt:vector size=\"\(vectorSize)\" baseType=\"variant\">"
+            + headingPairs + "</vt:vector></HeadingPairs>"
+            + "<TitlesOfParts><vt:vector size=\"\(parts.count)\" baseType=\"lpstr\">"
+            + titles + "</vt:vector></TitlesOfParts></Properties>"
+        if let appIndex = index(of: "docProps/app.xml") {
+            entries[appIndex].data = Data(appXML.utf8)
+        }
+    }
+
+    /// 남길 시트의 정의된 이름(인쇄 영역 등) 제목. `docProps/app.xml`에 넣는다.
+    private static func keptDefinedNameTitles(_ workbookXML: String, localSheetId: Int?,
+                                              sheetName: String) -> [String] {
+        guard let localSheetId,
+              let section = LogbookXML.firstMatch("<definedNames>.*?</definedNames>", in: workbookXML) else {
+            return []
+        }
+        let inner = LogbookXML.substring(workbookXML, section.range)
+        let quoted = "'" + sheetName.replacingOccurrences(of: "'", with: "''") + "'"
+        var titles: [String] = []
+        for match in LogbookXML.allMatches("<definedName\\s[^>]*>.*?</definedName>", in: inner) {
+            let tag = LogbookXML.substring(inner, match.range)
+            guard let local = LogbookXML.attrValue(tag, "localSheetId"), Int(local) == localSheetId,
+                  let name = LogbookXML.attrValue(tag, "name") else { continue }
+            titles.append("\(quoted)!\(name.replacingOccurrences(of: "_xlnm.", with: ""))")
+        }
+        return titles
+    }
+
+    /// 시트 하나만 남긴 `workbook.xml`. 시트 목록·보기 위치·정의된 이름·재계산 설정을 맞춘다.
+    private static func singleSheetWorkbook(_ workbookXML: String, sheet: SheetInfo,
+                                            keepLocalSheetId: Int?) -> String {
+        var result = workbookXML
+
+        var sheetTag = "<sheet"
+        for (key, value) in sheet.attrs where key != "state" {
+            sheetTag += " \(key)=\"\(LogbookXML.escapeAttr(value))\""
+        }
+        sheetTag += "/>"
         if let section = LogbookXML.firstMatch("<sheets>.*?</sheets>", in: result) {
-            result = LogbookXML.replacing(result, range: section.range, with: "<sheets>\(sheetTags)</sheets>")
+            result = LogbookXML.replacing(result, range: section.range,
+                                          with: "<sheets>\(sheetTag)</sheets>")
         }
 
         if let view = LogbookXML.firstMatch("<workbookView\\s[^>]*/>", in: result) {
             var tag = LogbookXML.substring(result, view.range)
-            tag = LogbookXML.setAttr(tag, "firstSheet", String(targetIndex))
-            tag = LogbookXML.setAttr(tag, "activeTab", String(targetIndex))
+            tag = LogbookXML.setAttr(tag, "firstSheet", "0")
+            tag = LogbookXML.setAttr(tag, "activeTab", "0")
             result = LogbookXML.replacing(result, range: view.range, with: tag)
         }
 
-        if let calc = LogbookXML.firstMatch("<calcPr(?:\\s[^>]*)?/>", in: result) {
-            let tag = LogbookXML.setAttr(LogbookXML.substring(result, calc.range), "fullCalcOnLoad", "1")
-            result = LogbookXML.replacing(result, range: calc.range, with: tag)
-        } else {
-            result = insertBeforeClosing(result, closing: "</workbook>", insertion: "<calcPr fullCalcOnLoad=\"1\"/>")
+        if let section = LogbookXML.firstMatch("<definedNames>.*?</definedNames>", in: result) {
+            let inner = LogbookXML.substring(result, section.range)
+            var kept: [String] = []
+            for match in LogbookXML.allMatches("<definedName\\s[^>]*>.*?</definedName>|<definedName\\s[^>]*/>",
+                                               in: inner) {
+                let tag = LogbookXML.substring(inner, match.range)
+                if let local = LogbookXML.attrValue(tag, "localSheetId") {
+                    guard let keepLocalSheetId, Int(local) == keepLocalSheetId else { continue }
+                    kept.append(LogbookXML.setAttr(tag, "localSheetId", "0"))
+                } else {
+                    kept.append(tag)
+                }
+            }
+            let replacement = kept.isEmpty ? "" : "<definedNames>\(kept.joined())</definedNames>"
+            result = LogbookXML.replacing(result, range: section.range, with: replacement)
         }
 
+        if let calc = LogbookXML.firstMatch("<calcPr(?:\\s[^>]*)?/>", in: result) {
+            let tag = LogbookXML.setAttr(LogbookXML.substring(result, calc.range),
+                                         "fullCalcOnLoad", "1")
+            result = LogbookXML.replacing(result, range: calc.range, with: tag)
+        } else {
+            result = insertBeforeClosing(result, closing: "</workbook>",
+                                         insertion: "<calcPr fullCalcOnLoad=\"1\"/>")
+        }
+
+        return result
+    }
+
+    /// 실제 내용이 없는 아주 먼 행을 지우고 `<dimension>`을 실제 사용 범위로 바꾼다.
+    ///
+    /// 템플릿 시트에는 `r="1048576"` 행에 값 하나가 남아 있어, 지우지 않으면 Excel과
+    /// Google Sheets가 시트 범위를 104만 행으로 잡는다.
+    private static func normalizeSheetRange(_ xml: String) -> String {
+        /// 이보다 아래 행은 사용하지 않는 것으로 본다(실제 데이터는 4~40행).
+        let staleRowLimit = 1000
+        /// 시트 범위를 이보다 작게 줄이지는 않는다(인쇄 영역·서식 여유).
+        let minimumRows = 45
+
+        var result = xml
+        var maxRow = 0
+        var dropRanges: [NSRange] = []
+        let rowMatches = LogbookXML.allMatches(
+            "<row r=\"([0-9]+)\"[^>]*/>|<row r=\"([0-9]+)\"[^>]*>.*?</row>", in: result)
+        for match in rowMatches {
+            let group = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            guard group.location != NSNotFound,
+                  let rowNumber = Int(LogbookXML.substring(result, group)) else { continue }
+            if rowNumber > staleRowLimit {
+                dropRanges.append(match.range)
+                continue
+            }
+            maxRow = max(maxRow, rowNumber)
+        }
+        for range in dropRanges.reversed() {
+            result = LogbookXML.replacing(result, range: range, with: "")
+        }
+
+        var maxColumn = 0
+        for match in LogbookXML.allMatches("<c r=\"([A-Z]+)[0-9]+\"", in: result) {
+            maxColumn = max(maxColumn, columnIndex(LogbookXML.substring(result, match.range(at: 1))))
+        }
+        let dimension = "A1:\(columnLetters(max(maxColumn, 13)))\(max(maxRow, minimumRows))"
+        if let match = LogbookXML.firstMatch("<dimension ref=\"[^\"]*\"/>", in: result) {
+            result = LogbookXML.replacing(result, range: match.range, with: "<dimension ref=\"\(dimension)\"/>")
+        } else if let open = LogbookXML.firstMatch("<worksheet\\s[^>]*>", in: result) {
+            let range = NSRange(location: open.range.upperBound, length: 0)
+            result = LogbookXML.replacing(result, range: range, with: "<dimension ref=\"\(dimension)\"/>")
+        }
+        return result
+    }
+
+    /// 열 번호(1부터)를 열 이름으로. 13 → M, 27 → AA.
+    private static func columnLetters(_ index: Int) -> String {
+        var value = max(1, index)
+        var letters = ""
+        while value > 0 {
+            let remainder = (value - 1) % 26
+            letters = String(UnicodeScalar(UInt8(65 + remainder))) + letters
+            value = (value - 1) / 26
+        }
+        return letters
+    }
+
+    /// `[Content_Types].xml`에서 지운 파트의 Override를 뺀다.
+    private static func removeContentTypeOverrides(_ contentTypesXML: String,
+                                                   partNames: Set<String>) -> String {
+        guard !partNames.isEmpty else { return contentTypesXML }
+        var result = contentTypesXML
+        let matches = LogbookXML.allMatches("<Override\\s[^>]*/>", in: result)
+        for match in matches.reversed() {
+            let tag = LogbookXML.substring(result, match.range)
+            if let part = LogbookXML.attrValue(tag, "PartName"), partNames.contains(part) {
+                result = LogbookXML.replacing(result, range: match.range, with: "")
+            }
+        }
         return result
     }
 
