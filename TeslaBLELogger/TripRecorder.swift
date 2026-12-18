@@ -22,6 +22,9 @@ final class TripRecorder {
     /// 이번 구간에서 powerKw 샘플을 한 번이라도 받았는지. 없으면 평균 전비를 계산하지 않는다.
     private var hasPowerData = false
     private var lastLocation: CLLocation?
+    /// 폰 GPS만으로 누적한 이번 구간 거리. BLE 샘플이 멈춰도 구간 거리가 이어지게 한다.
+    private var phoneGpsDistanceKm: Double = 0
+    private var lastPhoneLocation: CLLocation?
     private var rapidAccel = 0
     private var rapidDecel = 0
     private var speeding = 0
@@ -143,17 +146,40 @@ final class TripRecorder {
     /// 누적거리를 못 받을 때는 GPS 누적거리를 쓴다.
     var currentTripDistanceKm: Double {
         guard isRecording, let start = tripStart else { return 0 }
+        let gpsKm = max(gpsDistanceKm, phoneGpsDistanceKm)
         if let startOdo = start.odometerKm, let lastOdo = lastSample?.odometerKm,
            lastOdo >= startOdo {
-            return max(0, lastOdo - startOdo)
+            // 누적거리가 한동안 안 늘어도 폰 GPS 누적분이 더 크면 그쪽을 보여 준다.
+            return max(0, lastOdo - startOdo, gpsKm)
         }
-        return max(0, gpsDistanceKm)
+        return max(0, gpsKm)
     }
 
     /// 진행 중인 구간의 경과 시간(초). 시작 시각은 확정 때와 같은 tripStart를 쓴다.
     var currentTripDurationSeconds: TimeInterval {
+        liveTripDurationSeconds(now: Date())
+    }
+
+    /// BLE 샘플이 끊겨도 주행 시간이 멈추지 않게 벽시계로 계산한다.
+    /// P에 들어간 뒤에는 주차 시작 시각에서 멈춘다(구간 확정 규칙과 동일).
+    func liveTripDurationSeconds(now: Date) -> TimeInterval {
         guard isRecording, let start = tripStart else { return 0 }
-        return max(0, (lastSample?.date ?? start.date).timeIntervalSince(start.date))
+        let end = parkedSince ?? max(now, lastSample?.date ?? start.date)
+        return max(0, end.timeIntervalSince(start.date))
+    }
+
+    /// 폰 GPS 위치를 구간 거리 누적에 반영한다. BLE 샘플 경로와 앵커를 분리해
+    /// 같은 이동이 두 번 세어지지 않게 하고, currentTripDistanceKm에서 큰 쪽을 쓴다.
+    func accumulatePhoneLocation(_ location: CLLocation) {
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 100 else { return }
+        defer { lastPhoneLocation = location }
+        guard isRecording, parkedSince == nil, let last = lastPhoneLocation else { return }
+        let dt = location.timestamp.timeIntervalSince(last.timestamp)
+        guard dt > 0, dt < 30 else { return }
+        let deltaKm = location.distance(from: last) / 1000.0
+        // GPS 튐(1km 이상 점프)과 정지 중 흔들림은 버린다.
+        guard deltaKm < 1.0, deltaKm * 1000 > 3 else { return }
+        phoneGpsDistanceKm += deltaKm
     }
 
     /// 진행 중인 구간의 실시간 평균 전비(Wh/km).
@@ -178,6 +204,8 @@ final class TripRecorder {
         isRecording = true
         parkedSince = nil
         gpsDistanceKm = 0
+        phoneGpsDistanceKm = 0
+        lastPhoneLocation = location(from: sample)
         energyWh = 0
         hasPowerData = false
         rapidAccel = 0

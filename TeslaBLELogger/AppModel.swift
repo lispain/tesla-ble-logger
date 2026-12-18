@@ -18,6 +18,8 @@ final class AppModel: ObservableObject {
     /// 진행 중인 구간의 실시간 평균 전비(Wh/km). 거리가 짧거나 power가 없으면 nil.
     @Published var activeTripAverageWhPerKm: Double?
     @Published var lastSample: VehicleSample?
+    /// 폰 GPS 최신 위치. BLE 샘플이 멈춰도 경로안내·지도 현위치가 이어지게 화면이 본다.
+    @Published var lastPhoneLocation: CLLocation?
     @Published var legs: [TripLeg] = []
     @Published var pairAsOwner = false
     @Published var kakaoKey: String = "" {
@@ -82,6 +84,9 @@ final class AppModel: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
     private var backupQueue: Task<Void, Never>?
+    private var liveTickerTask: Task<Void, Never>?
+    private var lastSampleStaleLogAt: Date?
+    private var lastSampleAt: Date?
     private var lastLaunchBackupAt: Date?
 
     init() {
@@ -122,6 +127,13 @@ final class AppModel: ObservableObject {
         }
         service.onSample = { [weak self] sample in
             guard let self else { return }
+            if let last = self.lastSampleAt {
+                let gap = sample.date.timeIntervalSince(last)
+                if gap > 10 {
+                    self.appendLog("진단: BLE 샘플 공백 \(Int(gap))초 후 재개 (기어 \(sample.gear.label))")
+                }
+            }
+            self.lastSampleAt = sample.date
             var sample = sample
             // 위치는 폰 GPS를 우선한다. 차량 BLE locationState는 주행 중 15초에 한 번만
             // 새로 읽으므로 그대로 쓰면 위치가 최대 15초 낡아, 단속카메라 안내와 경로
@@ -201,9 +213,27 @@ final class AppModel: ObservableObject {
         sendRecords = Self.loadSendRecords()
         locationManager.onLocation = { [weak self] location in
             Task { @MainActor in
+                guard let self else { return }
+                self.lastPhoneLocation = location
                 DriveLiveState.shared.updateGPSSpeed(
                     metersPerSecond: location.speed)
-                self?.checkAutoSwitch(location: location)
+                // BLE 샘플이 멈춰도 이번 구간 거리·단속 안내가 폰 GPS로 이어지게 한다.
+                self.recorder.accumulatePhoneLocation(location)
+                self.isRecordingTrip = self.recorder.isRecording
+                self.refreshActiveTrip()
+                if self.isRecordingTrip {
+                    DriveLiveState.shared.updateActiveTripDistance(self.activeTripDistanceKm)
+                }
+                if location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 100 {
+                    KakaoSafetyService.shared.startIfNeeded(nativeKey: self.kakaoNativeKey)
+                    SpeedLimitService.shared.update(lat: location.coordinate.latitude,
+                                                    lon: location.coordinate.longitude)
+                    SpeedCameraService.shared.update(
+                        lat: location.coordinate.latitude, lon: location.coordinate.longitude,
+                        speedKmh: DriveLiveState.shared.displaySpeedKmh,
+                        roadLimitKmh: SpeedLimitService.shared.limitKmh)
+                }
+                self.checkAutoSwitch(location: location)
             }
         }
         vehicleName = UserDefaults.standard.string(forKey: "vehicleName") ?? vehicleName
@@ -265,6 +295,7 @@ final class AppModel: ObservableObject {
         recorder.batteryCapacityKwh = Double(batteryCapacityText) ?? 0
         locationManager.requestPermission()
         locationManager.start()
+        startLiveTicker()
         service.startLogging(vin: vin)
         isLogging = true
         autoStartSuppressedUntil = nil
@@ -272,6 +303,8 @@ final class AppModel: ObservableObject {
 
     /// 기록 중지. 바로 다시 자동 시작되지 않도록 잠깐 억제한다.
     private func stopLogging() {
+        liveTickerTask?.cancel()
+        liveTickerTask = nil
         service.stopLogging()
         locationManager.stop()
         if let leg = recorder.finishCurrentTrip() {
@@ -286,6 +319,31 @@ final class AppModel: ObservableObject {
         isLogging = false
         UserDefaults.standard.set(false, forKey: "wasLogging")
         autoStartSuppressedUntil = Date().addingTimeInterval(Self.autoStartSuppression)
+    }
+
+    /// BLE 샘플 도착과 무관하게 1초마다 주행 시간·구간 거리를 다시 계산하고,
+    /// 샘플이 오래 끊기면 진단 로그를 남긴다(경로안내 멈춤 원인 추적용).
+    private func startLiveTicker() {
+        liveTickerTask?.cancel()
+        liveTickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.isLogging else { continue }
+                self.isRecordingTrip = self.recorder.isRecording
+                self.refreshActiveTrip()
+                if self.isRecordingTrip {
+                    DriveLiveState.shared.updateActiveTripDistance(self.activeTripDistanceKm)
+                }
+                if let last = self.lastSampleAt {
+                    let stale = Date().timeIntervalSince(last)
+                    if stale > 10,
+                       self.lastSampleStaleLogAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+                        self.lastSampleStaleLogAt = Date()
+                        self.appendLog("진단: BLE 샘플 \(Int(stale))초째 없음 · 폰 GPS로 안내/구간 갱신 중 · 기록중=\(self.recorder.isRecording)")
+                    }
+                }
+            }
+        }
     }
 
     /// 진행 중 구간의 실시간 거리·시간을 화면에 반영한다.

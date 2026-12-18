@@ -457,6 +457,21 @@ struct DashboardView: View {
             // 경로 안내가 끊기면 펼친 상세도 같이 접는다.
             if isNil { routePanelExpanded = false }
         }
+        .onChange(of: model.lastPhoneLocation?.timestamp) { _ in
+            // BLE 샘플이 멈춰도 폰 GPS로 경로안내가 계속 전진하게 한다.
+            // 목적지 판정(차 목적지 대조·접힘)은 마지막 샘플 기준 그대로 쓴다.
+            guard let location = model.lastPhoneLocation,
+                  location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 100,
+                  let destination = guidedDestination(sample: model.lastSample),
+                  guidanceHeldGroupId != destination.groupId.uuidString else { return }
+            routeGuide.update(lat: location.coordinate.latitude,
+                              lon: location.coordinate.longitude,
+                              destinationName: destination.placeName,
+                              destLat: destination.latitude, destLon: destination.longitude,
+                              apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
+            guidanceGroupId = destination.groupId.uuidString
+            guidanceUpdatedAt = location.timestamp.timeIntervalSince1970
+        }
         .onChange(of: model.lastSample?.date) { _ in
             guard let sample = model.lastSample else { return }
             updateGuidanceExpiry(sample: sample)
@@ -501,8 +516,8 @@ struct DashboardView: View {
                     ?? (sample?.routeDestination ?? destination?.placeName ?? ""),
                 destinationLatitude: destination?.latitude,
                 destinationLongitude: destination?.longitude,
-                currentLatitude: sample?.latitude,
-                currentLongitude: sample?.longitude,
+                currentLatitude: model.lastPhoneLocation?.coordinate.latitude ?? sample?.latitude,
+                currentLongitude: model.lastPhoneLocation?.coordinate.longitude ?? sample?.longitude,
                 camera: activeCamera,
                 limitKmh: limitSignKmh,
                 cameraAheadM: activeCamera.map {
