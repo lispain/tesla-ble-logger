@@ -37,7 +37,6 @@ enum DriveTheme {
 enum DriveSettingsKey {
     static let cameraAlerts = "settings.cameraAlerts"
     static let voiceGuide = "settings.voiceGuide"
-    static let alertSound = "settings.alertSound"
     static let overSpeedPercent = "settings.overSpeedPercent"
     static let googleDriveAutoBackup = "settings.googleDriveAutoBackup"
     /// 공공데이터포털 인증키 (휴게소 충전기 조회). 비어 있으면 커넥터 아이콘만 보여 준다.
@@ -49,26 +48,6 @@ enum DriveSettingsKey {
     static let pipEnabled = "settings.pipEnabled"
     /// 주행 화면 스타일. "classic"(원형 게이지, 기본) 또는 "minimal"(미니멀 UI).
     static let driveUIStyle = "settings.driveUIStyle"
-    /// 임시: 미니멀 UI 일반 단속 아이콘 지름(pt). (기존 단일 튜닝 키를 일반 단속용으로 유지)
-    static let minimalCameraDiameter = "settings.minimalCameraDiameter"
-    /// 임시: 미니멀 UI 일반 단속 아이콘 X 오프셋(pt, 오른쪽 절반 중앙 기준).
-    static let minimalCameraOffsetX = "settings.minimalCameraOffsetX"
-    /// 임시: 미니멀 UI 일반 단속 아이콘 Y 오프셋(pt, 오른쪽 절반 중앙 기준).
-    static let minimalCameraOffsetY = "settings.minimalCameraOffsetY"
-    /// 임시: 미니멀 UI 구간단속 아이콘 지름·X·Y 오프셋(pt).
-    static let minimalCameraSectionDiameter = "settings.minimalCameraSectionDiameter"
-    static let minimalCameraSectionOffsetX = "settings.minimalCameraSectionOffsetX"
-    static let minimalCameraSectionOffsetY = "settings.minimalCameraSectionOffsetY"
-    /// 임시: 미니멀 UI 후면단속 아이콘 지름·X·Y 오프셋(pt).
-    static let minimalCameraBackwardDiameter = "settings.minimalCameraBackwardDiameter"
-    static let minimalCameraBackwardOffsetX = "settings.minimalCameraBackwardOffsetX"
-    static let minimalCameraBackwardOffsetY = "settings.minimalCameraBackwardOffsetY"
-    /// 임시: 단속 미리보기로 띄울 종류("general"/"section"/"backward").
-    static let minimalCameraPreviewKind = "settings.minimalCameraPreviewKind"
-    /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄워 위치·크기를 맞추는 미리보기.
-    static let minimalCameraPreview = "settings.minimalCameraPreview"
-    /// 임시: 미니멀 UI 속도·단속 아이콘 이동 애니메이션 시간(초, 기본 0.45 · 범위 0.20~1.50).
-    static let minimalCameraAnimDuration = "settings.minimalCameraAnimDuration"
 
     /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
     static let highwayCameraAlertDistance = "settings.highwayCameraAlertDistance"
@@ -99,8 +78,9 @@ enum DriveSettings {
     static var voiceGuide: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.voiceGuide) as? Bool ?? true
     }
+    /// 단속 경고음은 `cameraAlerts`(과속 단속 경고)에 통합됐다(0.7.69).
     static var alertSound: Bool {
-        UserDefaults.standard.object(forKey: DriveSettingsKey.alertSound) as? Bool ?? true
+        cameraAlerts
     }
     /// 제한속도 대비 초과 비율(%). 기본 10%.
     static var overSpeedPercent: Int {

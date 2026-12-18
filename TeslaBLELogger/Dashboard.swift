@@ -374,7 +374,6 @@ struct DashboardView: View {
     private let liveActivity = LiveActivityManager.shared
     #endif
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
-    @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     /// 단속 아이콘 지름은 `CameraIconStyle`의 확정값을 그대로 쓴다(일반 94.2 / 구간 94.0 — 2026-12-17 확정).
@@ -417,21 +416,11 @@ struct DashboardView: View {
     @AppStorage("naviMode") private var naviMode = false
     /// 주행 화면 스타일: 원형 게이지(classic) ↔ 미니멀(minimal).
     @AppStorage(DriveSettingsKey.driveUIStyle) private var driveUIStyleRaw = DriveUIStyle.classic.rawValue
-    /// 임시: 미니멀 UI 단속 아이콘 크기·위치 튜닝 값(설정 화면에서 조절).
-    @AppStorage(DriveSettingsKey.minimalCameraDiameter) private var minimalCameraDiameter = 94.0
-    @AppStorage(DriveSettingsKey.minimalCameraOffsetX) private var minimalCameraOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
-    /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄우는 미리보기 토글.
-    @AppStorage(DriveSettingsKey.minimalCameraSectionDiameter) private var minimalCameraSectionDiameter = 94.0
-    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetX) private var minimalCameraSectionOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetY) private var minimalCameraSectionOffsetY = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraBackwardDiameter) private var minimalCameraBackwardDiameter = 94.0
-    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetX) private var minimalCameraBackwardOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetY) private var minimalCameraBackwardOffsetY = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
-    @AppStorage(DriveSettingsKey.minimalCameraPreviewKind) private var minimalCameraPreviewKind = "general"
-    /// 임시: 미니멀 UI 속도·단속 아이콘 이동 애니메이션 시간(초, 0.20~1.50).
-    @AppStorage(DriveSettingsKey.minimalCameraAnimDuration) private var minimalCameraAnimDuration = 0.45
+    /// 미니멀 UI 단속 아이콘 확정값(0.7.69): 지름 94pt, 오프셋 (0, 0), 이동 애니메이션 0.45초.
+    private let minimalCameraDiameter: CGFloat = 94
+    private let minimalCameraOffsetX: CGFloat = 0
+    private let minimalCameraOffsetY: CGFloat = 0
+    private let minimalCameraAnimDuration: Double = 0.45
 
     private var isMinimalStyle: Bool {
         driveUIStyleRaw == DriveUIStyle.minimal.rawValue
@@ -1138,10 +1127,11 @@ struct DashboardView: View {
     /// 한쪽으로 차오르는 호의 최대 비율 (원의 30%). 기준을 더 키우면 살짝 넘어갈 수 있다.
     private var gaugeSweep: Double { 0.30 }
 
-    /// 단속 경고음이 울리는 조건(2026-12-18 요청): 단속 안내·경고음 설정이 켜져 있고
-    /// 전방에 단속 카메라가 잡혔을 때. 이때 속도계 원 안쪽을 빨갛게 번쩍인다.
+    /// 단속 경고가 울리는 조건(0.7.69 통합): 과속 단속 경고 설정이 켜져 있고
+    /// 전방에 단속 카메라가 잡혔을 때. 이때 속도계 원 안쪽 빨간 번쩍임과
+    /// 앱 자체 경고음이 함께 동작한다.
     private var cameraWarningActive: Bool {
-        cameraAlerts && alertSound && activeCamera != nil
+        cameraAlerts && activeCamera != nil
     }
 
     /// 과속 경고 기준까지 넘었으면 더 빠르고 진하게 번쩍인다.
@@ -1279,9 +1269,8 @@ struct DashboardView: View {
         return displayedSpeed(model.lastSample) >= Double(limit) * overSpeedFactorValue
     }
 
-    /// 차량 미연결(sample == nil) 상태에서도 설정의 단속 미리보기·크기·위치·이동 속도를
-    /// 차 없이 확인할 수 있도록 5단 레이아웃을 항상 렌더링한다. 각 영역은 옵셔널 샘플을
-    /// 받아 값이 없을 때 자리표시자(--, 0, 0.0 km, 00:00 등)를 보여 준다.
+    /// 차량 미연결(sample == nil) 상태에서도 5단 레이아웃을 항상 렌더링한다.
+    /// 각 영역은 옵셔널 샘플을 받아 값이 없을 때 자리표시자(--, 0, 0.0 km, 00:00 등)를 보여 준다.
     private func minimalDashboard(sample: VehicleSample?) -> some View {
         VStack(spacing: 12) {
             // 기어·배터리 줄부터 속도, 회생/가속 바까지의 사각형 구간 전체가
@@ -1314,22 +1303,9 @@ struct DashboardView: View {
         }
     }
 
-    /// 미니멀 UI에서 지금 띄울 단속 아이콘. 평소에는 activeCamera, 미리보기 토글이 켜져
-    /// 있고 실제 단속이 없으면 표지판 하나를 샘플로 띄워 위치·크기를 맞춘다.
+    /// 미니멀 UI에서 지금 띄울 단속 아이콘. 과속 단속 경고 설정이 꺼져 있으면 nil이다.
     private var minimalCameraAlert: CameraAlert? {
-        if let camera = activeCamera { return camera }
-        guard isMinimalStyle, minimalCameraPreview else { return nil }
-        switch minimalCameraPreviewKind {
-        case "section":
-            return CameraAlert(distanceM: 320, limitKmh: 60, name: "구간단속 미리보기",
-                               isOverSpeed: false, isSection: true,
-                               sectionAvgSpeedKmh: 58, sectionRemainM: 320)
-        case "backward":
-            return CameraAlert(distanceM: 320, limitKmh: 60, name: "후면단속 미리보기",
-                               isOverSpeed: false, isBackward: true)
-        default:
-            return CameraAlert(distanceM: 320, limitKmh: 60, name: "단속 미리보기", isOverSpeed: false)
-        }
+        activeCamera
     }
 
     private func minimalGearBatteryRow(_ sample: VehicleSample?) -> some View {
@@ -1388,33 +1364,16 @@ struct DashboardView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 중앙 속도 + 단속 아이콘. 단속구간 진입(또는 미리보기 켜기) 시 GeometryReader 안에서
-    /// 속도 블록의 X 중심을 width*0.50 ↔ width*0.25로 직접 배치하고 easeInOut으로 연속
-    /// 보간 이동한다. 단속 아이콘도 같은 시간으로 오른쪽 절반 중앙(width*0.75)에 opacity+scale로 나타난다.
+    /// 중앙 속도 + 단속 아이콘. 단속구간 진입 시 GeometryReader 안에서
+    /// 속도 블록의 X 중심을 width*0.50 ↔ width*0.25로 직접 배치하고 easeInOut(0.45초)으로 연속
+    /// 보간 이동한다. 단속 아이콘(지름 94pt, 오프셋 0,0)도 같은 시간으로 오른쪽 절반 중앙(width*0.75)에
+    /// opacity+scale로 나타난다.
     private func minimalSpeedArea(_ sample: VehicleSample?) -> some View {
         let camera = minimalCameraAlert
         let hasCamera = camera != nil
         let over = sample.map(isOverLimit) ?? false
-        // 미연결이면 0 km/h. 단속 미리보기·아이콘 이동은 샘플 없이도 그대로 동작한다.
+        // 미연결이면 0 km/h. 단속 아이콘 이동은 샘플 없이도 그대로 동작한다.
         let speed: Double = sample == nil ? 0 : displayedSpeed(sample)
-        // 종류별 튜닝값: 구간단속이 우선, 그다음 후면단속, 나머지는 일반 단속.
-        let tuneX: CGFloat
-        let tuneY: CGFloat
-        let diameter: CGFloat
-        if camera?.isSection == true {
-            tuneX = CGFloat(minimalCameraSectionOffsetX)
-            tuneY = CGFloat(minimalCameraSectionOffsetY)
-            diameter = CGFloat(minimalCameraSectionDiameter)
-        } else if camera?.isBackward == true {
-            tuneX = CGFloat(minimalCameraBackwardOffsetX)
-            tuneY = CGFloat(minimalCameraBackwardOffsetY)
-            diameter = CGFloat(minimalCameraBackwardDiameter)
-        } else {
-            tuneX = CGFloat(minimalCameraOffsetX)
-            tuneY = CGFloat(minimalCameraOffsetY)
-            diameter = CGFloat(minimalCameraDiameter)
-        }
-        let animDuration = min(max(minimalCameraAnimDuration, 0.2), 1.5)
         return GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
@@ -1443,13 +1402,13 @@ struct DashboardView: View {
                         isSection: camera.isSection,
                         isBackward: camera.isBackward,
                         sectionAvgSpeedKmh: camera.sectionAvgSpeedKmh,
-                        diameter: diameter)
-                        .position(x: w * 0.75 + tuneX, y: h / 2 + tuneY)
+                        diameter: minimalCameraDiameter)
+                        .position(x: w * 0.75 + minimalCameraOffsetX, y: h / 2 + minimalCameraOffsetY)
                         .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
             .frame(width: w, height: h)
-            .animation(.easeInOut(duration: animDuration), value: hasCamera)
+            .animation(.easeInOut(duration: minimalCameraAnimDuration), value: hasCamera)
         }
         .frame(height: 168)
     }
@@ -1470,48 +1429,37 @@ struct DashboardView: View {
             regenFraction = 0
         }
         let driveColor = over ? DriveTheme.red : DriveTheme.blue
-        return VStack(spacing: 6) {
-            GeometryReader { geo in
-                let w = geo.size.width
-                let half = w / 2
-                ZStack {
-                    Capsule()
-                        .fill(Color.white.opacity(0.14))
-                        .frame(width: w, height: 5)
-                    HStack(spacing: 0) {
-                        ZStack(alignment: .trailing) {
-                            Color.clear
-                            Capsule()
-                                .fill(DriveTheme.green)
-                                .frame(width: max(0, half * CGFloat(regenFraction)), height: 6)
-                        }
-                        ZStack(alignment: .leading) {
-                            Color.clear
-                            Capsule()
-                                .fill(driveColor)
-                                .frame(width: max(0, half * CGFloat(driveFraction)), height: 6)
-                        }
+        return GeometryReader { geo in
+            let w = geo.size.width
+            let half = w / 2
+            ZStack {
+                Capsule()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(width: w, height: 5)
+                HStack(spacing: 0) {
+                    ZStack(alignment: .trailing) {
+                        Color.clear
+                        Capsule()
+                            .fill(DriveTheme.green)
+                            .frame(width: max(0, half * CGFloat(regenFraction)), height: 6)
                     }
-                    .frame(width: w, height: 6)
-                    .animation(.easeOut(duration: 0.28), value: regenFraction)
-                    .animation(.easeOut(duration: 0.28), value: driveFraction)
-                    RoundedRectangle(cornerRadius: 1.2, style: .continuous)
-                        .fill(Color.white)
-                        .frame(width: 2.5, height: 16)
+                    ZStack(alignment: .leading) {
+                        Color.clear
+                        Capsule()
+                            .fill(driveColor)
+                            .frame(width: max(0, half * CGFloat(driveFraction)), height: 6)
+                    }
                 }
-                .frame(width: w, height: geo.size.height)
+                .frame(width: w, height: 6)
+                .animation(.easeOut(duration: 0.28), value: regenFraction)
+                .animation(.easeOut(duration: 0.28), value: driveFraction)
+                RoundedRectangle(cornerRadius: 1.2, style: .continuous)
+                    .fill(Color.white)
+                    .frame(width: 2.5, height: 16)
             }
-            .frame(height: 18)
-            HStack {
-                Text("회생")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(DriveTheme.green)
-                Spacer(minLength: 0)
-                Text("가속")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(driveColor)
-            }
+            .frame(width: w, height: geo.size.height)
         }
+        .frame(height: 18)
     }
 
     /// 미니멀 UI 공통 카드 배경: 둥근 다크 카드(CornerRadius 22) + 얇은 테두리.

@@ -320,9 +320,7 @@ struct DestinationView: View {
     @State private var purpose: TripPurpose = .business
     @State private var autoSwitch = true
     @State private var addingWaypoint = false
-    @State private var showSettings = false
     @State private var showSearchResults = false
-    @State private var editingKakaoKey = false
     @State private var scrollRequest: String?
     @State private var highlightedWaypointID: UUID?
     @FocusState private var searchFocused: Bool
@@ -381,7 +379,6 @@ struct DestinationView: View {
                         searchResultsSection
                         sendSection
                         recentSection
-                        settingsSection
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 8)
@@ -910,53 +907,6 @@ struct DestinationView: View {
             parts.append("차계부 제외")
         }
         return parts.joined(separator: " · ")
-    }
-
-    // MARK: - 집/회사 · 카카오 키 설정
-
-    private var settingsSection: some View {
-        DriveCard(spacing: 12) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { showSettings.toggle() }
-            } label: {
-                DriveDisclosureRow(title: "집/회사 · 검색 키",
-                                   subtitle: !hasSearchKey
-                                    ? "카카오 REST 키를 넣어야 검색이 돼요"
-                                    : "주소와 키는 이 폰에만 저장돼요",
-                                   isExpanded: showSettings)
-            }
-            .buttonStyle(.plain)
-            if showSettings {
-                if model.kakaoKey.isEmpty || editingKakaoKey {
-                    SecureField("Kakao REST API 키", text: $model.kakaoKey)
-                        .autocorrectionDisabled()
-                        .driveField()
-                    Text("카카오디벨로퍼스 REST API 키를 넣으면 검색과 경로 안내가 켜져요. 키는 이 폰에만 저장됩니다.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DriveTheme.textSecondary)
-                    if editingKakaoKey && !model.kakaoKey.isEmpty {
-                        DriveTextButton(title: "입력 완료") { editingKakaoKey = false }
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        Text("카카오 키 입력됨")
-                            .font(.system(size: 13))
-                            .foregroundStyle(DriveTheme.textSecondary)
-                        Spacer(minLength: 8)
-                        Button("키 변경") { editingKakaoKey = true }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(DriveTheme.blue)
-                            .buttonStyle(.plain)
-                    }
-                }
-                DriveHairline()
-                PlaceFieldsView(title: "집", name: $model.homeName, address: $model.homeAddress,
-                                latitude: $model.homeLatitudeText, longitude: $model.homeLongitudeText)
-                DriveHairline()
-                PlaceFieldsView(title: "회사", name: $model.companyName, address: $model.companyAddress,
-                                latitude: $model.companyLatitudeText, longitude: $model.companyLongitudeText)
-            }
-        }
     }
 
     // MARK: - 하단 고정 경로 요약

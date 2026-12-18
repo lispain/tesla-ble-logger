@@ -23,10 +23,10 @@ struct ContentView: View {
 //
 // 연결 상태와 안내 방식을 한 화면에서 정한다.
 // - 구간 자동 기록 = 실제 기록 시작/중지와 연결
-// - 과속 단속 경고 · 음성 안내 멘트 · 단속 경고음 · 과속 경고 기준 = 저장되는 설정으로,
+// - 과속 단속 경고 · 음성 안내 멘트 · 과속 경고 기준 = 저장되는 설정으로,
 //   주행 화면/단속 안내가 이 값을 읽는다. 기본값은 기존 동작과 같다.
-// - 플로팅 팝업은 PiP(다른 앱 위 속도·단속 아이콘)가 기본이고,
-//   라이브 액티비티(잠금화면·다이내믹 아일랜드)는 폴백으로 함께 유지한다.
+//   (단속 경고음은 과속 단속 경고에 통합: 켜져 있으면 빨간 경고·앱 경고음이 함께 동작)
+// - 플로팅 팝업은 PiP(다른 앱 위 속도·단속 아이콘)를 쓴다.
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
@@ -39,7 +39,6 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.voiceTurn) private var voiceTurn = true
     @AppStorage(DriveSettingsKey.voiceRoute) private var voiceRoute = true
     @AppStorage(DriveSettingsKey.voiceFacility) private var voiceFacility = false
-    @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.highwayCameraAlertDistance)
     private var highwayCameraAlertDistance = CameraAlertDistance.highwayDefault
@@ -50,27 +49,13 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
     /// 주행 화면 스타일(원형 게이지 ↔ 미니멀).
     @AppStorage(DriveSettingsKey.driveUIStyle) private var driveUIStyleRaw = DriveUIStyle.classic.rawValue
-    /// 임시: 미니멀 UI 단속 아이콘 크기·위치 튜닝.
-    @AppStorage(DriveSettingsKey.minimalCameraDiameter) private var minimalCameraDiameter = 94.0
-    @AppStorage(DriveSettingsKey.minimalCameraOffsetX) private var minimalCameraOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraSectionDiameter) private var minimalCameraSectionDiameter = 94.0
-    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetX) private var minimalCameraSectionOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetY) private var minimalCameraSectionOffsetY = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraBackwardDiameter) private var minimalCameraBackwardDiameter = 94.0
-    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetX) private var minimalCameraBackwardOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetY) private var minimalCameraBackwardOffsetY = 0.0
-    @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
-    @AppStorage(DriveSettingsKey.minimalCameraPreviewKind) private var minimalCameraPreviewKind = "general"
-    @AppStorage(DriveSettingsKey.minimalCameraAnimDuration) private var minimalCameraAnimDuration = 0.45
     @ObservedObject private var pip = PiPManager.shared
-    #if canImport(ActivityKit)
-    @ObservedObject private var liveActivity = LiveActivityManager.shared
-    #endif
 
     @State private var logFile: IdentifiableURL?
     @State private var showPairing = false
-    @State private var showKakaoKeys = false
+    @State private var showApiKeys = false
+    @State private var showVoiceGuideItems = false
+    @State private var showPipHelp = false
     @State private var showPlaces = false
 
     private let overSpeedChoices = [0, 5, 10, 15, 20]
@@ -82,8 +67,8 @@ struct SettingsView: View {
                     DriveScreenHeader(title: "설정", subtitle: "연결과 안내 방식을 정해요")
                     vehicleSection
                     driveStyleSection
+                    apiKeySection
                     navigationSection
-                    restChargerSection
                     floatingSection
                     logbookSection
                     appSection
@@ -197,106 +182,218 @@ struct SettingsView: View {
                         (value: DriveUIStyle.minimal.rawValue, label: DriveUIStyle.minimal.label)
                     ],
                     selection: $driveUIStyleRaw)
+                HStack(spacing: 10) {
+                    ForEach(DriveUIStyle.allCases, id: \.self) { style in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.15)) { driveUIStyleRaw = style.rawValue }
+                        } label: {
+                            VStack(spacing: 6) {
+                                stylePreview(style)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 118)
+                                    .background(DriveTheme.background)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(driveUIStyleRaw == style.rawValue ? DriveTheme.blue : DriveTheme.stroke,
+                                                    lineWidth: driveUIStyleRaw == style.rawValue ? 2 : 1)
+                                    )
+                                Text(style.label)
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(driveUIStyleRaw == style.rawValue ? DriveTheme.blue : DriveTheme.textSecondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 Text(driveUIStyleRaw == DriveUIStyle.minimal.rawValue
                      ? "미니멀 UI: 가운데 속도 · 가로 파워/회생 바 · TPMS·온도·누적거리 · 이번 구간·주행 시간·평균 전비"
                      : "원형 게이지: 원형 속도계(파워·회생 호) · 배터리·주행가능 · 이번 구간·주행 시간·누적거리")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textTertiary)
             }
-            if driveUIStyleRaw == DriveUIStyle.minimal.rawValue {
-                minimalCameraTuningCard
-            }
         }
     }
 
-    /// 임시 튜닝 카드: 미니멀 UI 단속 아이콘의 지름·X·Y 오프셋을 슬라이더로 맞추고
-    /// 단속 미리보기 토글로 실제 단속이 없을 때도 위치를 확인할 수 있게 한다.
-    private var minimalCameraTuningCard: some View {
-        DriveCard(spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("임시: 미니멀 UI 단속 아이콘 튜닝")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(DriveTheme.textPrimary)
-                Text("일반·구간·후면 단속 아이콘의 크기(지름)와 위치(오른쪽 절반 중앙 기준 X·Y 오프셋)를 종류별로 맞춰요. 주행 화면에 바로 반영됩니다.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DriveTheme.textSecondary)
+    /// 주행 화면 스타일 선택 카드에 붙는 작은 미리보기 목업.
+    /// 원형 게이지(파워·회생 호 + 우하단 제한속도 표지판) vs 미니멀(가운데 속도 + 가로 바 + 3칸 카드).
+    @ViewBuilder
+    private func stylePreview(_ style: DriveUIStyle) -> some View {
+        switch style {
+        case .classic:
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.white.opacity(0.12), lineWidth: 5)
+                    Circle()
+                        .trim(from: 0, to: 0.20)
+                        .stroke(DriveTheme.blue, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Circle()
+                        .trim(from: 0, to: 0.09)
+                        .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .scaleEffect(x: -1, y: 1)
+                    VStack(spacing: 0) {
+                        Text("68")
+                            .font(.system(size: 25, weight: .heavy))
+                            .foregroundStyle(Color.white)
+                            .monospacedDigit()
+                        Text("km/h")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                    }
+                }
+                .frame(width: 70, height: 70)
+                .overlay(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(DriveTheme.red.opacity(0.88))
+                        .frame(width: 20, height: 9)
+                        .overlay(
+                            Text("60")
+                                .font(.system(size: 6, weight: .heavy))
+                                .foregroundStyle(Color.white)
+                        )
+                        .padding(.trailing, 1)
+                        .padding(.bottom, 2)
+                }
+                HStack(spacing: 4) {
+                    previewTile()
+                    previewTile()
+                }
+                .padding(.horizontal, 8)
             }
-            DriveToggleRow(title: "단속 미리보기",
-                           subtitle: "단속구간이 아닐 때도 아이콘과 왼쪽 절반 이동을 미리 보여 줘요",
-                           isOn: $minimalCameraPreview)
-            if minimalCameraPreview {
-                DriveSegmented(
-                    options: [
-                        (value: "general", label: "일반"),
-                        (value: "section", label: "구간단속"),
-                        (value: "backward", label: "후면단속")
-                    ],
-                    selection: $minimalCameraPreviewKind)
+        case .minimal:
+            VStack(spacing: 5) {
+                HStack(spacing: 0) {
+                    Text("P  R  N  D")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(DriveTheme.green)
+                    Spacer(minLength: 4)
+                    Text("78% · 312 km")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Text("68")
+                    .font(.system(size: 29, weight: .heavy))
+                    .foregroundStyle(Color.white)
+                    .monospacedDigit()
+                    .frame(maxWidth: .infinity)
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    ZStack {
+                        Capsule()
+                            .fill(Color.white.opacity(0.14))
+                            .frame(width: w, height: 3)
+                        HStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            Capsule()
+                                .fill(DriveTheme.green)
+                                .frame(width: w * 0.12, height: 4)
+                            Rectangle()
+                                .fill(Color.white)
+                                .frame(width: 1.5, height: 8)
+                            Capsule()
+                                .fill(DriveTheme.blue)
+                                .frame(width: w * 0.22, height: 4)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .frame(width: w, height: geo.size.height)
+                }
+                .frame(height: 9)
+                HStack(spacing: 4) {
+                    previewTile(text: "38 38\n38 38")
+                    previewTile(text: "12° 21°")
+                    previewTile(text: "167k")
+                }
             }
-            DriveHairline()
-            minimalTuningGroup(title: "일반 단속",
-                               diameter: $minimalCameraDiameter,
-                               offsetX: $minimalCameraOffsetX,
-                               offsetY: $minimalCameraOffsetY)
-            DriveHairline()
-            minimalTuningGroup(title: "구간단속",
-                               diameter: $minimalCameraSectionDiameter,
-                               offsetX: $minimalCameraSectionOffsetX,
-                               offsetY: $minimalCameraSectionOffsetY)
-            DriveHairline()
-            minimalTuningGroup(title: "후면단속",
-                               diameter: $minimalCameraBackwardDiameter,
-                               offsetX: $minimalCameraBackwardOffsetX,
-                               offsetY: $minimalCameraBackwardOffsetY)
-            DriveHairline()
-            minimalTuningSlider(title: "이동 속도 (애니메이션 시간)", value: $minimalCameraAnimDuration,
-                                range: 0.20...1.50, step: 0.05, format: "%.2f초")
-            Text("이동 속도는 단속 미리보기를 켜고 껴 보면서 속도가 가운데 ↔ 왼쪽 절반으로 움직이는 시간을 바로 체감해 볼 수 있어요.")
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textTertiary)
-            DriveTextButton(title: "기본값으로 되돌리기", tint: DriveTheme.orange) {
-                minimalCameraDiameter = 94
-                minimalCameraOffsetX = 0
-                minimalCameraOffsetY = 0
-                minimalCameraSectionDiameter = 94
-                minimalCameraSectionOffsetX = 0
-                minimalCameraSectionOffsetY = 0
-                minimalCameraBackwardDiameter = 94
-                minimalCameraBackwardOffsetX = 0
-                minimalCameraBackwardOffsetY = 0
-                minimalCameraAnimDuration = 0.45
-            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
         }
     }
 
-    /// 단속 종류 하나의 크기·가로·세로 슬라이더 묶음.
-    private func minimalTuningGroup(title: String, diameter: Binding<Double>,
-                                    offsetX: Binding<Double>, offsetY: Binding<Double>) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(DriveTheme.textSecondary)
-            minimalTuningSlider(title: "크기 (지름)", value: diameter, range: 40...180)
-            minimalTuningSlider(title: "X 오프셋 (오른쪽 +)", value: offsetX, range: -160...160)
-            minimalTuningSlider(title: "Y 오프셋 (아래 +)", value: offsetY, range: -100...100)
-        }
+    /// 스타일 미리보기 안의 작은 다크 카드 타일.
+    private func previewTile(text: String? = nil) -> some View {
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .fill(DriveTheme.card)
+            .frame(maxWidth: .infinity)
+            .frame(height: text == nil ? 14 : 22)
+            .overlay(
+                Group {
+                    if let text {
+                        Text(text)
+                            .font(.system(size: 6, weight: .semibold))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.6)
+                    } else {
+                        Capsule()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(width: 22, height: 3)
+                    }
+                }
+            )
     }
 
-    private func minimalTuningSlider(title: String, value: Binding<Double>,
-                                     range: ClosedRange<Double>, step: Double = 1,
-                                     format: String = "%.0f pt") -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(DriveTheme.textPrimary)
-                Spacer(minLength: 8)
-                Text(String(format: format, value.wrappedValue))
-                    .font(.system(size: 14, weight: .bold).monospacedDigit())
-                    .foregroundStyle(DriveTheme.blue)
+    // MARK: API · 외부 키 설정
+
+    /// 카카오 REST·네이티브 앱 키와 공공데이터포털 인증키를 한 카드에 모아 평소에는 접어 둔다.
+    /// 접힌 줄의 부제에 연동 상태를 요약해 두고, 펼치면 상태 배지와 입력칸을 보여 준다.
+    private var apiKeySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "API · 외부 키 설정")
+            DriveCard(spacing: 14) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showApiKeys.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: "API · 외부 키 설정",
+                                       subtitle: "카카오 \(kakaoState.text) · 공공데이터포털 \(dataGoKrState.text)",
+                                       isExpanded: showApiKeys)
+                }
+                .buttonStyle(.plain)
+                if showApiKeys {
+                    DriveInfoRow(title: "카카오내비 연동",
+                                 subtitle: model.kakaoNativeKey.isEmpty
+                                    ? "네이티브 앱 키를 넣으면 경로·단속 안내가 켜져요"
+                                    : "네이티브 앱 키 입력됨 · 경로/단속 수신") {
+                        Text(kakaoState.text)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(kakaoState.color)
+                    }
+                    SecureField("Kakao REST API 키", text: $model.kakaoKey)
+                        .autocorrectionDisabled()
+                        .driveField()
+                    Text("목적지 검색·경로 안내에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    SecureField("카카오 네이티브 앱 키 (단속 안내용)", text: $model.kakaoNativeKey)
+                        .autocorrectionDisabled()
+                        .driveField()
+                    Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    DriveHairline()
+                    DriveInfoRow(title: "공공데이터포털 인증키",
+                                 subtitle: dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty
+                                    ? "키를 넣으면 휴게소별 NACS·DC콤보 사용 가능 기수를 보여줘요"
+                                    : "등록됨 · 고속도로 휴게소 충전기 조회") {
+                        Text(dataGoKrState.text)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(dataGoKrState.color)
+                    }
+                    SecureField("공공데이터포털 인증키 (data.go.kr)", text: $dataGoKrKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .driveField()
+                    Text("한국환경공단_전기자동차 충전소 정보(data.go.kr 15076352) 활용 신청 뒤 받은 인증키를 넣으세요. 인코딩·디코딩 키 모두 쓸 수 있고, 키는 이 폰에만 저장됩니다.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                }
             }
-            Slider(value: value, in: range, step: step)
-                .tint(DriveTheme.blue)
         }
     }
 
@@ -306,29 +403,15 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             DriveSectionTitle(text: "네비 · 단속 안내")
             DriveCard(spacing: 14) {
-                DriveInfoRow(title: "카카오내비 연동",
-                             subtitle: model.kakaoNativeKey.isEmpty
-                                ? "네이티브 앱 키를 넣으면 경로·단속 안내가 켜져요"
-                                : "네이티브 앱 키 입력됨 · 경로/단속 수신") {
-                    Text(kakaoState.text)
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(kakaoState.color)
-                }
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showKakaoKeys.toggle() }
-                } label: {
-                    DriveDisclosureRow(title: "카카오 키 입력",
-                                       subtitle: "REST 키 · 네이티브 앱 키",
-                                       isExpanded: showKakaoKeys)
-                }
-                .buttonStyle(.plain)
-                if showKakaoKeys {
-                    kakaoKeyFields
-                }
-                DriveHairline()
+                // 과속 단속 경고 마스터 스위치. 단속 시 화면 빨간 경고와 앱 자체 경고음도 함께 제어한다.
                 DriveToggleRow(title: "과속 단속 경고",
                                subtitle: "고속도로 \(CameraAlertDistance.label(highwayCameraAlertDistance)) · 국도·시내 \(CameraAlertDistance.label(localCameraAlertDistance)) 전부터 안내",
                                isOn: $cameraAlerts)
+                if cameraAlerts {
+                    Text("단속 시 화면 빨간 경고와 앱 자체 경고음이 함께 동작해요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                }
                 DriveHairline()
                 cameraDistanceRow(title: "고속도로 단속 안내 거리",
                                   subtitle: "제한속도 90km/h 이상 · 고속도로·자동차전용도로",
@@ -346,14 +429,18 @@ struct SettingsView: View {
                                 : "꺼져 있으면 카카오 음성 안내를 모두 재생하지 않아요",
                                isOn: $voiceGuide)
                 if voiceGuide {
-                    voiceGuideItems
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { showVoiceGuideItems.toggle() }
+                    } label: {
+                        DriveDisclosureRow(title: showVoiceGuideItems ? "상세 항목 접기" : "상세 항목 보기",
+                                           subtitle: "단속 카메라 · 과속 경고 · 어린이보호구역 등 7개 항목",
+                                           isExpanded: showVoiceGuideItems)
+                    }
+                    .buttonStyle(.plain)
+                    if showVoiceGuideItems {
+                        voiceGuideItems
+                    }
                 }
-                DriveHairline()
-                // 카카오 SDK의 단속 음성·경고 멘트는 위 '음성 안내 멘트' 항목(단속 카메라·과속 경고)이 제어하고,
-                // 이 스위치는 단속 시 속도계 원 안쪽 빨간 경고와 앱 자체 경고음(카카오 미연결 시)을 켜고 끈다.
-                DriveToggleRow(title: "단속 경고음",
-                               subtitle: "단속 시 게이지 원 안쪽 빨간 경고 · 앱 자체 경고음",
-                               isOn: $alertSound)
                 DriveHairline()
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -414,8 +501,9 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 카카오내비처럼 음성 안내를 항목별로 켜고 끈다. 마스터(음성 안내 멘트)가 켜져 있을 때만 보인다.
-    /// 높이제한·중량제한 같은 시설·주의 안내는 기본이 꺼짐이라 주행 중에 뜨지 않는다.
+    /// 카카오내비처럼 음성 안내를 항목별로 켜고 끈다. 마스터(음성 안내 멘트)가 켜져 있고
+    /// '상세 항목 보기'를 펼쳤을 때만 보인다. 높이제한·중량제한 같은 시설·주의 안내는
+    /// 기본이 꺼짐이라 주행 중에 뜨지 않는다.
     private var voiceGuideItems: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("안내 항목")
@@ -455,61 +543,13 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var kakaoKeyFields: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SecureField("Kakao REST API 키", text: $model.kakaoKey)
-                .autocorrectionDisabled()
-                .driveField()
-            Text("목적지 검색·경로 안내에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textSecondary)
-            SecureField("카카오 네이티브 앱 키 (단속 안내용)", text: $model.kakaoNativeKey)
-                .autocorrectionDisabled()
-                .driveField()
-            Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textSecondary)
-        }
-        .padding(.top, 4)
-    }
-
-    // MARK: 휴게소 충전기
-
-    /// 경로상 휴게소의 NACS·DC콤보 기수를 보려면 공공데이터포털 인증키가 필요하다.
-    /// 키가 없으면 주행 화면에는 커넥터 종류 아이콘만 보인다.
-    private var restChargerSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DriveSectionTitle(text: "휴게소 충전기")
-            DriveCard(spacing: 12) {
-                DriveInfoRow(title: "공공데이터포털 인증키",
-                             subtitle: dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty
-                                ? "키를 넣으면 휴게소별 NACS·DC콤보 사용 가능 기수를 보여줘요"
-                                : "등록됨 · 고속도로 휴게소 충전기 조회") {
-                    Text(dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty ? "키 필요" : "연동됨")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty
-                                         ? DriveTheme.orange : DriveTheme.green)
-                }
-                SecureField("공공데이터포털 인증키 (data.go.kr)", text: $dataGoKrKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .driveField()
-                Text("한국환경공단_전기자동차 충전소 정보(data.go.kr 15076352) 활용 신청 뒤 받은 인증키를 넣으세요. 인코딩·디코딩 키 모두 쓸 수 있고, 키는 이 폰에만 저장됩니다.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DriveTheme.textSecondary)
-            }
-        }
-    }
-
     // MARK: 플로팅 팝업
 
     private var floatingSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             DriveSectionTitle(text: "플로팅 팝업")
             DriveCard(spacing: 10) {
-                DriveToggleRow(title: "다른 앱 위에 PiP 표시",
-                               subtitle: "속도 크게 + 단속 아이콘 옆 (A 미니멀)",
-                               isOn: pipBinding)
+                DriveToggleRow(title: "다른 앱 위에 PiP 표시", isOn: pipBinding)
                 Text("상태: \(pip.statusText)")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(DriveTheme.textPrimary)
@@ -517,36 +557,18 @@ struct SettingsView: View {
                     pip.showNow()
                 }
                 .font(.system(size: 15, weight: .bold))
-                Text("켜 둔 상태에서 주행 중(D·R) 홈·다른 앱으로 나가면 자동으로 떠요. P단으로 주차하거나 기록을 멈추면 자동으로 내려가요. '지금 표시해 보기'는 주차 중에도 테스트할 수 있어요. 재생 중인 음악은 줄지 않고 그대로 나와요. PiP 창의 X로 닫을 수 있고, 앱을 강제 종료하면 사라져요. 안 뜨면 아이폰 설정 > 일반 > 화면 속 화면에서 자동 시작이 켜져 있는지 확인해 주세요.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DriveTheme.textTertiary)
-                #if canImport(ActivityKit)
-                DriveHairline()
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("잠금화면 표시")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(DriveTheme.textPrimary)
-                        Text("라이브 액티비티 폴백")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DriveTheme.textSecondary)
-                    }
-                    Spacer(minLength: 8)
-                    DriveBadge(text: "라이브 액티비티", background: DriveTheme.cardRaised,
-                               foreground: DriveTheme.textSecondary)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showPipHelp.toggle() }
+                } label: {
+                    DriveDisclosureRow(title: showPipHelp ? "설명 접기" : "설명 보기",
+                                       isExpanded: showPipHelp)
                 }
-                Text("상태: \(liveActivity.statusText)")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(DriveTheme.textPrimary)
-                Button("지금 표시해 보기") {
-                    liveActivity.start(destination: "표시 테스트", sample: model.lastSample,
-                                       reason: "설정 테스트")
+                .buttonStyle(.plain)
+                if showPipHelp {
+                    Text("켜 둔 상태에서 주행 중(D·R) 홈·다른 앱으로 나가면 자동으로 떠요. P단으로 주차하거나 기록을 멈추면 자동으로 내려가요. '지금 표시해 보기'는 주차 중에도 테스트할 수 있어요. 재생 중인 음악은 줄지 않고 그대로 나와요. PiP 창의 X로 닫을 수 있고, 앱을 강제 종료하면 사라져요. 안 뜨면 아이폰 설정 > 일반 > 화면 속 화면에서 자동 시작이 켜져 있는지 확인해 주세요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
                 }
-                .font(.system(size: 15, weight: .bold))
-                Text("목적지를 보내거나 주행을 시작하면 잠금화면·다이내믹 아일랜드에 속도, 기어, 배터리, 목적지 안내와 단속 경고가 떠요. 안 뜨면 위 상태와 아이폰 설정 > 드라이브로그 > 실시간 현황 허용을 확인해 주세요. P로 5분 이상 주차하면 종료돼요.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(DriveTheme.textTertiary)
-                #endif
             }
         }
     }
@@ -638,6 +660,13 @@ struct SettingsView: View {
 
     private var kakaoState: (text: String, color: Color) {
         if model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty {
+            return ("키 필요", DriveTheme.orange)
+        }
+        return ("연동됨", DriveTheme.green)
+    }
+
+    private var dataGoKrState: (text: String, color: Color) {
+        if dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty {
             return ("키 필요", DriveTheme.orange)
         }
         return ("연동됨", DriveTheme.green)

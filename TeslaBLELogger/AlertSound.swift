@@ -144,8 +144,9 @@ final class AlertSound {
     private func beep(frequency: Double, count: Int, duration: Double, gap: Double) {
         // 통화 중에는 내비 음성 안내를 울리지 않는다.
         guard !CallState.isOnCall else { return }
-        // 설정에서 단속 경고음을 끄면(또는 단속 경고 자체를 끄면) 비프를 울리지 않는다.
-        guard DriveSettings.alertSound, DriveSettings.cameraAlerts else { return }
+        // 과속 단속 경고(마스터)가 꺼져 있으면 비프를 울리지 않는다.
+        // (0.7.69부터 단속 경고음은 과속 단속 경고에 통합됐다)
+        guard DriveSettings.cameraAlerts else { return }
         guard prepareEngine(), let buffer = makeBuffer(frequency: frequency, count: count,
                                                        duration: duration, gap: gap) else { return }
         player.scheduleBuffer(buffer, at: nil, options: [])
