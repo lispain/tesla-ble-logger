@@ -495,18 +495,40 @@ struct DashboardView: View {
     /// 내비 모드 화면(지도 + HUD + 하단 콤팩트 바). 상단 상태줄은 계기판과 같은 것을 쓴다.
     private var naviModeContent: some View {
         let sample = model.lastSample
-        let guide = routeGuide.guide
         let destination = latestDestination()
+        // 도착 래치·접힘·안내 종료 상태에서는 내비 모드도 목적지를 비운다.
+        // 예전에는 이 검사가 없어, 집 도착 뒤에도 차가 들고 있던 옛 경유지나
+        // 최신 전송 기록이 하단에 '경로 안내 대기 중'으로 계속 떴다.
+        let guidanceSuppressed = destination.map {
+            guidanceArrivedGroupId == $0.groupId.uuidString
+                || guidanceHeldGroupId == $0.groupId.uuidString
+                || guidanceEndedGroupId == $0.groupId.uuidString
+        } ?? false
+        let guide = guidanceSuppressed ? nil : routeGuide.guide
+        let naviDestinationName: String = {
+            if guidanceSuppressed { return "" }
+            if let guide { return guide.destinationName }
+            // 차가 옛 목적지(경유지 등)를 들고 있으면 그 이름을 띄우지 않고
+            // 앱 최신 전송 목적지를 보여 준다(계기판 카드와 같은 규칙).
+            if let carDestination = sample?.routeDestination,
+               !carDestination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if let destination,
+                   !destinationMatches(car: carDestination, record: destination) {
+                    return destination.placeName
+                }
+                return carDestination
+            }
+            return destination?.placeName ?? ""
+        }()
         return VStack(spacing: 8) {
             statusLine
                 .padding(.horizontal, 18)
                 .padding(.top, 6)
             NaviModeView(
                 guide: guide,
-                destinationName: guide?.destinationName
-                    ?? (sample?.routeDestination ?? destination?.placeName ?? ""),
-                destinationLatitude: destination?.latitude,
-                destinationLongitude: destination?.longitude,
+                destinationName: naviDestinationName,
+                destinationLatitude: guidanceSuppressed ? nil : destination?.latitude,
+                destinationLongitude: guidanceSuppressed ? nil : destination?.longitude,
                 currentLatitude: model.lastPhoneLocation?.coordinate.latitude ?? sample?.latitude,
                 currentLongitude: model.lastPhoneLocation?.coordinate.longitude ?? sample?.longitude,
                 currentTimestamp: model.lastPhoneLocation?.timestamp.timeIntervalSince1970,
@@ -536,6 +558,8 @@ struct DashboardView: View {
     /// 내비 모드의 '안내 종료'. 앱 경로 안내와 잠금화면 안내를 함께 끝내고,
     /// 차에 같은 목적지가 살아 있어도 새 목적지를 보낼 때까지 다시 이어서 안내하지 않는다.
     private func endGuidance() {
+        // 안내를 끝냈으면 저장된 경유 경로도 지워 재실행 때 되살아나지 않게 한다.
+        model.clearPersistedRouteState(reason: "안내 종료")
         if let destination = latestDestination() {
             guidanceEndedGroupId = destination.groupId.uuidString
             holdGuidance(destination, reason: "안내 종료")
@@ -1513,6 +1537,11 @@ struct DashboardView: View {
     /// 도착 확정 래치. 같은 전송 그룹은 새 목적지를 보낼 때까지 안내·카드를 되살리지 않는다.
     private func latchArrival(_ destination: SendRecord, reason: String) {
         guidanceArrivedGroupId = destination.groupId.uuidString
+        // 최종 목적지 도착이면 저장된 경유 경로까지 지운다.
+        // 경유지 도착 래치에서는 다음 목적지 자동 전환이 이어져야 하므로 지우지 않는다.
+        if destination.stopIndex >= destination.stopCount - 1 {
+            model.clearPersistedRouteState(reason: reason)
+        }
         holdGuidance(destination, reason: reason)
     }
 

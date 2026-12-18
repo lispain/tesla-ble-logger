@@ -106,6 +106,19 @@ final class AppModel: ObservableObject {
               let state = try? JSONDecoder().decode(PersistedRoute.self, from: data),
               !state.stops.isEmpty, state.index < state.stops.count,
               Date().timeIntervalSince(state.savedAt) < 24 * 3600 else { return }
+        // 도착 확정·안내 종료된 그룹의 저장 경로는 복원하지 않는다.
+        // (집 도착 뒤 앱을 다시 열면 옛 경유지가 안내 대기 중으로 되살아나던 문제)
+        // 단, 경유지 도착 래치만으로는 최종 목적지 자동 전환을 막지 않도록
+        // 마지막 정차지인 경우에만 버린다. 안내 종료는 사용자가 끝낸 것이라 무조건 버린다.
+        let defaults = UserDefaults.standard
+        let arrivedGroup = defaults.string(forKey: "guidanceArrivedGroupId") ?? ""
+        let endedGroup = defaults.string(forKey: "guidanceEndedGroupId") ?? ""
+        if endedGroup == state.groupId.uuidString
+            || (arrivedGroup == state.groupId.uuidString && state.index >= state.stops.count - 1) {
+            defaults.removeObject(forKey: Self.routeStateKey)
+            appendLog("진단: 도착·종료된 저장 경유 경로 버림")
+            return
+        }
         routeStops = state.stops
         routeIndex = state.index
         routePurpose = state.purpose
@@ -536,6 +549,23 @@ final class AppModel: ObservableObject {
         routeCurrentSent = false
         saveRouteState()
         sendCurrentStop()
+    }
+
+    /// 도착 확정·안내 종료 때 저장된 경유 경로까지 지운다.
+    /// 메모리 상태만 접으면 앱 재실행 때 restoreRouteState가 옛 경유지를 되살린다.
+    func clearPersistedRouteState(reason: String) {
+        let hadRoute = !routeStops.isEmpty
+            || UserDefaults.standard.data(forKey: Self.routeStateKey) != nil
+        routeGeneration += 1
+        routeStops = []
+        routeIndex = 0
+        routeCurrentSent = false
+        lastRouteSendAttemptAt = nil
+        activeRouteText = ""
+        saveRouteState()
+        if hadRoute {
+            appendLog("진단: 저장된 경유 경로 삭제 · \(reason)")
+        }
     }
 
     func cancelRoute() {
