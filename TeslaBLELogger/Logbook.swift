@@ -941,7 +941,9 @@ struct LogbookView: View {
     @State private var editingDayLog: DayLog?
     @State private var showDriveGuide = false
     @State private var driveClientId = ""
-    @State private var showDayLogs = true
+    /// 주행기록·차계부 섹션 접기/펴기. 화면에 들어오면 둘 다 접힌 상태로 시작한다.
+    @State private var tripsExpanded = false
+    @State private var logbookExpanded = false
 
     private struct LegDay: Identifiable {
         var id: String { dateKey }
@@ -979,6 +981,7 @@ struct LogbookView: View {
                     recordSection
                     logbookSection
                     statusMessage
+                    driveSyncCard
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
@@ -1072,41 +1075,78 @@ struct LogbookView: View {
 
     private var recordSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("주행기록", subtitle: "업무·개인 구분 없이 기록한 모든 구간")
-            HStack(spacing: 8) {
-                DriveStatTile(value: "\(monthLegs.count)건", label: "전체 구간")
-                DriveStatTile(value: String(format: "%.1f km", totalKm), label: "총 주행거리")
-                DriveStatTile(value: "\(driveDays)일", label: "운행 일수")
+            collapsibleSectionHeader(
+                "주행기록",
+                subtitle: "업무·개인 구분 없이 기록한 모든 구간",
+                summary: "\(monthLegs.count)건 · \(String(format: "%.1f km", totalKm)) · \(driveDays)일",
+                isExpanded: tripsExpanded
+            ) {
+                withAnimation(.easeInOut(duration: 0.2)) { tripsExpanded.toggle() }
             }
-            legList
-            recordFileCard
+            if tripsExpanded {
+                HStack(spacing: 8) {
+                    DriveStatTile(value: "\(monthLegs.count)건", label: "전체 구간")
+                    DriveStatTile(value: String(format: "%.1f km", totalKm), label: "총 주행거리")
+                    DriveStatTile(value: "\(driveDays)일", label: "운행 일수")
+                }
+                legList
+            }
         }
     }
 
     private var logbookSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionHeader("차계부", subtitle: "업무용 구간만 거래처·거리로 정리")
-            HStack(spacing: 8) {
-                DriveStatTile(value: String(format: "%.1f km", businessKm), label: "업무 거리")
-                DriveStatTile(value: "\(businessLegs.count)건", label: "업무 구간")
-                DriveStatTile(value: "\(monthDayLogs.count)일", label: "외근 기록")
+            collapsibleSectionHeader(
+                "차계부 · 외근 기록",
+                subtitle: "업무용 구간만 거래처·거리로 정리",
+                summary: "업무 \(businessLegs.count)건 · \(String(format: "%.1f km", businessKm)) · 외근 \(monthDayLogs.count)일",
+                isExpanded: logbookExpanded
+            ) {
+                withAnimation(.easeInOut(duration: 0.2)) { logbookExpanded.toggle() }
             }
-            dayLogCard
-            excelCard
+            if logbookExpanded {
+                HStack(spacing: 8) {
+                    DriveStatTile(value: String(format: "%.1f km", businessKm), label: "업무 거리")
+                    DriveStatTile(value: "\(businessLegs.count)건", label: "업무 구간")
+                    DriveStatTile(value: "\(monthDayLogs.count)일", label: "외근 기록")
+                }
+                dayLogCard
+                excelCard
+            }
         }
     }
 
-    private func sectionHeader(_ title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 18, weight: .heavy))
-                .foregroundStyle(DriveTheme.textPrimary)
-            Text(subtitle)
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textSecondary)
+    /// 접고 펼 수 있는 섹션 머리말. 접혀 있을 때는 건수·요약을 보여 주고, 탭하면 펼쳐진다.
+    private func collapsibleSectionHeader(_ title: String, subtitle: String,
+                                          summary: String, isExpanded: Bool,
+                                          onToggle: @escaping () -> Void) -> some View {
+        Button(action: onToggle) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 18, weight: .heavy))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                    Text(isExpanded ? subtitle : summary)
+                        .font(.system(size: isExpanded ? 12 : 13,
+                                      weight: isExpanded ? .regular : .semibold))
+                        .foregroundStyle(isExpanded ? DriveTheme.textSecondary : DriveTheme.blue)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                    .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                    .frame(width: 32, height: 32)
+                    .background(DriveTheme.card)
+                    .clipShape(Circle())
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 6)
+        .buttonStyle(.plain)
     }
 
     // MARK: 날짜별 주행 구간
@@ -1669,63 +1709,62 @@ struct LogbookView: View {
 
     private var dayLogCard: some View {
         DriveCard(spacing: 10) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) { showDayLogs.toggle() }
-            } label: {
-                DriveDisclosureRow(title: "외근 기록",
-                                   subtitle: "엑셀에 들어가는 업무용 날짜별 정리",
-                                   isExpanded: showDayLogs)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("외근 기록")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Text("엑셀에 들어가는 업무용 날짜별 정리 · \(monthDayLogs.count)일")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
             }
-            .buttonStyle(.plain)
-            if showDayLogs {
-                if monthDayLogs.isEmpty {
-                    Text("아직 외근 기록이 없어요. 업무용 구간에 거래처를 지정하면 자동으로 만들어져요.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(DriveTheme.textTertiary)
-                }
-                ForEach(monthDayLogs) { dayLog in
-                    VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(dayLogTitle(dayLog))
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundStyle(DriveTheme.textPrimary)
-                            Text(dayLog.routeText)
-                                .font(.system(size: 14))
-                                .foregroundStyle(DriveTheme.textPrimary)
-                                .lineLimit(2)
-                            Text(dayLogDetail(dayLog))
-                                .font(.system(size: 12))
-                                .foregroundStyle(DriveTheme.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if monthDayLogs.isEmpty {
+                Text("아직 외근 기록이 없어요. 업무용 구간에 거래처를 지정하면 자동으로 만들어져요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+            }
+            ForEach(monthDayLogs) { dayLog in
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(dayLogTitle(dayLog))
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                        Text(dayLog.routeText)
+                            .font(.system(size: 14))
+                            .foregroundStyle(DriveTheme.textPrimary)
+                            .lineLimit(2)
+                        Text(dayLogDetail(dayLog))
+                            .font(.system(size: 12))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                    }
+                    HStack(spacing: 8) {
+                        dayLogActionButton("수정", color: DriveTheme.blue) {
+                            editingDayLog = dayLog
                         }
-                        HStack(spacing: 8) {
-                            dayLogActionButton("수정", color: DriveTheme.blue) {
-                                editingDayLog = dayLog
-                            }
-                            dayLogActionButton(dayLog.confirmed ? "확정됨" : "확정",
-                                               color: dayLog.confirmed ? DriveTheme.green : DriveTheme.textPrimary) {
-                                var edited = dayLog
-                                edited.confirmed.toggle()
-                                store.saveDayLog(edited)
-                            }
-                            dayLogActionButton("삭제", color: DriveTheme.red) {
-                                store.deleteDayLog(id: dayLog.id)
-                            }
+                        dayLogActionButton(dayLog.confirmed ? "확정됨" : "확정",
+                                           color: dayLog.confirmed ? DriveTheme.green : DriveTheme.textPrimary) {
+                            var edited = dayLog
+                            edited.confirmed.toggle()
+                            store.saveDayLog(edited)
+                        }
+                        dayLogActionButton("삭제", color: DriveTheme.red) {
+                            store.deleteDayLog(id: dayLog.id)
                         }
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DriveTheme.cardRaised)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(DriveTheme.stroke, lineWidth: 1)
-                    )
                 }
-                DriveTextButton(title: "외근 기록 직접 추가") {
-                    editingDayLog = DayLog(dateKey: LogbookStore.dateKey(for: Date()),
-                                           departure: "집:방화동", clients: [""],
-                                           clientKm: nil, destName: "", destKm: nil)
-                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DriveTheme.cardRaised)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(DriveTheme.stroke, lineWidth: 1)
+                )
+            }
+            DriveTextButton(title: "외근 기록 직접 추가") {
+                editingDayLog = DayLog(dateKey: LogbookStore.dateKey(for: Date()),
+                                       departure: "집:방화동", clients: [""],
+                                       clientKm: nil, destName: "", destKm: nil)
             }
         }
     }
@@ -1761,9 +1800,9 @@ struct LogbookView: View {
         return parts.joined(separator: " · ")
     }
 
-    // MARK: 주행기록 파일 (월별 CSV)
+    // MARK: 구글 드라이브 연결 (화면 최하단)
 
-    private var recordFileCard: some View {
+    private var driveSyncCard: some View {
         DriveCard(spacing: 8) {
             driveBlock
         }
