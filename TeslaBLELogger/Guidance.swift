@@ -295,14 +295,33 @@ struct RouteGuide {
 
     /// 파란 박스를 펼쳤을 때 보여 줄 분기점 + 휴게소 통합 목록 (가까운 순).
     var timeline: [RouteTimelineItem] {
-        var items: [RouteTimelineItem] = upcomingSteps.map { step in
-            let guidance = step.guidance.trimmingCharacters(in: .whitespacesAndNewlines)
+        // restAreas에 이미 들어 있는 휴게소와 같은 휴게소를 가리키는 안내 지점은
+        // 분기점 카드로 중복 표시하지 않고 녹색 휴게소 카드 하나로 합친다.
+        func isRestStepDuplicate(_ step: RouteStep) -> Bool {
             let name = step.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return RouteTimelineItem(id: "step-\(step.id)", kind: .junction,
-                                     title: name.isEmpty ? guidance : name,
-                                     subtitle: name.isEmpty ? "" : guidance,
-                                     distanceM: step.distanceM, restArea: nil)
+            let guidance = step.guidance.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = name.isEmpty ? guidance : name
+            let stepBase = HighwayRestService.baseName(label)
+            let stepHasRest = (name + " " + guidance).contains("휴게소")
+            return restAreas.contains { area in
+                if !stepBase.isEmpty, HighwayRestService.baseName(area.name) == stepBase {
+                    return true
+                }
+                return stepHasRest && area.name.contains("휴게소")
+                    && abs(area.distanceM - step.distanceM) <= 1500
+            }
         }
+        var items: [RouteTimelineItem] = upcomingSteps
+            .filter { !isRestStepDuplicate($0) }
+            .map { step in
+                let guidance = step.guidance.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = step.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return RouteTimelineItem(id: "step-\(step.id)", kind: .junction,
+                                         title: name.isEmpty ? guidance : name,
+                                         subtitle: name.isEmpty ? "" : guidance,
+                                         distanceM: step.distanceM, restArea: nil,
+                                         guideType: step.guideType)
+            }
         for area in restAreas {
             items.append(RouteTimelineItem(id: "rest-\(area.id)", kind: .restArea,
                                            title: area.name, subtitle: area.subtitle,
@@ -352,6 +371,8 @@ extension RouteGuide {
         // "11시"가 "1시"를 포함하므로 10·11시를 먼저 본다.
         if guidance.contains("10시") || guidance.contains("11시")
             || guidance.contains("왼쪽 방향") || guidance.contains("좌측") { return "arrow.up.left" }
+        // "12시"가 "2시"를 포함하므로 1·2시보다 먼저 본다. 정면 직진이다.
+        if guidance.contains("12시") { return "arrow.up" }
         if guidance.contains("1시") || guidance.contains("2시")
             || guidance.contains("오른쪽 방향") || guidance.contains("우측")
             || guidance.contains("출구") || guidance.contains("진출") { return "arrow.up.right" }

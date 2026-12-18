@@ -126,6 +126,8 @@ struct RouteTimelineItem: Identifiable {
     var subtitle: String
     var distanceM: Double
     var restArea: RouteRestArea?
+    /// 분기점 카드 화살표에 쓸 카카오 길찾기 guides[].type 코드. 휴게소 카드는 nil.
+    var guideType: Int? = nil
 }
 
 // MARK: 커넥터 타입 코드 (한국환경공단 안내 기준)
@@ -434,8 +436,9 @@ final class HighwayRestService {
             // 앱 경로의 도로명과 휴게소 노선이 맞아야 한다. 노선을 못 맞추면 숨긴다.
             guard Self.routeMatches(segments: roadSegments, alongM: projection.alongM,
                                     routeName: area.routeName) else { continue }
-            let guide = guideKeys.contains("\(Self.baseName(area.name))|\(area.directionName)")
             let side = Self.signedOffsetM(polyline: polyline, lat: area.latitude, lon: area.longitude)
+            let guide = Self.guideIncludes(guideKeys: guideKeys, areaName: area.name,
+                                           directionName: area.directionName, side: side)
             let bothWays = area.upDown.contains("양") || area.directionName == "양방향"
             if bothWays {
                 // 양방향 통합형은 안내 문구나 경유지 진입 확인이 있어야 보여 준다.
@@ -495,9 +498,14 @@ final class HighwayRestService {
             let keep: Bool
             switch check {
             case .ok:
-                keep = candidate.guide || sideClear || bothWays
+                // 경유지 경로로 정방향 진입이 확인됐거나(또는 확실해서 대조를 생략했거나) 통과.
+                keep = true
             case .bad:
-                keep = false
+                // 도심 인접 휴게소는 대표 좌표가 일반도로와 가까워 경유지 대조가 우회로
+                // 오판할 수 있다. 카카오 안내 문구가 이 휴게소를 정방향 통과 지점으로
+                // 포함하고, 진행 방향 오른쪽에 있는 단방향 휴게소는 유지한다.
+                // 반대편(side > 20) 후보와 양방향 통합형은 기존대로 엄격히 거른다.
+                keep = candidate.guide && candidate.side < -10 && !bothWays
             case .inconclusive:
                 keep = candidate.guide || (sideClear && !bothWays)
             }
@@ -539,12 +547,28 @@ final class HighwayRestService {
     }
 
     /// 노선·방면·우측통행 판정만으로 정방향이 확실하면 false다.
-    /// 양방향이거나, 좌우가 애매한 후보(-40m 이상)이거나, 안내 문구는 정방향인데
+    /// 카카오 안내 문구가 정방향 통과 지점으로 포함하고 진행 방향 오른쪽·중앙(side <= 20)이면
+    /// 양방향 통합형이라도 경유지 대조 없이 신뢰한다. 양방향이거나(안내 문구가 없을 때),
+    /// 안내 문구가 없는데 좌우가 애매한 후보(side >= -20)이거나, 안내 문구가 정방향인데
     /// 진행 방향 왼쪽(20m 초과)인 예외만 카카오 경유지로 대조한다.
     nonisolated private static func needsEntryCheck(side: Double, guide: Bool, bothWays: Bool) -> Bool {
+        if guide && side <= 20 { return false }
         if bothWays { return true }
         if guide { return side > 20 }
-        return side >= -40
+        return side >= -20
+    }
+
+    /// 카카오 길찾기 안내 지점에 이 휴게소가 포함되는지.
+    /// 안내 지점 이름에 방면이 적혀 있으면(예: "기흥휴게소(부산방향)") 방면까지 맞아야 한다.
+    /// 방면이 없는 이름(예: "기흥휴게소")은 진행 방향 오른쪽·중앙(side <= 20)에 있는
+    /// 휴게소일 때만 정방향 통과 지점으로 본다(왼쪽은 반대 방면일 수 있어 제외).
+    nonisolated private static func guideIncludes(guideKeys: Set<String>, areaName: String,
+                                                  directionName: String, side: Double) -> Bool {
+        let base = baseName(areaName)
+        guard !base.isEmpty else { return false }
+        if guideKeys.contains("\(base)|\(directionName)") { return true }
+        guard side <= 20 else { return false }
+        return guideKeys.contains("\(base)|")
     }
 
     /// 경로 진행 방향 기준 부호 있는 거리. 오른쪽이면 음수, 왼쪽이면 양수.
@@ -1196,7 +1220,7 @@ final class HighwayRestService {
     }
 
     /// "입장휴게소(서울방향)" → "입장"
-    nonisolated private static func baseName(_ name: String) -> String {
+    nonisolated static func baseName(_ name: String) -> String {
         var text = name
         if let open = text.firstIndex(of: "(") {
             text = String(text[text.startIndex..<open])

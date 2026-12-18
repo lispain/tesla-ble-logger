@@ -1019,7 +1019,7 @@ struct DashboardView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(Color.white.opacity(0.07))
-                        Image(systemName: RouteGuide.symbolName(type: nil, guidance: item.title + " " + item.subtitle))
+                        Image(systemName: RouteGuide.symbolName(type: item.guideType, guidance: item.subtitle.isEmpty ? item.title : item.subtitle))
                             .font(.system(size: 26, weight: .bold))
                             .foregroundStyle(DriveTheme.textSecondary)
                     }
