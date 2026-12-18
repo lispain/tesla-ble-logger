@@ -96,11 +96,23 @@ final class ActiveRouteSafetyFilter {
     }
 }
 
+/// KNSDK 경로 주행(KNTrip) 모드로 안내할 목적지.
+struct KakaoTripDestination: Equatable {
+    var name: String
+    var latitude: Double
+    var longitude: Double
+    /// 목적지 동일 판단 키(소수점 5자리 ≈ 1m).
+    var key: String { String(format: "%.5f,%.5f", latitude, longitude) }
+}
+
 // MARK: - 카카오내비 KNSDK 안전운행 안내
 //
-// 카카오내비 길찾기 SDK(KNSDK-UI, SPM https://github.com/kakaomob/KNSDK-UI.git)의
-// 안전운행 모드를 쓴다. 목적지 없이 startWithTrip(nil)로 시작하면 현재 위치 기준
-// 단속카메라·구간단속·제한속도 정보가 safetyGuideDelegate로 전달된다.
+// 카카오내비 길찾기 SDK(KNSDK-UI, SPM https://github.com/kakaomob/KNSDK-UI.git)로
+// 단속카메라·구간단속·제한속도 안내를 받는다.
+// - 목적지가 있으면: 같은 목적지로 KNTrip을 만들어 start(with: trip) 경로 주행 모드를 쓴다.
+//   그러면 KNSDK가 실제 주행 경로 위의 단속·안전 정보만 안내한다.
+// - 목적지가 없거나 KNTrip 생성에 실패하면: start(with: nil) 목적지 없는 안전운행 모드로
+//   돌고, ActiveRouteSafetyFilter 경로선 필터가 안전장치로 빠지는 길 카메라를 거른다.
 // 초기화에는 REST API 키가 아니라 같은 카카오 앱의 "네이티브 앱 키"가 필요하고,
 // 카카오디벨로퍼스에 iOS 번들 ID(com.lispain.teslablelogger) 등록이 필요하다.
 // 안내 세션 시작마다 /safety 사용량이 1건 차감되므로 시작/중지를 반복하지 않는다.
@@ -111,7 +123,7 @@ import KNSDK
 @MainActor
 final class KakaoSafetyService: NSObject, ObservableObject,
     KNGuidance_SafetyGuideDelegate, KNGuidance_LocationGuideDelegate,
-    KNGuidance_VoiceGuideDelegate {
+    KNGuidance_VoiceGuideDelegate, KNGuidance_RouteGuideDelegate {
     /// PiP 타이머·AppModel이 대시보드 뷰 없이 직접 읽고 구동할 수 있게 공유한다.
     static let shared = KakaoSafetyService()
     @Published var alert: CameraAlert?
@@ -135,6 +147,21 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     private var lastSectionLimitKmh: Int?
     /// 구간단속 진행 중 여부. 구간 안내 객체(KNSafety_Section)가 들어오면 켜고 구간이 끝나면 끈다.
     private var sectionActive = false
+    /// KNTrip 경로 주행 모드로 안내할 목적지. nil이면 안전운행 모드다.
+    private var tripDestination: KakaoTripDestination?
+    /// 지금 KNSDK가 경로 주행(KNTrip) 모드로 안내 중인 목적지 키.
+    private var tripKeyActive: String?
+    /// makeTrip 요청 중인 목적지 키(중복 요청 방지).
+    private var tripMakingKey: String?
+    /// 마지막 makeTrip 시도 목적지 키와 시각(같은 목적지 실패 시 재시도 간격 제한).
+    private var tripLastAttemptKey: String?
+    private var tripLastAttemptAt = Date.distantPast
+    /// makeTrip 응답 세대. 목적지 변경·안전운행 복귀 때 올라가 늦은 응답을 버린다.
+    private var tripGeneration = 0
+    /// KNSDK 안내가 한 번이라도 시작됐는지(초기 makeTrip 실패 시 안전운행 시작 판단).
+    private var guidanceActive = false
+    /// 같은 목적지 makeTrip 실패 시 재시도 간격(초).
+    private static let tripRetryInterval: TimeInterval = 15
 
     /// 네이티브 앱 키가 있으면 SDK 초기화 후 안전운행 모드를 시작한다.
     /// 이미 실행 중이면 아무것도 하지 않는다(세션 재시작 시 사용량 추가 차감 방지).
@@ -176,6 +203,10 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         lastSectionLimitKmh = nil
         guideSafeties = []
         aroundSafeties = []
+        tripGeneration += 1
+        tripKeyActive = nil
+        tripMakingKey = nil
+        guidanceActive = false
         ActiveRouteSafetyFilter.shared.setHasActiveAlert(false)
     }
 
@@ -189,16 +220,138 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         guidance.safetyGuideDelegate = self
         guidance.locationGuideDelegate = self
         guidance.voiceGuideDelegate = self
+        guidance.routeGuideDelegate = self
         // 경로(방향) 안내 음성은 최소 빈도로, 단속·안전운행 안내는 전부 유지한다.
         // (Rare를 안전운행에도 걸면 단속 안내 지점이 줄어들므로 방향에만 건다)
         guidance.directionFreqModeNormalWay = .rare
         // 안전운행 빈도는 .often — 원거리(.far, 약 1.1km) 반복 멘트를 줄이고
         // 중거리(550m)·안내지점(0m) 위주로만 안내한다.
         guidance.safetyFreqModeNormalWay = .often
-        // 목적지 없는 안전운행 모드
-        guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
-        statusText = "카카오 단속 안내 중"
         isGuiding = true
+        tripKeyActive = nil
+        tripMakingKey = nil
+        tripLastAttemptKey = nil
+        tripLastAttemptAt = .distantPast
+        guidanceActive = false
+        // 목적지가 있으면 같은 목적지로 KNTrip을 만들어 경로 주행 모드로 시작한다.
+        // 목적지가 없거나 출발 위치가 아직 없으면 목적지 없는 안전운행 모드로 시작한다
+        // (위치가 생기면 syncTripMode가 경로 주행 모드로 다시 전환한다).
+        if let destination = tripDestination, startTrip(to: destination) {
+            return
+        }
+        startSafetyMode()
+    }
+
+    // MARK: 목적지 경로 주행(KNTrip) 모드
+
+    /// 앱이 안내 중인 실제 목적지를 넘긴다. KNSDK가 목적지 없는 안전운행 모드 대신
+    /// 같은 목적지로 만든 KNTrip 경로를 따라 단속·안전 정보를 주도록 전환한다.
+    func setTripDestination(name: String, latitude: Double, longitude: Double) {
+        let destination = KakaoTripDestination(name: name, latitude: latitude, longitude: longitude)
+        tripDestination = destination
+        syncTripMode()
+    }
+
+    /// 목적지 안내가 끝나면(도착·취소·경로 없음) 안전운행 모드로 복귀한다.
+    func clearTripDestination() {
+        guard tripDestination != nil else { return }
+        tripDestination = nil
+        syncTripMode()
+    }
+
+    /// 현재 목적지(tripDestination)와 KNSDK 안내 모드를 맞춘다.
+    /// - 목적지가 있으면: KNTrip을 만들어 경로 주행 모드(start(with: trip))로 전환
+    /// - 목적지가 없어지면: 즉시 안전운행 모드(start(with: nil))로 복귀
+    /// - makeTrip 실패·위치 없음: 안전운행 모드를 유지(경로선 필터가 안전장치로 동작)
+    private func syncTripMode() {
+        guard isGuiding, let guidance = KNSDK.sharedInstance()?.sharedGuidance() else { return }
+        guard let destination = tripDestination else {
+            tripGeneration += 1
+            tripMakingKey = nil
+            guard tripKeyActive != nil else { return }
+            // 목적지가 없어지거나 도착·경로 취소됨 → 즉시 안전운행 모드로 복귀한다.
+            tripKeyActive = nil
+            guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
+            guidanceActive = true
+            statusText = "카카오 단속 안내 중"
+            onLog?("진단: 카카오 안내 목적지 없음 → 안전운행 모드")
+            return
+        }
+        if tripKeyActive == destination.key || tripMakingKey == destination.key { return }
+        // 같은 목적지로 방금 실패했으면 잠시 뒤에 다시 시도한다(매 표본 재요청 방지).
+        if tripLastAttemptKey == destination.key,
+           Date().timeIntervalSince(tripLastAttemptAt) < Self.tripRetryInterval { return }
+        startTrip(to: destination)
+    }
+
+    /// KNTrip 경로 주행 모드 시작을 요청한다. 출발지 좌표가 없으면 false.
+    @discardableResult
+    private func startTrip(to destination: KakaoTripDestination) -> Bool {
+        guard let sdk = KNSDK.sharedInstance(), let startKatec = currentStartKatec(sdk) else {
+            return false
+        }
+        let goalKatec = sdk.convertWGS84ToKATEC(withLongitude: destination.longitude,
+                                               latitude: destination.latitude)
+        let start = KNPOI(name: "현재 위치", x: startKatec.x, y: startKatec.y)
+        let goal = KNPOI(name: destination.name, x: goalKatec.x, y: goalKatec.y)
+        tripGeneration += 1
+        let generation = tripGeneration
+        tripMakingKey = destination.key
+        tripLastAttemptKey = destination.key
+        tripLastAttemptAt = Date()
+        statusText = "카카오 경로 안내 준비 중..."
+        onLog?("진단: 카카오 경로 여정 생성 요청 · \(destination.name) (\(destination.key))")
+        sdk.makeTrip(withStart: start, goal: goal, vias: nil) { [weak self] error, trip in
+            Task { @MainActor in
+                guard let self, generation == self.tripGeneration else { return }
+                self.tripMakingKey = nil
+                if let error {
+                    self.onLog?("진단: 카카오 경로 여정 생성 실패(\(error.code)) · 안전운행 모드 유지")
+                    self.revertToSafetyModeIfNeeded()
+                    return
+                }
+                guard let trip, let guidance = KNSDK.sharedInstance()?.sharedGuidance() else {
+                    self.revertToSafetyModeIfNeeded()
+                    return
+                }
+                guidance.start(with: trip, priority: .recommand, avoidOptions: 0)
+                self.tripKeyActive = destination.key
+                self.guidanceActive = true
+                self.statusText = "카카오 경로 안내 중 · \(destination.name)"
+                self.onLog?("진단: 카카오 경로 주행 모드 시작 · \(destination.name)")
+            }
+        }
+        return true
+    }
+
+    /// 안내가 아직 시작 전이거나 옛 목적지 경로가 돌고 있을 때 안전운행 모드로 돌려놓는다.
+    private func revertToSafetyModeIfNeeded() {
+        guard isGuiding else { return }
+        guard tripKeyActive != nil || !guidanceActive else { return }
+        startSafetyMode()
+    }
+
+    /// 목적지 없는 안전운행 모드로 안내를 시작한다(start(with: nil)).
+    private func startSafetyMode() {
+        guard let guidance = KNSDK.sharedInstance()?.sharedGuidance() else { return }
+        tripGeneration += 1
+        tripMakingKey = nil
+        tripKeyActive = nil
+        guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
+        guidanceActive = true
+        statusText = "카카오 단속 안내 중"
+    }
+
+    /// KNTrip 출발지 KATEC 좌표. 폰 GPS 최신 위치를 우선하고, 없으면 KNSDK 최근 GPS를 쓴다.
+    private func currentStartKatec(_ sdk: KNSDK) -> IntPoint? {
+        if let here = ActiveRouteSafetyFilter.shared.snapshot().currentLatLon {
+            return sdk.convertWGS84ToKATEC(withLongitude: here.lon, latitude: here.lat)
+        }
+        let recent = sdk.sharedGpsManager.recentGpsData
+        if recent.valid {
+            return IntPoint(x: Int32(recent.pos.x.rounded()), y: Int32(recent.pos.y.rounded()))
+        }
+        return nil
     }
 
     // MARK: KNGuidance_LocationGuideDelegate
@@ -215,6 +368,13 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             self.refreshRoadSnapshot()
         }
     }
+
+    // MARK: KNGuidance_RouteGuideDelegate
+
+    /// KNTrip 경로 주행 모드에서 경로 안내 정보가 갱신될 때 호출된다.
+    /// 경로 이탈 자동 재탐색(useAutoReroute 기본 켜짐)은 KNSDK가 내부적으로 처리한다.
+    /// 화면 TBT·네비 모드는 기존 RouteGuideService가 맡고, 음성은 shouldPlayVoiceGuide 규칙을 따른다.
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateRouteGuide aRouteGuide: KNGuide_Route) {}
 
     // MARK: KNGuidance_SafetyGuideDelegate
 
@@ -673,5 +833,7 @@ final class KakaoSafetyService: ObservableObject {
     var onLog: ((String) -> Void)?
     func startIfNeeded(nativeKey: String) {}
     func stop() {}
+    func setTripDestination(name: String, latitude: Double, longitude: Double) {}
+    func clearTripDestination() {}
 }
 #endif

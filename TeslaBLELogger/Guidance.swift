@@ -465,6 +465,10 @@ final class RouteGuideService: ObservableObject {
                 destLat: Double, destLon: Double, apiKey: String, dataGoKrKey: String = "",
                 exDataKey: String = "") {
         guard !apiKey.isEmpty else { return }
+        // 카카오 단속 안내(KNSDK)도 같은 목적지로 경로 주행(KNTrip) 모드를 쓰게 맞춘다.
+        // 목적지가 바뀌면 새 KNTrip으로 전환하고, 도착·취소는 clear()에서 안전운행 모드로 돌린다.
+        KakaoSafetyService.shared.setTripDestination(name: destinationName,
+                                                     latitude: destLat, longitude: destLon)
         lastPosition = (lat, lon)
         let key = "\(destLat),\(destLon)"
         let moved = GeoMath.distanceM(lat1: fetchLat, lon1: fetchLon, lat2: lat, lon2: lon)
@@ -512,6 +516,8 @@ final class RouteGuideService: ObservableObject {
         restNote = ""
         lastPosition = nil
         restService.clear()
+        // 목적지 안내가 끝났으니 카카오 단속 안내도 안전운행 모드로 복귀한다.
+        KakaoSafetyService.shared.clearTripDestination()
     }
 
     // MARK: 경로 받기
