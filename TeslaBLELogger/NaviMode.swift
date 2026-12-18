@@ -981,6 +981,9 @@ struct NaviModeView: View {
     @AppStorage(DriveSettingsKey.naviMapSatellite) private var satelliteMap = false
     /// 단속 경고 번쩍임 토글(애니메이션 반복용). 계기판과 같은 규칙.
     @State private var cameraPulseOn = false
+    /// 작은 게이지가 0.2초 간격 정수 kW를 계단처럼 끊기지 않고 따라가도록
+    /// 저역통과 스무딩(EMA)한 파워 값. 계기판과 같은 방식.
+    @State private var gaugePowerKw: Double = 0
 
     var body: some View {
         VStack(spacing: 10) {
@@ -988,6 +991,10 @@ struct NaviModeView: View {
             compactBar
         }
         .padding(.horizontal, 14)
+        .onChange(of: powerKw) { newPower in
+            guard let newPower else { gaugePowerKw = 0; return }
+            gaugePowerKw += (Double(newPower) - gaugePowerKw) * 0.55
+        }
     }
 
     // MARK: 지도 + HUD
@@ -1258,11 +1265,12 @@ struct NaviModeView: View {
     /// 계기판과 같은 규칙의 작은 속도계(가속 파랑 · 회생 초록 · 단속 경고 번쩍임).
     private var compactGauge: some View {
         let speed = max(0, speedKmh)
+        let power: Double? = powerKw == nil ? nil : gaugePowerKw
         let driveFraction: Double
         let regenFraction: Double
-        if let power = powerKw {
-            driveFraction = power > 0 ? min(Double(power) / 200.0, 1) : 0
-            regenFraction = power < 0 ? min(Double(-power) / 80.0, 1) : 0
+        if let power {
+            driveFraction = power > 0 ? min(power / 200.0, 1) : 0
+            regenFraction = power < 0 ? min(-power / 80.0, 1) : 0
         } else {
             driveFraction = min(speed / 200.0, 1)
             regenFraction = 0
@@ -1283,16 +1291,16 @@ struct NaviModeView: View {
                     .allowsHitTesting(false)
             }
             Circle()
-                .trim(from: 0, to: driveFraction > 0 ? max(driveFraction * sweep, 0.02) : 0)
+                .trim(from: 0, to: driveFraction * sweep)
                 .stroke(DriveTheme.blue, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.easeOut(duration: 0.28), value: driveFraction)
+                .animation(.linear(duration: 0.22), value: driveFraction)
             Circle()
-                .trim(from: 0, to: regenFraction > 0 ? max(regenFraction * sweep, 0.02) : 0)
+                .trim(from: 0, to: regenFraction * sweep)
                 .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .scaleEffect(x: -1, y: 1)
-                .animation(.easeOut(duration: 0.28), value: regenFraction)
+                .animation(.linear(duration: 0.22), value: regenFraction)
             VStack(spacing: 0) {
                 Text("\(Int(speed))")
                     .font(.system(size: 40, weight: .heavy))

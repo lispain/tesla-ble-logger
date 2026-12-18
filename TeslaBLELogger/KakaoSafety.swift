@@ -38,6 +38,10 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     private var lastDiagAt = Date.distantPast
     /// 지금 달리고 있는 도로 종별(경로 안내가 있을 때만 KNSDK가 알려 준다).
     private var currentRoadType: KNRoadType?
+    /// 직전 구간 시점 카메라의 제한속도 캐시. KNSafety_Section에 제한속도가 비어 있을 때 쓴다.
+    private var lastSectionLimitKmh: Int?
+    /// 구간단속 진행 중 여부. 구간 안내 객체(KNSafety_Section)가 들어오면 켜고 구간이 끝나면 끈다.
+    private var sectionActive = false
 
     /// 네이티브 앱 키가 있으면 SDK 초기화 후 안전운행 모드를 시작한다.
     /// 이미 실행 중이면 아무것도 하지 않는다(세션 재시작 시 사용량 추가 차감 방지).
@@ -75,6 +79,10 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         isGuiding = false
         alert = nil
         statusText = ""
+        sectionActive = false
+        lastSectionLimitKmh = nil
+        guideSafeties = []
+        aroundSafeties = []
     }
 
     private func startSafetyGuide() {
@@ -90,7 +98,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 경로(방향) 안내 음성은 최소 빈도로, 단속·안전운행 안내는 전부 유지한다.
         // (Rare를 안전운행에도 걸면 단속 안내 지점이 줄어들므로 방향에만 건다)
         guidance.directionFreqModeNormalWay = .rare
-        guidance.safetyFreqModeNormalWay = .always
+        // 안전운행 빈도는 .often — 원거리(.far, 약 1.1km) 반복 멘트를 줄이고
+        // 중거리(550m)·안내지점(0m) 위주로만 안내한다.
+        guidance.safetyFreqModeNormalWay = .often
         // 목적지 없는 안전운행 모드
         guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
         statusText = "카카오 단속 안내 중"
@@ -139,7 +149,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     // 끔:   시작/종료, 상세 차선, 다중 경로, 하이패스, 직진, 교통 확인, 경로 유지,
     //       GPS 연결, 링크 음성 등 나머지 경로 멘트
     // 방향 안내 빈도 자체도 directionFreqModeNormalWay=.rare로 줄여 두었다.
-    // 안전운행 빈도는 .always라 단속 안내 지점이 줄지 않는다.
+    // 안전운행 빈도는 .often으로 줄이고(원거리 반복 멘트 제거), safety·alram 계열은
+    // 속도단속·구간단속 코드만 재생한다(사고다발·과속방지턱 등 주의 지점 멘트는 끈다).
 
     nonisolated func guidance(_ aGuidance: KNGuidance, shouldPlayVoiceGuide aVoiceGuide: KNGuide_Voice,
                               replaceSndData aNewData: AutoreleasingUnsafeMutablePointer<NSData?>?) -> Bool {
@@ -154,10 +165,16 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             allowed = DriveSettings.cameraAlerts
         } else if aVoiceGuide.voiceCode == .safety || aVoiceGuide.voiceCode == .alram {
             if let safety = aVoiceGuide.guideObj as? KNSafety {
-                if safety is KNSafety_Camera, !Self.isFacilityCode(safety.code) {
+                // 화면 단속 배지에서도 뺀 카메라(끼어들기·진로변경 구간단속 등)는 멘트도 내지 않는다.
+                guard Self.isDrivingCameraCode(safety.code) else { return false }
+                // safety·alram 계열은 속도단속·구간단속만 안내한다.
+                // 사고다발·과속방지턱·졸음쉼터 등 주의 지점과 버스전용차로·갓길·지정차로·안전벨트·
+                // 단순 신호위반·어린이보호구역 코드는 조용히 넘긴다(속도단속 외 멘트 최소화).
+                guard Self.isSpeedEnforcementCode(safety.code) else { return false }
+                if safety is KNSafety_Camera || safety is KNSafety_Section {
                     allowed = DriveSettings.cameraAlerts
                 } else {
-                    allowed = Self.detailedVoiceAllowed(aVoiceGuide)
+                    allowed = false
                 }
             } else {
                 allowed = DriveSettings.cameraAlerts
@@ -166,6 +183,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             allowed = Self.detailedVoiceAllowed(aVoiceGuide)
         }
         guard allowed else { return false }
+        // 빈도를 .often으로 줄여도 남는 원거리(.far, 약 1.1km) 안전운행 멘트는 한 번 더 거른다.
+        if aVoiceGuide.voiceCode == .safety && aVoiceGuide.voiceDist == .far { return false }
         // 재생을 허용하기 전에 볼륨을 적용한다. 경고(.alert)는 경고음 볼륨,
         // 그 밖의 안내 멘트(.safety·.alram·.turn·.route 등)는 안내 멘트 볼륨이다.
         let volume = aVoiceGuide.voiceCode == .alert ? DriveSettings.alertVolume : DriveSettings.voiceVolume
@@ -214,64 +233,153 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     // MARK: 변환
 
     private func updateAlert() {
-        // 두 목록을 합치고 같은 카메라(코드+좌표)는 한 번만 센다.
-        var seen = Set<String>()
-        let safeties = (guideSafeties + aroundSafeties).filter { safety in
-            let key = "\(safety.code)|\(Int(safety.location.pos.x))|\(Int(safety.location.pos.y))"
-            return seen.insert(key).inserted
+        struct SafetyEntry {
+            let safety: KNSafety
+            var inGuide: Bool
+            var inAround: Bool
         }
-        // 승용차 단속 카메라만 화면에 띄운다. 높이제한·중량제한·과적·적재불량·노후경유차·
-        // 주정차·정보수집 카메라는 주행 중 알릴 내용이 아니라서 배지로도 띄우지 않는다.
-        let cameras = safeties.compactMap { $0 as? KNSafety_Camera }
-            .filter { !$0.passed && Self.isDrivingCameraCode($0.code) }
+        struct Candidate {
+            let safety: KNSafety
+            let distance: Double
+            let sectionAvg: Int?
+            let sectionRemain: Int?
+            let isSection: Bool
+            let limitKmh: Int?
+            let cameraLimitKmh: Int?
+            let onViolation: Bool
+        }
+        // 두 목록을 합치고 같은 카메라(코드+좌표)는 한 번만 센다. 경로상 목록에 있으면 그쪽 표시를 남긴다.
+        var byKey: [String: SafetyEntry] = [:]
+        var keyOrder: [String] = []
+        func safetyKey(_ safety: KNSafety) -> String {
+            "\(safety.code)|\(Int(safety.location.pos.x))|\(Int(safety.location.pos.y))"
+        }
+        for safety in guideSafeties {
+            let k = safetyKey(safety)
+            if var entry = byKey[k] {
+                entry.inGuide = true
+                byKey[k] = entry
+            } else {
+                keyOrder.append(k)
+                byKey[k] = SafetyEntry(safety: safety, inGuide: true, inAround: false)
+            }
+        }
+        for safety in aroundSafeties {
+            let k = safetyKey(safety)
+            if var entry = byKey[k] {
+                entry.inAround = true
+                byKey[k] = entry
+            } else {
+                keyOrder.append(k)
+                byKey[k] = SafetyEntry(safety: safety, inGuide: false, inAround: true)
+            }
+        }
+        let entries = keyOrder.compactMap { byKey[$0] }
+
         // 현재 도로가 고속도로·자동차전용도로인지. 경로상 도로 종별(KNRoadType_Highway == 0,
         // 도시고속도로 포함)이거나, 지금 도로의 제한속도가 90km/h 이상이면 고속도로로 본다.
+        let roadLimit = SpeedLimitService.shared.limitKmh
         let roadIsHighway = (currentRoadType?.rawValue ?? -1) == 0
-            || (SpeedLimitService.shared.limitKmh ?? 0) >= CameraAlertDistance.highwaySpeedLimitKmh
-        var picked: (camera: KNSafety_Camera, distance: Double, sectionAvg: Int?,
-                     sectionRemain: Int?, isSection: Bool)?
-        for camera in cameras {
-            // KATEC 좌표는 미터 단위라 직선거리로 카메라까지 남은 거리를 근사한다.
-            var toCamera = 0.0
-            if let lastKatec {
-                let dx = camera.location.pos.x - lastKatec.x
-                let dy = camera.location.pos.y - lastKatec.y
-                toCamera = (dx * dx + dy * dy).squareRoot()
-            }
+            || (roadLimit ?? 0) >= CameraAlertDistance.highwaySpeedLimitKmh
+
+        // 구간 진행 중(KNSafety_Section 또는 구간 코드)이면 구간 상태를 켠다.
+        let hasSectionProgress = entries.contains { entry in
+            entry.safety is KNSafety_Section
+                || entry.safety.code == .speedViolationSection
+                || entry.safety.code == .speedViolationSectionHalf
+        }
+        if hasSectionProgress { sectionActive = true }
+        let inSection = sectionActive || hasSectionProgress
+
+        func makeCandidate(_ entry: SafetyEntry) -> Candidate? {
+            let safety = entry.safety
+            let isSectionInstance = safety is KNSafety_Section
+            let isSection = isSectionInstance || Self.isSectionCode(safety.code)
+            // 승용차 단속 카메라·구간단속만 화면에 띄운다. 높이제한·주정차·정보수집·끼어들기 단속은 뺀다.
+            // (KNSafety_Section은 KNSafety_Camera가 아닌 빌드가 있어 KNSafety_Section도 직접 후보에 넣는다)
+            guard (safety is KNSafety_Camera) || isSectionInstance,
+                  Self.isDrivingCameraCode(safety.code) else { return nil }
+            // 지나간 카메라는 띄우지 않는다. 다만 구간 진행 객체(KNSafety_Section)는 초입 카메라를 지난 뒤
+            // 들어오는 안내라 passed 여부와 상관없이 통과시킨다.
+            if !isSectionInstance && safety.passed { return nil }
+            let camera = safety as? KNSafety_Camera
             var sectionAvg: Int?
             var sectionRemain: Int?
-            var isSection = false
-            if let section = camera as? KNSafety_Section {
-                isSection = true
+            if let section = safety as? KNSafety_Section {
                 sectionAvg = section.sectionAvrSpeed > 0 ? Int(section.sectionAvrSpeed) : nil
                 sectionRemain = section.remainDist > 0 ? Int(section.remainDist) : nil
             }
-            let limit = camera.speedLimit > 0 ? Int(camera.speedLimit) : nil
+            let rawLimit = Int(camera?.speedLimit ?? 0)
+            let cameraLimit = rawLimit > 0 ? rawLimit : nil
+            // KNSafety_Section에 제한속도가 없을 수 있어 직전 구간 시점 카메라 제한속도, 없으면 도로 제한속도로 폴백.
+            let limit = cameraLimit ?? (isSection ? (lastSectionLimitKmh ?? roadLimit) : nil)
             let isHighway = CameraAlertDistance.isHighway(limitKmh: limit, roadIsHighway: roadIsHighway)
-            guard toCamera <= CameraAlertDistance.maxDistance(isHighway: isHighway) else { continue }
+
+            // 옆 도로 저속 이면도로 카메라 오인식 방지:
+            // 고속도로·자동차전용도로(또는 본선 제한속도 70km/h 이상)인데 주변 목록에만 있고
+            // 제한속도가 50km/h 이하(어린이보호구역 코드 포함)면 본선 카메라가 아니라고 보고 뺀다.
+            if entry.inAround && !entry.inGuide {
+                let mainRoad = roadIsHighway || (roadLimit ?? 0) >= 70
+                let slowSide = (limit ?? 0) <= 50 || safety.code == .childrenProtectionZone
+                if mainRoad && slowSide { return nil }
+            }
+
+            // KATEC 좌표는 미터 단위라 직선거리로 카메라까지 남은 거리를 근사한다.
+            var toCamera = 0.0
+            if let lastKatec {
+                let dx = safety.location.pos.x - lastKatec.x
+                let dy = safety.location.pos.y - lastKatec.y
+                toCamera = (dx * dx + dy * dy).squareRoot()
+            }
+            // 구간 진행 중에는 구간 길이가 안내 거리보다 길어도 사라지지 않게 직선거리 컷을 건너뛴다.
+            let sectionInProgress = isSectionInstance || sectionRemain != nil || sectionAvg != nil
+                || (isSection && inSection)
+            if !sectionInProgress {
+                guard toCamera <= CameraAlertDistance.maxDistance(isHighway: isHighway) else { return nil }
+            }
             // 구간 단속은 화면에 구간 내 남은 거리(remainDist)를 보여 준다.
             let distance = sectionRemain.map { Double($0) } ?? toCamera
-            // 목록 순서가 거리순이라는 보장이 없어 가장 가까운 카메라를 고른다.
-            if picked == nil || distance < picked!.distance {
-                picked = (camera, distance, sectionAvg, sectionRemain, isSection)
-            }
+            return Candidate(safety: safety, distance: distance, sectionAvg: sectionAvg,
+                             sectionRemain: sectionRemain, isSection: isSection,
+                             limitKmh: limit, cameraLimitKmh: cameraLimit,
+                             onViolation: camera?.onViolation ?? false)
         }
+
+        let guideCandidates = entries.filter { $0.inGuide }.compactMap(makeCandidate)
+        let aroundCandidates = entries.filter { !$0.inGuide }.compactMap(makeCandidate)
+        // 경로상 목록에 유효한 단속 후보가 있으면 그것을 우선한다.
+        // 주변 목록(aroundSafeties)이 본선 안내를 덮어쓰지 않게 한다.
+        let candidates = guideCandidates.isEmpty ? aroundCandidates : guideCandidates
+        // 목록 순서가 거리순이라는 보장이 없어 가장 가까운 카메라를 고른다.
+        let picked = candidates.min { $0.distance < $1.distance }
+
         guard let picked else {
+            // 구간 진행 중이었다면 구간이 끝난 것이므로 제한속도 캐시를 비운다.
+            // 초입 카메라를 막 지나 구간 객체가 아직 오기 전의 짧은 공백에서는 캐시를 유지한다.
+            if sectionActive {
+                sectionActive = false
+                lastSectionLimitKmh = nil
+            }
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
-            logDiag("카카오 단속 없음: 경로상 \(guideSafeties.count)개·주변 \(aroundSafeties.count)개, 카메라 후보 \(cameras.count)개, 현위치 \(lastKatec == nil ? "없음" : "있음")")
+            logDiag("카카오 단속 없음: 경로상 \(guideSafeties.count)개·주변 \(aroundSafeties.count)개, 후보 경로 \(guideCandidates.count)·주변 \(aroundCandidates.count)개, 현위치 \(lastKatec == nil ? "없음" : "있음")")
             return
         }
-        logDiag("카카오 단속 선택: \(Self.name(for: picked.camera.code, isSection: picked.isSection)) \(Int(picked.distance))m, 후보 \(cameras.count)개")
-        let camera = picked.camera
+        if picked.isSection {
+            if let limit = picked.cameraLimitKmh { lastSectionLimitKmh = limit }
+        } else {
+            sectionActive = false
+            lastSectionLimitKmh = nil
+        }
+        logDiag("카카오 단속 선택: \(Self.name(for: picked.safety.code, isSection: picked.isSection)) \(Int(picked.distance))m, 후보 경로 \(guideCandidates.count)·주변 \(aroundCandidates.count)개")
         // 후면 단속: 뒤에서 찍는 카메라. 구간 단속으로 인식된 카메라(isSection)는
         // 구간 아이콘이 우선이라 후면 표시를 켜지 않는다.
-        let isBackward = !picked.isSection && Self.isBackwardCode(camera.code)
+        let isBackward = !picked.isSection && Self.isBackwardCode(picked.safety.code)
         alert = CameraAlert(
             distanceM: picked.distance,
-            limitKmh: camera.speedLimit > 0 ? Int(camera.speedLimit) : nil,
-            name: Self.name(for: camera.code, isSection: picked.isSection),
-            isOverSpeed: camera.onViolation,
+            limitKmh: picked.limitKmh,
+            name: Self.name(for: picked.safety.code, isSection: picked.isSection),
+            isOverSpeed: picked.onViolation,
             isSection: picked.isSection,
             sectionAvgSpeedKmh: picked.sectionAvg,
             sectionRemainM: picked.sectionRemain,
@@ -308,7 +416,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     }
 
     /// 주행 중 화면 단속 배지로 띄울 카메라인지.
-    /// 과속·신호·구간·후면·끼어들기·버스전용차로 같은 승용차 단속만 남긴다.
+    /// 과속·신호·구간·후면·버스전용차로 같은 승용차 단속만 남긴다.
+    /// 끼어들기 단속(.cutInViolationCamera)과 진로변경 구간단속(landChange…)은 띄우지 않는다.
     nonisolated static func isDrivingCameraCode(_ code: KNSafetyCode) -> Bool {
         switch code {
         case .heightLimitPos,
@@ -317,10 +426,51 @@ final class KakaoSafetyService: NSObject, ObservableObject,
              .cargoViolationCamera,
              .oldDieselCamera,
              .parkingViolationCamera,
-             .trafficColectionCamera:
+             .trafficColectionCamera,
+             .cutInViolationCamera,
+             .landChangeViolationSectionInCamera,
+             .landChangeViolationSectionOutCamera:
             return false
         default:
             return true
+        }
+    }
+
+    /// 구간단속 관련 코드(시점·종점·구간 전체).
+    nonisolated static func isSectionCode(_ code: KNSafetyCode) -> Bool {
+        switch code {
+        case .speedViolationSectionInCamera,
+             .speedViolationSectionOutCamera,
+             .speedViolationSection,
+             .speedViolationSectionInBackwardCamera,
+             .speedViolationSectionOutBackwardCamera,
+             .speedViolationSectionInOnlyCamera,
+             .speedViolationSectionOutOnlyCamera,
+             .speedViolationSectionHalf,
+             .speedViolationSectionInOnlyBackwardCamera,
+             .speedViolationSectionOutOnlyBackwardCamera:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// 속도단속·구간단속 코드인지. safety·alram 음성 안내를 속도단속만 남기는 데 쓴다.
+    /// 고정/이동식/박스형/후면/신호+과속/차로+과속/버스전용차로+과속과 구간단속 전체가 해당한다.
+    nonisolated static func isSpeedEnforcementCode(_ code: KNSafetyCode) -> Bool {
+        switch code {
+        case .speedViolationCamera,
+             .movableSpeedViolationCamera,
+             .boxedSpeedViolationCamera,
+             .speedViolationBackwardCamera,
+             .signalAndSpeedViolationCamera,
+             .signalAndSpeedViolationBackwardCamera,
+             .laneAndSpeedViolationCamera,
+             .buslaneAndSpeedViolationCamera,
+             .violationCamera:
+            return true
+        default:
+            return isSectionCode(code)
         }
     }
 

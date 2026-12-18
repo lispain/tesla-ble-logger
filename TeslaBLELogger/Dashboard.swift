@@ -383,6 +383,9 @@ struct DashboardView: View {
     @State private var routePanelExpanded = false
     /// 단속 경고 깜빡임의 켜짐/꺼짐 토글(애니메이션 반복용).
     @State private var cameraPulseOn = false
+    /// 회생·가속 게이지가 0.2초 간격 정수 kW를 계단처럼 끊기지 않고 따라가도록
+    /// 저역통과 스무딩(EMA)한 파워 값.
+    @State private var gaugePowerKw: Double = 0
     /// 펼친 경로 상세 패널의 목록 영역 최대 높이. 화면 높이의 절반으로 잡아
     /// 하단 탭바 위까지 들어오게 하고, 넘치는 항목은 패널 안에서 스크롤한다.
     /// (펼쳐도 아래 속도계·배터리·하단 카드는 제자리에 있고 그 위를 덮는다)
@@ -488,6 +491,11 @@ struct DashboardView: View {
                                 guide: routeGuide.guide,
                                 camera: activeCamera)
             #endif
+        }
+        .onChange(of: model.lastSample?.powerKw) { newPower in
+            guard let newPower else { gaugePowerKw = 0; return }
+            // 0.2초(5Hz) 폴링 사이를 평활화해 회생제동 0↔1kW 경계에서도 튀지 않게 한다.
+            gaugePowerKw += (Double(newPower) - gaugePowerKw) * 0.55
         }
     }
 
@@ -1255,12 +1263,12 @@ struct DashboardView: View {
     private func gauge(sample: VehicleSample?) -> some View {
         let speed = displayedSpeed(sample)
         let over = sample.map(isOverLimit) ?? false
-        let power = sample?.powerKw
+        let power: Double? = sample?.powerKw == nil ? nil : gaugePowerKw
         let driveFraction: Double
         let regenFraction: Double
         if let power {
-            driveFraction = power > 0 ? min(Double(power) / 200.0, 1) : 0
-            regenFraction = power < 0 ? min(Double(-power) / 80.0, 1) : 0
+            driveFraction = power > 0 ? min(power / 200.0, 1) : 0
+            regenFraction = power < 0 ? min(-power / 80.0, 1) : 0
         } else {
             driveFraction = min(max(speed / 200.0, 0), 1)
             regenFraction = 0
@@ -1285,20 +1293,21 @@ struct DashboardView: View {
                 .fill(Color.white.opacity(0.30))
                 .frame(width: 2, height: 9)
                 .frame(maxHeight: .infinity, alignment: .top)
-            // 가속: 12시에서 시계방향 (과속이면 빨강). 샘플마다 값이 바뀌어도 끊기지 않게 부드럽게 움직인다.
+            // 가속: 12시에서 시계방향 (과속이면 빨강). 0.2초 폴링 주기와 맞춘 등속 보간으로
+            // 매 틱 멈칫거리지 않게 이어지고, 아주 작은 값도 0에서 자연스럽게 차오른다.
             Circle()
-                .trim(from: 0, to: driveFraction > 0 ? max(driveFraction * gaugeSweep, 0.012) : 0)
+                .trim(from: 0, to: driveFraction * gaugeSweep)
                 .stroke(over ? DriveTheme.red : DriveTheme.blue,
                         style: StrokeStyle(lineWidth: 13, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.easeOut(duration: 0.28), value: driveFraction)
+                .animation(.linear(duration: 0.22), value: driveFraction)
             // 회생제동: 12시에서 반시계방향 (좌우를 뒤집어 같은 기준점에서 반대로 차오른다)
             Circle()
-                .trim(from: 0, to: regenFraction > 0 ? max(regenFraction * gaugeSweep, 0.012) : 0)
+                .trim(from: 0, to: regenFraction * gaugeSweep)
                 .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 13, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .scaleEffect(x: -1, y: 1)
-                .animation(.easeOut(duration: 0.28), value: regenFraction)
+                .animation(.linear(duration: 0.22), value: regenFraction)
             VStack(spacing: 2) {
                 HStack(spacing: 20) {
                     ForEach(["P", "R", "N", "D"], id: \.self) { gear in
