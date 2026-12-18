@@ -58,7 +58,20 @@ final class LiveActivityManager: ObservableObject {
     private var lastState: DriveLogActivityAttributes.ContentState?
     private var destinationName = ""
     private var parkedSince: Date?
+    /// 차가 마지막으로 목적지를 들고 있던 시각. 차에서 목적지가 사라졌는지(도착·안내 종료)를
+    /// 판단해 잠금화면 목적지를 지우는 데 쓴다. 앱 화면이 다른 탭·백그라운드에 있어도
+    /// AppModel이 매 샘플마다 update를 불러 주므로 여기서 스스로 맞춘다.
+    private var carDestinationSeenAt: Date?
+    /// 차 목적지가 비어 보이기 시작한 시각(한두 샘플만 비는 경우를 넘기려고).
+    private var carDestinationMissingSince: Date?
     private var lastLoggedBlock = ""
+
+    /// 잠금화면에 목적지(또는 안내 문구)가 떠 있는지. 불필요한 갱신·정리를 건너뛰는 데 쓴다.
+    var hasDestination: Bool {
+        !destinationName.isEmpty
+            || !(lastState?.destination ?? "").isEmpty
+            || !(lastState?.nextGuidance ?? "").isEmpty
+    }
 
     private func log(_ message: String) { onLog?(message) }
     private func logBlockOnce(_ key: String, _ message: String) {
@@ -73,6 +86,9 @@ final class LiveActivityManager: ObservableObject {
     func start(destination: String, sample: VehicleSample?, reason: String) {
         if !destination.isEmpty { destinationName = destination }
         parkedSince = nil
+        // 새 목적지를 보냈으니 차 목적지 관측도 새로 시작한다.
+        carDestinationSeenAt = nil
+        carDestinationMissingSince = nil
         var state = lastState ?? DriveLogActivityAttributes.ContentState(
             speedKmh: 0, gear: "-", batteryPercent: 0, rangeKm: 0,
             destination: destinationName, minutesToArrival: 0, kmToArrival: 0,
@@ -86,6 +102,13 @@ final class LiveActivityManager: ObservableObject {
         if let guide, !guide.destinationName.isEmpty { destinationName = guide.destinationName }
         if let route = sample.routeDestination, !route.isEmpty, destinationName.isEmpty {
             destinationName = route
+        }
+        // 차가 목적지를 들고 있다가(한 번이라도 확인) 유예 뒤에 사라졌으면(도착·안내 종료)
+        // 잠금화면에 남은 목적지·안내 문구도 바로 지운다. 앱 화면이 떠 있지 않아도
+        // 여기서 매 샘플 확인하므로, 예전 목적지가 잠금화면에 남지 않는다.
+        if updateCarDestinationObservation(sample: sample) {
+            clearDestination(reason: "차 목적지 사라짐")
+            return
         }
         var state = merged(state: lastState, sample: sample)
         if let speedLimit { state.speedLimitKmh = speedLimit }
@@ -172,6 +195,36 @@ final class LiveActivityManager: ObservableObject {
         return state
     }
 
+    /// 차 목적지 관측을 갱신하고, 차에서 목적지가 사라져 잠금화면 목적지를 지워야 하면 true.
+    /// 차가 activeRouteDestination을 아예 주지 않는 경우(한 번도 확인 못 함)와
+    /// 주행 데이터를 못 받은 샘플(기어 unknown)로는 끄지 않는다.
+    private func updateCarDestinationObservation(sample: VehicleSample) -> Bool {
+        let now = Date()
+        if let route = sample.routeDestination,
+           !route.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            carDestinationSeenAt = now
+            carDestinationMissingSince = nil
+            return false
+        }
+        guard sample.gear != .unknown, let seenAt = carDestinationSeenAt, hasDestination else {
+            return false
+        }
+        if carDestinationMissingSince == nil { carDestinationMissingSince = now }
+        guard now.timeIntervalSince(seenAt) >= Self.carDestinationGrace,
+              let missingSince = carDestinationMissingSince,
+              now.timeIntervalSince(missingSince) >= Self.carDestinationMissingGrace else {
+            return false
+        }
+        carDestinationSeenAt = nil
+        carDestinationMissingSince = nil
+        return true
+    }
+
+    /// 차 목적지가 사라졌다고 보기까지 기다리는 시간(목적지를 보낸 직후 반영 지연 고려).
+    private static let carDestinationGrace: TimeInterval = 30
+    /// 차 목적지가 비어 보여도 이 시간까지는 기다린다(한두 샘플 공백으로 끄지 않기).
+    private static let carDestinationMissingGrace: TimeInterval = 10
+
     private func ensure(state: DriveLogActivityAttributes.ContentState, reason: String, force: Bool) {
         guard #available(iOS 16.1, *) else {
             logBlockOnce("ios", "iOS 16.1 이상에서만 표시돼요")
@@ -214,12 +267,14 @@ final class LiveActivityManager: ObservableObject {
         }
     }
 
-    /// 앱 화면에서 목적지 안내를 만료·종료했을 때 잠금화면 표시에 남은 목적지 흔적을
+    /// 앱 화면에서 목적지 안내를 접거나 끝냈을 때 잠금화면 표시에 남은 목적지 흔적을
     /// 함께 지운다. 화면은 안내를 지웠는데 라이브 액티비티에만 예전 목적지·안내 문구가
     /// 남아 엇갈리던 문제를 막는다.
     /// 주차(P) 중이거나 목적지 없이 유지할 필요가 없으면 활동 자체를 바로 종료한다.
+    /// 이미 지워진 상태로 다시 불러도(매 샘플 정리) 같은 갱신을 되풀이하지 않는다.
     func clearDestination(reason: String = "목적지 안내 종료") {
         let wasParked = lastState?.gear == "P" || parkedSince != nil
+        let hadDestination = hasDestination
         destinationName = ""
         parkedSince = nil
         lastAlertKey = ""
@@ -228,6 +283,8 @@ final class LiveActivityManager: ObservableObject {
             if activity != nil { end(reason: reason) }
             return
         }
+        // 지울 목적지가 없고 활동도 이미 없으면 아무 일도 하지 않는다.
+        guard hadDestination || activity != nil else { return }
         state.destination = ""
         state.nextGuidance = ""
         state.nextDistanceM = 0
@@ -314,12 +371,23 @@ struct DashboardView: View {
     /// 실측 기준: 분기점 카드 약 76~99pt, 휴게소 브랜드 2줄 카드 약 181pt.
     /// 280pt면 분기점 3개 남짓이 한 번에 들어오고, 펼쳐도 화면 아래 속도계를 덮지 않는다.
     private let routeDetailScrollMaxHeight: CGFloat = 280
-    /// P로 바꾼 시각. 5분이 지나면 경로 안내를 지운다(앱 재실행 뒤에도 이어지게 저장).
+    /// P로 바꾼 시각. 5분이 지나면 경로 안내 표시를 접는다
+    /// (앱 재실행 뒤에도 이어지게 저장).
     @AppStorage("guidanceParkedAt") private var guidanceParkedAt = 0.0
-    /// 5분 경과로 안내를 지운 전송 그룹. 다시 출발하면 이어서 안내할지 묻는다.
-    @AppStorage("guidanceExpiredGroupId") private var guidanceExpiredGroupId = ""
-    @State private var resumePrompt: SendRecord?
-    @AppStorage("guidanceResumeDismissedGroupId") private var guidanceResumeDismissedGroupId = ""
+    /// 안내 표시를 접어 둔 전송 그룹. 2026-12-18 확정 규칙을 담는다.
+    /// - 차에 같은 목적지가 살아 있는 채로 다시 달리면 '이어서 안내할까요?' 팝업 없이
+    ///   묻지 않고 바로 이어서 안내한다.
+    /// - 차에서 목적지가 사라졌으면(도착·안내 종료) 앱 안내도 끝난 상태로 두고 되살리지 않는다.
+    /// 0.7.54까지 쓰던 `guidanceExpiredGroupId`·`guidanceResumeDismissedGroupId`와
+    /// '이어서 안내할까요?' 팝업을 이 값 하나로 대신한다.
+    @AppStorage("guidanceHeldGroupId") private var guidanceHeldGroupId = ""
+    /// 차가 이 그룹의 목적지를 실제로 들고 있는 것을 한 번이라도 확인한 그룹.
+    /// 차가 activeRouteDestination을 아예 주지 않는 경우까지 '목적지 소실'로 오판해
+    /// 앱 안내를 끄지 않도록, 확인된 그룹에만 소실 규칙을 적용한다.
+    @AppStorage("guidanceCarConfirmedGroupId") private var guidanceCarConfirmedGroupId = ""
+    /// 차 목적지가 비어 보이기 시작한 시각. 한두 샘플만 비어 오는 경우에
+    /// 바로 안내를 끄지 않으려고 잠깐 센다.
+    @State private var carDestinationMissingSince: Date?
     /// 안내를 마지막으로 갱신한 시각과 그 전송 그룹. 앱이 꺼진 사이에도
     /// 오래된 안내인지 판단하려고 저장한다.
     @AppStorage("guidanceUpdatedAt") private var guidanceUpdatedAt = 0.0
@@ -362,30 +430,6 @@ struct DashboardView: View {
         }
         .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
-        .alert(item: $resumePrompt) { destination in
-            Alert(title: Text("이어서 안내할까요?"),
-                  message: Text("\(destination.placeName) 경로 안내가 5분 주차로 종료됐어요."),
-                  primaryButton: .default(Text("이어서 안내")) {
-                      guidanceExpiredGroupId = ""
-                      guidanceGroupId = destination.groupId.uuidString
-                      guidanceUpdatedAt = Date().timeIntervalSince1970
-                      resumePrompt = nil
-                      if let sample = model.lastSample,
-                         let lat = sample.latitude, let lon = sample.longitude {
-                          routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
-                                            destLat: destination.latitude, destLon: destination.longitude,
-                                            apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
-                      }
-                  },
-                  secondaryButton: .cancel(Text("안내 종료")) {
-                      guidanceResumeDismissedGroupId = destination.groupId.uuidString
-                      resumePrompt = nil
-                      #if canImport(ActivityKit)
-                      // 화면에서 안내를 끝냈으면 잠금화면 쪽 목적지도 같이 지운다.
-                      liveActivity.clearDestination()
-                      #endif
-                  })
-        }
         .onAppear {
             // 주행 화면을 보는 동안에는 자동 잠금으로 화면이 어두워지지 않게 한다.
             ScreenAwakeController.shared.setForeground(scenePhase == .active)
@@ -412,15 +456,16 @@ struct DashboardView: View {
             if let lat = sample.latitude, let lon = sample.longitude {
                 // 카카오 단속·제한속도·OSM 카메라는 AppModel.onSample이 구동한다.
                 // 차가 다른 목적지를 들고 있으면 guidedDestination이 nil을 돌려준다(정리).
+                // 접어 둔 그룹은 updateGuidanceExpiry가 차 목적지 생존을 확인해 풀어 준 뒤에만
+                // 다시 안내한다(팝업 없이 이어서).
                 if let destination = guidedDestination(sample: sample),
-                   guidanceExpiredGroupId != destination.groupId.uuidString,
-                   resumePrompt == nil {
+                   guidanceHeldGroupId != destination.groupId.uuidString {
                     routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
                                       destLat: destination.latitude, destLon: destination.longitude,
                                       apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
                     guidanceGroupId = destination.groupId.uuidString
                     guidanceUpdatedAt = sample.date.timeIntervalSince1970
-                } else {
+                } else if routeGuide.guide != nil {
                     routeGuide.clear()
                 }
             }
@@ -454,9 +499,9 @@ struct DashboardView: View {
     private var destinationCard: some View {
         if let guide = routeGuide.guide {
             guideDestinationCard(guide)
-        } else if let latest = latestDestination(),
-                  guidanceExpiredGroupId != latest.groupId.uuidString,
-                  let sample = model.lastSample, let destination = sample.routeDestination {
+        } else if let sample = model.lastSample, let destination = sample.routeDestination {
+            // 안내를 접어 둔 상태(주차 5분·도착)여도 차가 아직 목적지를 들고 있으면 그 목적지를
+            // 카드로 보여 준다. 안내를 다시 켜는 것은 차가 달리기 시작할 때다.
             routeDestinationCard(destination, sample: sample)
         } else {
             emptyDestinationCard
@@ -1226,43 +1271,48 @@ struct DashboardView: View {
         sample?.gear.label ?? "-"
     }
 
-    /// 안내를 만료 처리한다. 화면 안내를 지우고, 다시 출발하면
-    /// 이어서 안내할지 묻는 기존 규칙으로 넘긴다.
-    private func expireGuidance(_ destination: SendRecord) {
-        if guidanceExpiredGroupId != destination.groupId.uuidString {
-            guidanceExpiredGroupId = destination.groupId.uuidString
-        }
-        routeGuide.clear()
-        routePanelExpanded = false
+    /// 경로 안내 표시를 접는다(2026-12-18 확정 규칙).
+    /// - 차에 같은 목적지가 살아 있는 채로 다시 달리면 팝업 없이 바로 이어서 안내한다.
+    /// - 차 목적지가 사라졌으면(도착·안내 종료) 이 상태 그대로 두어 되살아나지 않게 한다.
+    /// 화면 안내와 함께 잠금화면 표시의 목적지·안내 문구도 지운다.
+    private func holdGuidance(_ destination: SendRecord, reason: String) {
+        let groupId = destination.groupId.uuidString
+        // 이미 접혀 있고 지울 안내도 없으면 같은 정리를 매 샘플 되풀이하지 않는다.
+        let hadDisplay = guidanceHeldGroupId != groupId
+            || routeGuide.guide != nil || routePanelExpanded
+        if guidanceHeldGroupId != groupId { guidanceHeldGroupId = groupId }
+        if routePanelExpanded { routePanelExpanded = false }
+        if routeGuide.guide != nil { routeGuide.clear() }
+        guard hadDisplay else { return }
         #if canImport(ActivityKit)
-        // 안내를 만료 처리했으면 잠금화면 표시에서도 목적지·안내 문구를 지운다.
-        liveActivity.clearDestination()
+        // 화면에서 안내를 접었으면 잠금화면 표시에서도 목적지·안내 문구를 지운다.
+        liveActivity.clearDestination(reason: reason)
         #endif
     }
 
-    /// 앱 시작·차량 연결 시점에 오래된 안내를 정리한다.
+    /// 앱 시작·차량 연결 시점에 남아 있는 안내를 정리한다.
     /// - 날짜가 바뀐 전송
     /// - P 진입 후 5분 경과 (앱이 꺼져 있던 시간 포함)
     /// - 마지막 안내 갱신 후 5분 경과 (주행 중이 아닐 때)
-    /// 중 하나면 만료다. 주행 중이면 안내를 끊지 않고 갱신 시각만 새로 잡는다.
+    /// 중 하나면 안내 표시를 접는다. 주행 중이면 안내를 끊지 않고 갱신 시각만 새로 잡는다.
+    /// 접기만 하고 안내 자체를 끝내지는 않으므로, 차에 목적지가 살아 있으면 다시 달릴 때 이어진다.
     private func expireStaleGuidanceIfNeeded(now: Date, gear: Gear?) {
         guard let destination = latestDestination() else {
-            // 12시간 지난 전송은 안내 대상이 아니다. 차에 남은 목적지 카드도
-            // latestDestination 게이트로 함께 숨겨진다.
-            routeGuide.clear()
+            // 12시간 지난 전송은 안내 대상이 아니다. 차에 남은 목적지 카드는
+            // destinationCard가 차량 목적지로 그대로 보여 준다.
+            if routeGuide.guide != nil { routeGuide.clear() }
             return
         }
         let groupId = destination.groupId.uuidString
-        // 새 목적지를 보내면 이전 만료·거절 상태는 적용하지 않는다.
-        if !guidanceGroupId.isEmpty, guidanceGroupId != groupId,
-           guidanceExpiredGroupId != groupId {
-            guidanceExpiredGroupId = ""
-            guidanceResumeDismissedGroupId = ""
+        // 새 목적지를 보내면 이전 그룹의 접힘·소실 상태는 의미가 없다.
+        if !guidanceGroupId.isEmpty, guidanceGroupId != groupId {
+            guidanceHeldGroupId = ""
+            guidanceCarConfirmedGroupId = ""
+            carDestinationMissingSince = nil
             guidanceParkedAt = 0
             guidanceUpdatedAt = 0
-            resumePrompt = nil
         }
-        if guidanceExpiredGroupId == groupId { return }
+        if guidanceHeldGroupId == groupId { return }
         if gear?.isDriving == true { return }
 
         let nowTs = now.timeIntervalSince1970
@@ -1274,44 +1324,62 @@ struct DashboardView: View {
             : destination.sentAt.timeIntervalSince1970
         let staleLong = nowTs - lastUpdated >= 300
         if sentAnotherDay || parkedLong || staleLong {
-            expireGuidance(destination)
+            holdGuidance(destination, reason: "오래된 안내 접힘")
         }
     }
 
-    /// P 상태가 5분 이상 이어지면 경로 안내를 지우고, 다시 출발할 때 이어서 안내할지 묻는다.
+    /// 차 목적지와 앱 안내를 매 샘플마다 맞춘다(2026-12-18 확정 규칙).
+    /// 1) 차가 목적지를 들고 있는 것을 확인했는데 사라졌으면(도착·안내 종료)
+    ///    유예 뒤에 앱 안내도 함께 끝낸다.
+    /// 2) 차가 들고 있는 목적지와 명백히 다르면 앱 안내만 조용히 정리한다.
+    /// 3) P 5분은 표시만 접고, 다시 달리면 차에 같은 목적지가 살아 있을 때 묻지 않고 이어서 안내한다.
     private func updateGuidanceExpiry(sample: VehicleSample) {
-        let destination = latestDestination()
         // 연결 직후 첫 샘플에서도 밤사이 안내가 되살아나지 않게 먼저 정리한다.
         expireStaleGuidanceIfNeeded(now: sample.date, gear: sample.gear)
+        guard let destination = latestDestination() else {
+            if routeGuide.guide != nil { routeGuide.clear() }
+            return
+        }
+        let groupId = destination.groupId.uuidString
+        // 주행 데이터를 못 받은 샘플(기어 unknown)로는 차 목적지 유무를 판정하지 않는다.
+        let carStateKnown = sample.gear != .unknown
+        let carHasDestination = carStateKnown && carDestinationIsSet(sample)
+        let gracePassed = sample.date.timeIntervalSince(destination.sentAt) >= Self.guidanceSwitchGrace
+
+        if carHasDestination {
+            // 차가 이 목적지를 실제로 들고 있는 것을 확인했다.
+            if guidanceCarConfirmedGroupId != groupId { guidanceCarConfirmedGroupId = groupId }
+            if carDestinationMissingSince != nil { carDestinationMissingSince = nil }
+        } else if carStateKnown, guidanceCarConfirmedGroupId == groupId, gracePassed {
+            // 차에서 목적지가 사라졌다(도착·안내 종료). 한두 샘플만 비어 오는 경우에
+            // 끄지 않도록 잠깐 세고, 유예가 지나면 앱 안내도 함께 끝낸다.
+            if carDestinationMissingSince == nil { carDestinationMissingSince = sample.date }
+            if let since = carDestinationMissingSince,
+               sample.date.timeIntervalSince(since) >= Self.carDestinationMissingGrace {
+                holdGuidance(destination, reason: "차 목적지 사라짐")
+                return
+            }
+        }
+
         // 차가 들고 있는 목적지와 앱이 안내할 목적지가 명백히 다르면 앱 안내를 바로 정리한다.
         // (차에서 직접 다른 곳을 찍었거나, 어젯밤 테스트 기록이 최신 기록으로 남아 있을 때)
-        if sample.gear.isDriving, carDestinationIsSet(sample), let destination,
-           sample.date.timeIntervalSince(destination.sentAt) >= Self.guidanceSwitchGrace,
+        if sample.gear.isDriving, carHasDestination, gracePassed,
            !destinationMatches(car: sample.routeDestination ?? "", record: destination) {
             clearMismatchedGuidance(destination)
         }
+
         if sample.gear == .park {
             if guidanceParkedAt == 0 { guidanceParkedAt = sample.date.timeIntervalSince1970 }
-            if sample.date.timeIntervalSince1970 - guidanceParkedAt >= 300,
-               let destination {
-                expireGuidance(destination)
+            if sample.date.timeIntervalSince1970 - guidanceParkedAt >= 300 {
+                holdGuidance(destination, reason: "P 5분 경과")
             }
         } else if sample.gear.isDriving {
-            // '이어서 안내할까요?'는 **차에 목적지가 살아 있을 때만** 묻는다(2026-12-18 확정).
-            // 차에서 목적지를 지웠으면(주차 후 다음 출발·안내 종료) 앱에 만료된 기록이
-            // 남아 있어도 팝업을 띄우지 않는다. driveState는 매 폴링마다
-            // activeRouteDestination을 함께 받아 오므로, 값이 있을 때만 살아 있다고 본다.
-            if !carDestinationIsSet(sample) {
-                // 만료 표시는 지우지 않고 그대로 둔다. 지우면 위 onChange 게이트를
-                // 통과해 오래된 목적지로 안내가 저절로 다시 시작된다.
-                resumePrompt = nil
-            } else if let destination = latestDestination(),
-                      guidanceExpiredGroupId == destination.groupId.uuidString,
-                      guidanceResumeDismissedGroupId != destination.groupId.uuidString,
-                      resumePrompt == nil {
-                resumePrompt = destination
+            if guidanceParkedAt != 0 { guidanceParkedAt = 0 }
+            // 접어 둔 안내라도 차에 같은 목적지가 살아 있으면 묻지 않고 바로 이어서 안내한다.
+            if guidanceHeldGroupId == groupId, carHasDestination,
+               destinationMatches(car: sample.routeDestination ?? "", record: destination) {
+                guidanceHeldGroupId = ""
             }
-            guidanceParkedAt = 0
         }
     }
 
@@ -1327,6 +1395,9 @@ struct DashboardView: View {
     /// 목적지를 보낸 직후에는 차의 routeDestination이 아직 이전 값일 수 있어
     /// 이 시간 동안은 불일치로 지우지 않는다.
     private static let guidanceSwitchGrace: TimeInterval = 30
+    /// 차 목적지가 비어 보여도 이 시간까지는 기다린다. 차가 목적지를 다시 싣기까지의
+    /// 한두 샘플 공백으로 안내를 끄지 않기 위함이다.
+    private static let carDestinationMissingGrace: TimeInterval = 10
 
     /// 앱이 지금 안내해도 되는 목적지. 차가 다른 목적지를 들고 있으면 nil을 돌려준다.
     /// 차에서 직접 다른 곳을 찍었거나 이전 테스트 기록이 남아 있을 때
@@ -1342,18 +1413,24 @@ struct DashboardView: View {
     }
 
     /// 차 목적지와 앱 안내 목적지가 다를 때 앱 안내만 조용히 정리한다.
-    /// 실패로 만료 처리하지 않고(guidanceExpiredGroupId를 건드리지 않는다) '이어서 안내할까요?'도
-    /// 띄우지 않는다. 나중에 차에서 같은 목적지를 다시 잡으면 그대로 이어서 안내한다.
+    /// 안내를 끝난 것으로 표시하지도(guidanceHeldGroupId를 건드리지 않는다), 팝업을 띄우지도
+    /// 않는다. 나중에 차에서 같은 목적지를 다시 잡으면 그대로 이어서 안내한다.
     private func clearMismatchedGuidance(_ destination: SendRecord) {
-        routePanelExpanded = false
-        resumePrompt = nil
         guidanceParkedAt = 0
-        if routeGuide.guide != nil || guidanceGroupId == destination.groupId.uuidString {
-            routeGuide.clear()
-        }
+        carDestinationMissingSince = nil
+        let hasDisplay: Bool
+        #if canImport(ActivityKit)
+        hasDisplay = routeGuide.guide != nil || routePanelExpanded || liveActivity.hasDestination
+        #else
+        hasDisplay = routeGuide.guide != nil || routePanelExpanded
+        #endif
+        // 이미 정리돼 화면·잠금화면에 보여 줄 안내가 없으면 매 샘플 되풀이하지 않는다.
+        guard hasDisplay else { return }
+        routePanelExpanded = false
+        if routeGuide.guide != nil { routeGuide.clear() }
         #if canImport(ActivityKit)
         // 앱 안내가 틀렸으므로 잠금화면 목적지·안내 문구도 같이 지운다.
-        liveActivity.clearDestination()
+        liveActivity.clearDestination(reason: "안내 목적지 불일치")
         #endif
     }
 
