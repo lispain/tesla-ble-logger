@@ -106,6 +106,13 @@ def check(path: Path, expected_sheet: str):
                        if c.get("t") == "s" and c.find("m:v", NS) is not None]
         if shared_refs and max(shared_refs) >= si_count:
             fail(f"sharedStrings 범위 초과: {max(shared_refs)} >= {si_count}")
+        sst_count = sst.get("count")
+        sst_unique = sst.get("uniqueCount")
+        if sst_count != str(len(shared_refs)):
+            fail(f"sst count={sst_count} != 실제 참조 {len(shared_refs)}")
+        if sst_unique != str(si_count):
+            fail(f"sst uniqueCount={sst_unique} != si {si_count}")
+        print(f"   sharedStrings: 참조 {len(shared_refs)}개 / 고유 {si_count}개")
         # 5) app.xml 시트 목록
         app = ET.fromstring(z.read("docProps/app.xml"))
         vt = "{http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes}"

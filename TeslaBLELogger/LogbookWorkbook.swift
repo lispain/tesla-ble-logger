@@ -216,6 +216,12 @@ public enum LogbookWorkbook {
             }
         }
 
+        // sharedStrings의 count/uniqueCount를 남긴 시트 기준 실제 값으로 맞춘다.
+        if let entry = entryIndex(targetPath),
+           let keptXML = String(data: entries[entry].data, encoding: .utf8) {
+            finalizeSharedStringCount(entries: &entries, sheetXML: keptXML)
+        }
+
         // calcChain은 옛 수식 위치 목록이라 제거하고, 열 때 전체 재계산을 켠다.
         entries.removeAll(where: { $0.name == "xl/calcChain.xml" })
         relsXML = removeCalcChainRelationship(relsXML)
@@ -919,6 +925,25 @@ public enum LogbookWorkbook {
         }
 
         return result
+    }
+
+    /// 남긴 시트 하나만 있는 파일의 `sharedStrings` 참조 수(`count`)와 고유 문자열 수
+    /// (`uniqueCount`)를 실제 값으로 맞춘다. 템플릿의 값은 70개 시트 기준이라 그대로 두면
+    /// 시트를 하나만 남긴 파일에서 참조 수가 실제보다 훨씬 크게 남는다.
+    private static func finalizeSharedStringCount(entries: inout [LogbookZipEntry],
+                                                  sheetXML: String) {
+        guard let index = entries.firstIndex(where: { $0.name == "xl/sharedStrings.xml" }),
+              let xml = String(data: entries[index].data, encoding: .utf8) else { return }
+        let references = LogbookXML.allMatches("<c\\s[^>]*t=\"s\"", in: sheetXML).count
+        let unique = LogbookXML.allMatches("<si(?:\\s[^>]*)?>", in: xml).count
+        var result = xml
+        if let match = LogbookXML.firstMatch("<sst(?:\\s[^>]*)?>", in: result) {
+            var tag = LogbookXML.substring(result, match.range)
+            tag = LogbookXML.setAttr(tag, "count", String(references))
+            tag = LogbookXML.setAttr(tag, "uniqueCount", String(unique))
+            result = LogbookXML.replacing(result, range: match.range, with: tag)
+        }
+        entries[index].data = Data(result.utf8)
     }
 
     /// 실제 내용이 없는 아주 먼 행을 지우고 `<dimension>`을 실제 사용 범위로 바꾼다.
