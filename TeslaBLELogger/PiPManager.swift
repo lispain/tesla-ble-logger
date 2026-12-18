@@ -108,6 +108,10 @@ struct PiPFrameState: Equatable {
     // 경로가 없을 때 하단 정보 바에 보여 줄 값
     var batteryPercent: Int?
     var tripDistanceKm: Double?
+    /// 단속구간에서 설정 퍼센테이지 이상 속도인지. 경고음 옵션과 무관하게 번쩍인다.
+    var overSpeedFlashActive: Bool = false
+    /// 번쩍임 위상(0.5초마다 토글). 프레임 상태에 포함돼 값이 바뀔 때마다 다시 그린다.
+    var flashOn: Bool = false
 }
 
 struct PiPMinimalView: View {
@@ -139,12 +143,17 @@ struct PiPMinimalView: View {
     /// 단속구간 진입 또는 과속 주의 — 카드 전체를 붉은 계열로 강조한다.
     private var isAlertMode: Bool { hasCamera || state.isOverSpeed }
 
+    /// 과속 번쩍임의 켜진 위상인지.
+    private var isFlashingOn: Bool { state.overSpeedFlashActive && state.flashOn }
+
     var body: some View {
         ZStack {
-            (isAlertMode ? Self.alertBg : Self.cardBg)
+            // 과속 번쩍임: 전체 사각형이 빨갛게 번쩍인다(경고음 옵션과 무관).
+            (isFlashingOn ? Self.alertStroke.opacity(0.55)
+                : isAlertMode ? Self.alertBg : Self.cardBg)
             RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(isAlertMode ? Self.alertStroke : Self.cardStroke,
-                              lineWidth: isAlertMode ? 3 : 2)
+                .strokeBorder(isAlertMode || state.overSpeedFlashActive ? Self.alertStroke : Self.cardStroke,
+                              lineWidth: isFlashingOn ? 6 : isAlertMode ? 3 : 2)
                 .padding(2.5)
             HStack(alignment: .center, spacing: 0) {
                 leftColumn
@@ -673,6 +682,14 @@ final class PiPManager: NSObject, ObservableObject,
         let over = camera?.isOverSpeed
             ?? limit.map { (speed ?? 0) > Double($0) * DriveSettings.overSpeedFactor }
             ?? false
+        // 과속 번쩍임: 단속구간에서 설정 퍼센테이지 이상 속도면 경고음 옵션이
+        // 꺼져 있어도 무조건 번쩍인다. 위상은 0.5초마다 토글하고 프레임 상태에
+        // 포함시켜, 타이머(0.25초)마다 상태가 달라져 다시 그려지게 한다.
+        let flashActive = camera != nil && limit.map {
+            (speed ?? 0) >= Double($0) * DriveSettings.overSpeedFactor
+        } ?? false
+        let flashOn = flashActive
+            && Int(Date().timeIntervalSince1970 / 0.5) % 2 == 0
         // 경로 안내(TBT·도착 정보)는 대시보드와 같은 공유 서비스에서 읽는다.
         let guide = RouteGuideService.shared.guide
         let arrivalText = guide.map {
@@ -697,7 +714,9 @@ final class PiPManager: NSObject, ObservableObject,
             arrivalTimeText: arrivalText,
             remainingKm: guide.map { $0.remainingM / 1000 },
             batteryPercent: DriveLiveState.shared.batteryPercent,
-            tripDistanceKm: DriveLiveState.shared.activeTripDistanceKm)
+            tripDistanceKm: DriveLiveState.shared.activeTripDistanceKm,
+            overSpeedFlashActive: flashActive,
+            flashOn: flashOn)
     }
 
     private func renderFrame(force: Bool) {

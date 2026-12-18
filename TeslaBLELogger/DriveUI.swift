@@ -49,12 +49,22 @@ enum DriveSettingsKey {
     static let pipEnabled = "settings.pipEnabled"
     /// 주행 화면 스타일. "classic"(원형 게이지, 기본) 또는 "minimal"(미니멀 UI).
     static let driveUIStyle = "settings.driveUIStyle"
-    /// 임시: 미니멀 UI 단속 아이콘 지름(pt).
+    /// 임시: 미니멀 UI 일반 단속 아이콘 지름(pt). (기존 단일 튜닝 키를 일반 단속용으로 유지)
     static let minimalCameraDiameter = "settings.minimalCameraDiameter"
-    /// 임시: 미니멀 UI 단속 아이콘 X 오프셋(pt, 오른쪽 절반 중앙 기준).
+    /// 임시: 미니멀 UI 일반 단속 아이콘 X 오프셋(pt, 오른쪽 절반 중앙 기준).
     static let minimalCameraOffsetX = "settings.minimalCameraOffsetX"
-    /// 임시: 미니멀 UI 단속 아이콘 Y 오프셋(pt, 오른쪽 절반 중앙 기준).
+    /// 임시: 미니멀 UI 일반 단속 아이콘 Y 오프셋(pt, 오른쪽 절반 중앙 기준).
     static let minimalCameraOffsetY = "settings.minimalCameraOffsetY"
+    /// 임시: 미니멀 UI 구간단속 아이콘 지름·X·Y 오프셋(pt).
+    static let minimalCameraSectionDiameter = "settings.minimalCameraSectionDiameter"
+    static let minimalCameraSectionOffsetX = "settings.minimalCameraSectionOffsetX"
+    static let minimalCameraSectionOffsetY = "settings.minimalCameraSectionOffsetY"
+    /// 임시: 미니멀 UI 후면단속 아이콘 지름·X·Y 오프셋(pt).
+    static let minimalCameraBackwardDiameter = "settings.minimalCameraBackwardDiameter"
+    static let minimalCameraBackwardOffsetX = "settings.minimalCameraBackwardOffsetX"
+    static let minimalCameraBackwardOffsetY = "settings.minimalCameraBackwardOffsetY"
+    /// 임시: 단속 미리보기로 띄울 종류("general"/"section"/"backward").
+    static let minimalCameraPreviewKind = "settings.minimalCameraPreviewKind"
     /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄워 위치·크기를 맞추는 미리보기.
     static let minimalCameraPreview = "settings.minimalCameraPreview"
     /// 임시: 미니멀 UI 속도·단속 아이콘 이동 애니메이션 시간(초, 기본 0.45 · 범위 0.20~1.50).

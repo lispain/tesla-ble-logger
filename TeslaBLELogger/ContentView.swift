@@ -54,7 +54,14 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.minimalCameraDiameter) private var minimalCameraDiameter = 94.0
     @AppStorage(DriveSettingsKey.minimalCameraOffsetX) private var minimalCameraOffsetX = 0.0
     @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraSectionDiameter) private var minimalCameraSectionDiameter = 94.0
+    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetX) private var minimalCameraSectionOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetY) private var minimalCameraSectionOffsetY = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraBackwardDiameter) private var minimalCameraBackwardDiameter = 94.0
+    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetX) private var minimalCameraBackwardOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetY) private var minimalCameraBackwardOffsetY = 0.0
     @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
+    @AppStorage(DriveSettingsKey.minimalCameraPreviewKind) private var minimalCameraPreviewKind = "general"
     @AppStorage(DriveSettingsKey.minimalCameraAnimDuration) private var minimalCameraAnimDuration = 0.45
     @ObservedObject private var pip = PiPManager.shared
     #if canImport(ActivityKit)
@@ -210,17 +217,38 @@ struct SettingsView: View {
                 Text("임시: 미니멀 UI 단속 아이콘 튜닝")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(DriveTheme.textPrimary)
-                Text("단속 아이콘 크기(지름)와 위치(오른쪽 절반 중앙 기준 X·Y 오프셋)를 맞춰요. 주행 화면에 바로 반영됩니다.")
+                Text("일반·구간·후면 단속 아이콘의 크기(지름)와 위치(오른쪽 절반 중앙 기준 X·Y 오프셋)를 종류별로 맞춰요. 주행 화면에 바로 반영됩니다.")
                     .font(.system(size: 12))
                     .foregroundStyle(DriveTheme.textSecondary)
             }
             DriveToggleRow(title: "단속 미리보기",
                            subtitle: "단속구간이 아닐 때도 아이콘과 왼쪽 절반 이동을 미리 보여 줘요",
                            isOn: $minimalCameraPreview)
+            if minimalCameraPreview {
+                DriveSegmented(
+                    options: [
+                        (value: "general", label: "일반"),
+                        (value: "section", label: "구간단속"),
+                        (value: "backward", label: "후면단속")
+                    ],
+                    selection: $minimalCameraPreviewKind)
+            }
             DriveHairline()
-            minimalTuningSlider(title: "크기 (지름)", value: $minimalCameraDiameter, range: 40...180)
-            minimalTuningSlider(title: "X 오프셋 (오른쪽 +)", value: $minimalCameraOffsetX, range: -160...160)
-            minimalTuningSlider(title: "Y 오프셋 (아래 +)", value: $minimalCameraOffsetY, range: -100...100)
+            minimalTuningGroup(title: "일반 단속",
+                               diameter: $minimalCameraDiameter,
+                               offsetX: $minimalCameraOffsetX,
+                               offsetY: $minimalCameraOffsetY)
+            DriveHairline()
+            minimalTuningGroup(title: "구간단속",
+                               diameter: $minimalCameraSectionDiameter,
+                               offsetX: $minimalCameraSectionOffsetX,
+                               offsetY: $minimalCameraSectionOffsetY)
+            DriveHairline()
+            minimalTuningGroup(title: "후면단속",
+                               diameter: $minimalCameraBackwardDiameter,
+                               offsetX: $minimalCameraBackwardOffsetX,
+                               offsetY: $minimalCameraBackwardOffsetY)
+            DriveHairline()
             minimalTuningSlider(title: "이동 속도 (애니메이션 시간)", value: $minimalCameraAnimDuration,
                                 range: 0.20...1.50, step: 0.05, format: "%.2f초")
             Text("이동 속도는 단속 미리보기를 켜고 껴 보면서 속도가 가운데 ↔ 왼쪽 절반으로 움직이는 시간을 바로 체감해 볼 수 있어요.")
@@ -230,8 +258,27 @@ struct SettingsView: View {
                 minimalCameraDiameter = 94
                 minimalCameraOffsetX = 0
                 minimalCameraOffsetY = 0
+                minimalCameraSectionDiameter = 94
+                minimalCameraSectionOffsetX = 0
+                minimalCameraSectionOffsetY = 0
+                minimalCameraBackwardDiameter = 94
+                minimalCameraBackwardOffsetX = 0
+                minimalCameraBackwardOffsetY = 0
                 minimalCameraAnimDuration = 0.45
             }
+        }
+    }
+
+    /// 단속 종류 하나의 크기·가로·세로 슬라이더 묶음.
+    private func minimalTuningGroup(title: String, diameter: Binding<Double>,
+                                    offsetX: Binding<Double>, offsetY: Binding<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(DriveTheme.textSecondary)
+            minimalTuningSlider(title: "크기 (지름)", value: diameter, range: 40...180)
+            minimalTuningSlider(title: "X 오프셋 (오른쪽 +)", value: offsetX, range: -160...160)
+            minimalTuningSlider(title: "Y 오프셋 (아래 +)", value: offsetY, range: -100...100)
         }
     }
 

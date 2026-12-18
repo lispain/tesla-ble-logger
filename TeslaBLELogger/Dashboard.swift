@@ -422,7 +422,14 @@ struct DashboardView: View {
     @AppStorage(DriveSettingsKey.minimalCameraOffsetX) private var minimalCameraOffsetX = 0.0
     @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
     /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄우는 미리보기 토글.
+    @AppStorage(DriveSettingsKey.minimalCameraSectionDiameter) private var minimalCameraSectionDiameter = 94.0
+    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetX) private var minimalCameraSectionOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraSectionOffsetY) private var minimalCameraSectionOffsetY = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraBackwardDiameter) private var minimalCameraBackwardDiameter = 94.0
+    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetX) private var minimalCameraBackwardOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraBackwardOffsetY) private var minimalCameraBackwardOffsetY = 0.0
     @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
+    @AppStorage(DriveSettingsKey.minimalCameraPreviewKind) private var minimalCameraPreviewKind = "general"
     /// 임시: 미니멀 UI 속도·단속 아이콘 이동 애니메이션 시간(초, 0.20~1.50).
     @AppStorage(DriveSettingsKey.minimalCameraAnimDuration) private var minimalCameraAnimDuration = 0.45
 
@@ -1264,14 +1271,43 @@ struct DashboardView: View {
 
     private let minimalCardRadius: CGFloat = 22
 
+    /// 미니멀 UI 과속 번쩍임 조건: 단속구간 안에서 현재 속도가 설정 퍼센테이지
+    /// 이상일 때. 단속 경고음 옵션과는 연동하지 않아 경고음이 꺼져 있어도 번쩍인다.
+    private var minimalOverSpeedFlashActive: Bool {
+        guard let camera = activeCamera,
+              let limit = camera.limitKmh ?? speedLimit.limitKmh else { return false }
+        return displayedSpeed(model.lastSample) >= Double(limit) * overSpeedFactorValue
+    }
+
     /// 차량 미연결(sample == nil) 상태에서도 설정의 단속 미리보기·크기·위치·이동 속도를
     /// 차 없이 확인할 수 있도록 5단 레이아웃을 항상 렌더링한다. 각 영역은 옵셔널 샘플을
     /// 받아 값이 없을 때 자리표시자(--, 0, 0.0 km, 00:00 등)를 보여 준다.
     private func minimalDashboard(sample: VehicleSample?) -> some View {
         VStack(spacing: 12) {
-            minimalGearBatteryRow(sample)
-            minimalSpeedArea(sample)
-            minimalPowerBar(sample)
+            // 기어·배터리 줄부터 속도, 회생/가속 바까지의 사각형 구간 전체가
+            // 과속 조건에서 빨갛게 번쩍인다(레이아웃은 그대로, 배경만 깜빡임).
+            VStack(spacing: 12) {
+                minimalGearBatteryRow(sample)
+                minimalSpeedArea(sample)
+                minimalPowerBar(sample)
+            }
+            .background {
+                if minimalOverSpeedFlashActive {
+                    RoundedRectangle(cornerRadius: minimalCardRadius, style: .continuous)
+                        .fill(DriveTheme.red.opacity(0.50))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: minimalCardRadius, style: .continuous)
+                                .strokeBorder(DriveTheme.red, lineWidth: 3)
+                        )
+                        .padding(-10)
+                        .opacity(cameraPulseOn ? 1 : 0.15)
+                        .animation(.easeInOut(duration: 0.45)
+                            .repeatForever(autoreverses: true), value: cameraPulseOn)
+                        .onAppear { cameraPulseOn = true }
+                        .onDisappear { cameraPulseOn = false }
+                        .allowsHitTesting(false)
+                }
+            }
             minimalInfoCard(sample)
             minimalTripSummaryCard(sample)
             footer
@@ -1283,7 +1319,17 @@ struct DashboardView: View {
     private var minimalCameraAlert: CameraAlert? {
         if let camera = activeCamera { return camera }
         guard isMinimalStyle, minimalCameraPreview else { return nil }
-        return CameraAlert(distanceM: 320, limitKmh: 60, name: "단속 미리보기", isOverSpeed: false)
+        switch minimalCameraPreviewKind {
+        case "section":
+            return CameraAlert(distanceM: 320, limitKmh: 60, name: "구간단속 미리보기",
+                               isOverSpeed: false, isSection: true,
+                               sectionAvgSpeedKmh: 58, sectionRemainM: 320)
+        case "backward":
+            return CameraAlert(distanceM: 320, limitKmh: 60, name: "후면단속 미리보기",
+                               isOverSpeed: false, isBackward: true)
+        default:
+            return CameraAlert(distanceM: 320, limitKmh: 60, name: "단속 미리보기", isOverSpeed: false)
+        }
     }
 
     private func minimalGearBatteryRow(_ sample: VehicleSample?) -> some View {
@@ -1351,9 +1397,23 @@ struct DashboardView: View {
         let over = sample.map(isOverLimit) ?? false
         // 미연결이면 0 km/h. 단속 미리보기·아이콘 이동은 샘플 없이도 그대로 동작한다.
         let speed: Double = sample == nil ? 0 : displayedSpeed(sample)
-        let tuneX = CGFloat(minimalCameraOffsetX)
-        let tuneY = CGFloat(minimalCameraOffsetY)
-        let diameter = CGFloat(minimalCameraDiameter)
+        // 종류별 튜닝값: 구간단속이 우선, 그다음 후면단속, 나머지는 일반 단속.
+        let tuneX: CGFloat
+        let tuneY: CGFloat
+        let diameter: CGFloat
+        if camera?.isSection == true {
+            tuneX = CGFloat(minimalCameraSectionOffsetX)
+            tuneY = CGFloat(minimalCameraSectionOffsetY)
+            diameter = CGFloat(minimalCameraSectionDiameter)
+        } else if camera?.isBackward == true {
+            tuneX = CGFloat(minimalCameraBackwardOffsetX)
+            tuneY = CGFloat(minimalCameraBackwardOffsetY)
+            diameter = CGFloat(minimalCameraBackwardDiameter)
+        } else {
+            tuneX = CGFloat(minimalCameraOffsetX)
+            tuneY = CGFloat(minimalCameraOffsetY)
+            diameter = CGFloat(minimalCameraDiameter)
+        }
         let animDuration = min(max(minimalCameraAnimDuration, 0.2), 1.5)
         return GeometryReader { geo in
             let w = geo.size.width
