@@ -21,6 +21,14 @@ final class DriveLiveState: ObservableObject {
     @Published private(set) var vehicleUpdatedAt: Date = .distantPast
     @Published private(set) var gpsSpeedKmh: Double?
     @Published private(set) var gpsUpdatedAt: Date = .distantPast
+    /// 마지막 GPS 수평 정확도(m). 음수면 측정 불가.
+    private var gpsHorizontalAccuracy: Double = -1
+    /// 마지막 GPS 속도 정확도(m/s). 음수면 측정 불가.
+    private var gpsSpeedAccuracy: Double = -1
+    /// 블렌딩·스무딩을 거친 표시 속도. 소스가 바뀌어도 출렁이지 않게
+    /// 목표 속도를 향해 짧은 시간상수로 따라간다.
+    @Published private(set) var smoothedSpeedKmh: Double?
+    private var smoothedUpdatedAt: Date = .distantPast
     /// 기어 표시(P/R/N/D/-). 차량 샘플마다 AppModel이 갱신한다.
     @Published private(set) var gearLabel: String = "-"
     /// 배터리 잔량(%). 경로 안내가 없을 때 PiP 하단 정보 바에 쓴다.
@@ -34,13 +42,23 @@ final class DriveLiveState: ObservableObject {
         guard let kmh else { return }
         vehicleSpeedKmh = max(0, kmh)
         vehicleUpdatedAt = Date()
+        recomputeDisplaySpeed()
     }
 
     /// CLLocation.speed(m/s). 음수면 측정 불가라 무시한다.
-    func updateGPSSpeed(metersPerSecond: Double) {
-        guard metersPerSecond >= 0 else { return }
-        gpsSpeedKmh = metersPerSecond * 3.6
-        gpsUpdatedAt = Date()
+    /// 정확도도 함께 받아, GPS가 약해지면 BLE로 빠르게 넘기는 판단에 쓴다.
+    func updateGPSSpeed(metersPerSecond: Double,
+                        horizontalAccuracy: Double = -1,
+                        speedAccuracy: Double = -1) {
+        // 정확도가 나빠진 사실 자체는 속도값이 없어도 기록한다.
+        // 그래야 터널 진입처럼 속도 측정이 끊기는 순간 BLE로 바로 넘어간다.
+        gpsHorizontalAccuracy = horizontalAccuracy
+        gpsSpeedAccuracy = speedAccuracy
+        if metersPerSecond >= 0 {
+            gpsSpeedKmh = metersPerSecond * 3.6
+            gpsUpdatedAt = Date()
+        }
+        recomputeDisplaySpeed()
     }
 
     /// PiP 왼쪽 기어 배지(P/R/N/D).
@@ -61,19 +79,103 @@ final class DriveLiveState: ObservableObject {
         if activeTripDistanceKm != km { activeTripDistanceKm = km }
     }
 
-    /// 표시할 속도 — **GPS 우선**(2026-12-18 확정).
-    /// 10초 안에 갱신된 폰 GPS 속도를 가장 먼저 쓰고, GPS가 없거나 10초를 넘겼을
-    /// 때만(터널·지하차도 등) 차량 BLE 속도를 대신 쓴다. 둘 다 오래됐으면 nil
-    /// (오래된 속도를 현재 속도처럼 보여 주지 않는다).
+    /// 표시할 속도 — **GPS 우선**(2026-12-18 확정)이되, GPS 정확도가
+    /// 나빠지거나 갱신이 늦어지면 10초를 기다리지 않고 BLE 속도로 빠르게
+    /// 넘어간다(0.7.89). 전환은 가중 블렌딩 + 스무딩으로 출렁임을 막는다.
+    /// 둘 다 오래됐으면 nil(오래된 속도를 현재 속도처럼 보여 주지 않는다).
     var displaySpeedKmh: Double? {
         let now = Date()
-        if let gpsSpeedKmh, now.timeIntervalSince(gpsUpdatedAt) < 10 {
-            return gpsSpeedKmh
+        let gpsFresh = gpsSpeedKmh != nil && now.timeIntervalSince(gpsUpdatedAt) < 10
+        let vehicleFresh = vehicleSpeedKmh != nil && now.timeIntervalSince(vehicleUpdatedAt) < 10
+        guard gpsFresh || vehicleFresh else { return nil }
+        // 갱신은 GPS/BLE 업데이트 쪽에서만 한다. 뷰가 읽는 도중
+        // @Published를 바꾸면 SwiftUI 경고·루프가 생길 수 있다.
+        return smoothedSpeedKmh
+    }
+
+    /// GPS 신뢰 가중치(0~1). 정확도·신선도가 나빠질수록 0에 가까워져
+    /// BLE 속도로 자연스럽게 넘어간다. 경계에서 갑자기 바뀌지 않도록
+    /// 구간을 두고 선형으로 줄인다(히스테리시스 역할).
+    private func gpsWeight(now: Date) -> Double {
+        guard gpsSpeedKmh != nil else { return 0 }
+        let age = now.timeIntervalSince(gpsUpdatedAt)
+        // 갱신 신선도: 1.5초까지 온전, 3초면 0 (예전 10초 대기 제거)
+        let ageWeight: Double
+        if age <= 1.5 {
+            ageWeight = 1
+        } else if age >= 3 {
+            ageWeight = 0
+        } else {
+            ageWeight = 1 - (age - 1.5) / 1.5
         }
-        if let vehicleSpeedKmh, now.timeIntervalSince(vehicleUpdatedAt) < 10 {
-            return vehicleSpeedKmh
+        // 수평 정확도: 15m 이하면 온전, 50m 이상이면 0
+        let accuracyWeight: Double
+        if gpsHorizontalAccuracy < 0 {
+            accuracyWeight = 0
+        } else if gpsHorizontalAccuracy <= 15 {
+            accuracyWeight = 1
+        } else if gpsHorizontalAccuracy >= 50 {
+            accuracyWeight = 0
+        } else {
+            accuracyWeight = 1 - (gpsHorizontalAccuracy - 15) / 35
         }
-        return nil
+        // 속도 정확도: 1m/s 이하면 온전, 3m/s 이상이면 0. 측정 불가(-1)는
+        // 수평 정확도만으로 판단한다(기기·상황에 따라 비어 있을 수 있음).
+        let speedAccuracyWeight: Double
+        if gpsSpeedAccuracy < 0 {
+            speedAccuracyWeight = 1
+        } else if gpsSpeedAccuracy <= 1 {
+            speedAccuracyWeight = 1
+        } else if gpsSpeedAccuracy >= 3 {
+            speedAccuracyWeight = 0
+        } else {
+            speedAccuracyWeight = 1 - (gpsSpeedAccuracy - 1) / 2
+        }
+        return min(ageWeight, accuracyWeight, speedAccuracyWeight)
+    }
+
+    /// 목표 속도를 정해 스무딩 값을 그쪽으로 이동시킨다.
+    /// BLE는 주행 중 0.2초 주기라 GPS가 끊겨도 이 함수가 계속 불려
+    /// 전환이 진행된다.
+    private func recomputeDisplaySpeed(now: Date = Date()) {
+        let vehicleFresh = vehicleSpeedKmh != nil
+            && now.timeIntervalSince(vehicleUpdatedAt) < 5
+        let weight = gpsWeight(now: now)
+        let target: Double?
+        if let gpsSpeedKmh, weight > 0, vehicleFresh, let vehicleSpeedKmh {
+            target = gpsSpeedKmh * weight + vehicleSpeedKmh * (1 - weight)
+        } else if let gpsSpeedKmh, weight > 0 {
+            target = gpsSpeedKmh
+        } else if vehicleFresh {
+            target = vehicleSpeedKmh
+        } else if let gpsSpeedKmh, now.timeIntervalSince(gpsUpdatedAt) < 10 {
+            // BLE까지 없으면 약한 GPS라도 마지막 수단으로 쓴다.
+            target = gpsSpeedKmh
+        } else if let vehicleSpeedKmh, now.timeIntervalSince(vehicleUpdatedAt) < 10 {
+            target = vehicleSpeedKmh
+        } else {
+            target = nil
+        }
+        guard let target else {
+            smoothedSpeedKmh = nil
+            smoothedUpdatedAt = now
+            return
+        }
+        guard let current = smoothedSpeedKmh else {
+            smoothedSpeedKmh = target
+            smoothedUpdatedAt = now
+            return
+        }
+        let dt = now.timeIntervalSince(smoothedUpdatedAt)
+        smoothedUpdatedAt = now
+        // 큰 점프(출발·재연결)는 바로 맞추고, 평소엔 시간상수 0.3초로
+        // 따라가 소스 전환·mph 계단(BLE 약 1.6km/h 단위)을 부드럽게 한다.
+        if dt > 2 || abs(target - current) > 30 {
+            smoothedSpeedKmh = target
+            return
+        }
+        let alpha = 1 - exp(-max(dt, 0) / 0.3)
+        smoothedSpeedKmh = current + (target - current) * alpha
     }
 }
 

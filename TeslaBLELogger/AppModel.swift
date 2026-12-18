@@ -314,7 +314,9 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.lastPhoneLocation = location
                 DriveLiveState.shared.updateGPSSpeed(
-                    metersPerSecond: location.speed)
+                    metersPerSecond: location.speed,
+                    horizontalAccuracy: location.horizontalAccuracy,
+                    speedAccuracy: location.speedAccuracy)
                 // BLE 샘플이 멈춰도 이번 구간 거리·단속 안내가 폰 GPS로 이어지게 한다.
                 self.recorder.accumulatePhoneLocation(location)
                 self.isRecordingTrip = self.recorder.isRecording
