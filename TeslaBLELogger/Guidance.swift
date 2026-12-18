@@ -394,7 +394,7 @@ final class RouteGuideService: ObservableObject {
             steps = []
             restSeeds = []
             restNote = ""
-            destinationName = destinationName
+            self.destinationName = destinationName
             restService.clear()
         }
         // 네트워크 호출만 제한하고, 남은 거리 계산은 매 표본마다 새로 한다.

@@ -33,10 +33,11 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
         // 오래됐거나 정확도가 나쁜 좌표가 현위치를 튀게 하지 않게 거른다.
         // (desiredAccuracy는 이미 내비용 최고 정확도, 거리 필터 없음)
         let now = Date()
-        let usable = locations.filter {
-            $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= 100
-                && now.timeIntervalSince($0.timestamp) <= 10
-                && (lastLocation.map { last in $0.timestamp > last.timestamp } ?? true)
+        let previous = lastLocation
+        let usable = locations.filter { location in
+            location.horizontalAccuracy >= 0 && location.horizontalAccuracy <= 100
+                && now.timeIntervalSince(location.timestamp) <= 10
+                && (previous.map { location.timestamp > $0.timestamp } ?? true)
         }
         guard let location = usable.last else { return }
         lastLocation = location
