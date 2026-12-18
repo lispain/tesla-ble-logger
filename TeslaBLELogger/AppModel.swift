@@ -31,14 +31,6 @@ final class AppModel: ObservableObject {
             else { KeychainStore.save(Data(kakaoNativeKey.utf8), account: "kakao-native-key") }
         }
     }
-    /// 목적지 검색에 함께 쓰는 Google Places API (New) 키.
-    /// 카카오 REST 키와 같이 넣으면 두 검색 결과를 합쳐 보여 준다.
-    @Published var googlePlacesKey: String = "" {
-        didSet {
-            if googlePlacesKey.isEmpty { KeychainStore.delete(account: "google-places-key") }
-            else { KeychainStore.save(Data(googlePlacesKey.utf8), account: "google-places-key") }
-        }
-    }
     @Published var isSendingDestination = false
     @Published var destinationStatus = ""
     @Published var sendRecords: [SendRecord] = []
@@ -51,7 +43,6 @@ final class AppModel: ObservableObject {
     @Published var companyLatitudeText: String = "37.481444" { didSet { saveSetting(companyLatitudeText, "companyLatitude") } }
     @Published var companyLongitudeText: String = "126.883874" { didSet { saveSetting(companyLongitudeText, "companyLongitude") } }
     @Published var activeRouteText = ""
-    @Published var preferredDestinationVariant: TeslaBLEService.DestinationVariant = .default
 
     /// 사용자가 방금 '기록 중지'를 눌렀을 때, 이 시간 동안은 자동 시작을 건너뛰다.
     /// (앱이 강제 종료되면 초기화되는 메모리 값이라 충분하다.)
@@ -69,24 +60,6 @@ final class AppModel: ObservableObject {
     private var routeAutoSwitch = true
     private var routeGroupId = UUID()
     var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
-
-    /// 이번 실행 동안 알아낸 Google Place ID. 같은 장소를 다시 보낼 때 재조회를 건너뛰려고 둔다.
-    /// (장소 id는 이름+좌표라 재검색해도 같은 키가 나온다. 앱을 끄면 사라진다.)
-    private var placeIDCache: [String: String] = [:]
-
-    private func placeWithCachedID(_ place: DestinationPlace) -> DestinationPlace {
-        guard place.googlePlaceId == nil, let id = placeIDCache[place.id], !id.isEmpty else {
-            return place
-        }
-        var copy = place
-        copy.googlePlaceId = id
-        return copy
-    }
-
-    private func cachePlaceID(_ id: String?, for place: DestinationPlace) {
-        guard let id, !id.isEmpty else { return }
-        placeIDCache[place.id] = id
-    }
 
     /// 이름·주소가 모두 비었거나 좌표가 0,0인 목적지는 보내지 않는다.
     /// 그대로 보내면 차가 주소를 다시 검색해 A·B·C·D 후보 목록을 띄운다.
@@ -116,14 +89,6 @@ final class AppModel: ObservableObject {
         }
         if let data = KeychainStore.load(account: "kakao-native-key") {
             kakaoNativeKey = String(data: data, encoding: .utf8) ?? ""
-        }
-        if let data = KeychainStore.load(account: "google-places-key") {
-            googlePlacesKey = String(data: data, encoding: .utf8) ?? ""
-        } else if let legacy = UserDefaults.standard.string(forKey: DriveSettingsKey.googlePlacesKey),
-                  !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // 0.7.31까지 설정 화면이 UserDefaults에 두던 키를 Keychain으로 옮긴다.
-            googlePlacesKey = legacy
-            UserDefaults.standard.removeObject(forKey: DriveSettingsKey.googlePlacesKey)
         }
         legs = recorder.legs
         recorder.vehicleName = vehicleName
@@ -227,24 +192,6 @@ final class AppModel: ObservableObject {
         saveSetting(companyLatitudeText, "companyLatitude")
         saveSetting(companyLongitudeText, "companyLongitude")
         sendRecords = Self.loadSendRecords()
-        // 0.6.1에서 기본 형식이 이름만+좌표에서 이름+주소+좌표로 바뀌었다.
-        // 0.7.53에서 한 번 더 승계한다: 실차 진단으로 골라 둔 형식(주소만·좌표만·
-        // Place ID 등)이 남아 있으면 차가 주소를 다시 검색해 A·B·C·D 검색 목록을
-        // 띄우므로, 저장돼 있던 값과 상관없이 기본값(이름+주소+좌표, order=0)으로 맞췄다.
-        // 0.7.56에서는 기본값이 Tesdrive와 같은 field 90 `location:위도|경도|이름`으로
-        // 바뀌었으므로 버전을 4로 올려 저장돼 있던 형식을 다시 기본값으로 맞춘다.
-        // 이후 사용자가 진단 메뉴에서 직접 고른 값은 그대로 유지된다.
-        let variantVersion = 4
-        if UserDefaults.standard.integer(forKey: "preferredDestinationVariantVersion") >= variantVersion,
-           let raw = UserDefaults.standard.string(forKey: "preferredDestinationVariant"),
-           let variant = TeslaBLEService.DestinationVariant(rawValue: raw) {
-            preferredDestinationVariant = variant
-        } else {
-            preferredDestinationVariant = .default
-            UserDefaults.standard.set(preferredDestinationVariant.rawValue,
-                                      forKey: "preferredDestinationVariant")
-            UserDefaults.standard.set(variantVersion, forKey: "preferredDestinationVariantVersion")
-        }
         locationManager.onLocation = { [weak self] location in
             Task { @MainActor in
                 DriveLiveState.shared.updateGPSSpeed(
@@ -349,10 +296,19 @@ final class AppModel: ObservableObject {
         let near = locationManager.lastLocation.map {
             (lat: $0.coordinate.latitude, lon: $0.coordinate.longitude)
         }
-        let result = await PlaceSearch.searchCombined(
-            keyword: keyword, kakaoKey: kakaoKey, googleKey: googlePlacesKey, near: near)
-        destinationStatus = result.status
-        return result.places
+        let key = kakaoKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            destinationStatus = "설정에서 카카오 REST 키를 먼저 넣어 주세요"
+            return []
+        }
+        do {
+            let places = try await KakaoPlaceSearch.search(keyword: keyword, apiKey: key, near: near)
+            destinationStatus = "검색 결과 \(places.count)개"
+            return places
+        } catch {
+            destinationStatus = error.localizedDescription
+            return []
+        }
     }
 
     /// 주소 한 줄을 카카오 주소 검색으로 좌표로 바꾼다. 집/회사 설정에서 쓴다.
@@ -445,12 +401,8 @@ final class AppModel: ObservableObject {
         updateActiveRouteText()
         Task {
             do {
-                let place = placeWithCachedID(stop.place)
-                let usedPlaceId = try await service.sendDestination(
-                    vin: vin, place: place, variant: preferredDestinationVariant,
-                    googlePlacesKey: googlePlacesKey)
-                cachePlaceID(usedPlaceId, for: place)
-                recordSend(stop: stop, index: index, total: total, googlePlaceId: usedPlaceId)
+                try await service.sendDestination(vin: vin, place: stop.place)
+                recordSend(stop: stop, index: index, total: total)
                 #if canImport(ActivityKit)
                 LiveActivityManager.shared.start(destination: stop.place.name,
                                                  sample: lastSample, reason: "목적지 전송")
@@ -502,7 +454,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func recordSend(stop: StopDraft, index: Int, total: Int, googlePlaceId: String? = nil) {
+    private func recordSend(stop: StopDraft, index: Int, total: Int) {
         let record = SendRecord(
             groupId: routeGroupId,
             sentAt: Date(),
@@ -518,8 +470,7 @@ final class AppModel: ObservableObject {
             latitude: stop.place.latitude,
             longitude: stop.place.longitude,
             isClient: stop.effectiveIsClient,
-            clientName: stop.effectiveClientName,
-            googlePlaceId: googlePlaceId
+            clientName: stop.effectiveClientName
         )
         sendRecords.append(record)
         Self.saveSendRecords(sendRecords)
@@ -559,44 +510,6 @@ final class AppModel: ObservableObject {
     private static func saveSendRecords(_ records: [SendRecord]) {
         if let data = try? JSONEncoder().encode(records) {
             UserDefaults.standard.set(data, forKey: sendRecordsKey)
-        }
-    }
-
-    func setPreferredDestinationVariant(_ variant: TeslaBLEService.DestinationVariant) {
-        preferredDestinationVariant = variant
-        UserDefaults.standard.set(variant.rawValue, forKey: "preferredDestinationVariant")
-        UserDefaults.standard.set(3, forKey: "preferredDestinationVariantVersion")
-        destinationStatus = "기본 전송 형식을 저장했어요: \(variant.label)"
-        service.onLog?("기본 목적지 전송 형식 저장: \(variant.label)")
-    }
-
-    func sendDestination(_ place: DestinationPlace, variant: TeslaBLEService.DestinationVariant) {
-        guard vin.count == 17 else { destinationStatus = "VIN은 17자리여야 합니다"; return }
-        guard isSendable(place) else {
-            destinationStatus = "목적지 주소·좌표가 비어 있어 전송하지 않았어요"
-            service.onLog?("목적지 전송 건너뜀: 주소·좌표 비어 있음 · \(place.name) · \(place.address)")
-            return
-        }
-        service.saveVIN(vin)
-        isSendingDestination = true
-        destinationStatus = "전송 중..."
-        Task {
-            do {
-                let placeWithID = placeWithCachedID(place)
-                let usedPlaceId = try await service.sendDestination(vin: vin, place: placeWithID, variant: variant,
-                                                  googlePlacesKey: googlePlacesKey)
-                cachePlaceID(usedPlaceId, for: placeWithID)
-                destinationStatus = "전송 완료. 차 화면에서 바로 경로가 설정되는지 확인하세요"
-                #if canImport(ActivityKit)
-                LiveActivityManager.shared.start(destination: place.name,
-                                                 sample: lastSample, reason: "목적지 전송")
-                #endif
-                PiPManager.shared.prepareIfEnabled()
-            } catch {
-                destinationStatus = "전송 실패: \(error.localizedDescription)"
-                service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription)")
-            }
-            isSendingDestination = false
         }
     }
 

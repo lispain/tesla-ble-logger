@@ -187,15 +187,13 @@ struct SettingsView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { showKakaoKeys.toggle() }
                 } label: {
                     DriveDisclosureRow(title: "카카오 키 입력",
-                                       subtitle: "REST 키 · 네이티브 앱 키 · Google Places 키",
+                                       subtitle: "REST 키 · 네이티브 앱 키",
                                        isExpanded: showKakaoKeys)
                 }
                 .buttonStyle(.plain)
                 if showKakaoKeys {
                     kakaoKeyFields
                 }
-                DriveHairline()
-                destinationVariantRow
                 DriveHairline()
                 DriveToggleRow(title: "과속 단속 경고",
                                subtitle: "고속도로 \(CameraAlertDistance.label(highwayCameraAlertDistance)) · 국도·시내 \(CameraAlertDistance.label(localCameraAlertDistance)) 전부터 안내",
@@ -326,45 +324,12 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 목적지 전송 형식 기본값을 고르는 줄 (실차 테스트 뒤 제거할 임시 항목).
-    /// 실제 테스트 전송은 목적지 탭의 '목적지 전송 형식' 카드에서 한다.
-    private var destinationVariantRow: some View {
-        DriveInfoRow(title: "목적지 전송 형식",
-                     subtitle: model.preferredDestinationVariant.label) {
-            Menu {
-                ForEach(Array(TeslaBLEService.DestinationVariant.diagnosticVariants.enumerated()),
-                        id: \.offset) { index, variant in
-                    Button {
-                        model.setPreferredDestinationVariant(variant)
-                    } label: {
-                        if model.preferredDestinationVariant == variant {
-                            Label("진단 \(index + 1) · \(variant.label)", systemImage: "checkmark")
-                        } else {
-                            Text("진단 \(index + 1) · \(variant.label)")
-                        }
-                    }
-                }
-            } label: {
-                Text("변경")
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(DriveTheme.blue)
-            }
-        }
-    }
-
     private var kakaoKeyFields: some View {
         VStack(alignment: .leading, spacing: 10) {
             SecureField("Kakao REST API 키", text: $model.kakaoKey)
                 .autocorrectionDisabled()
                 .driveField()
             Text("목적지 검색·경로 안내에 쓰는 키예요. 키는 이 폰에만 저장됩니다.")
-                .font(.system(size: 12))
-                .foregroundStyle(DriveTheme.textSecondary)
-            SecureField("Google Places API 키", text: $model.googlePlacesKey)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .driveField()
-            Text("목적지 검색에 함께 써요. 카카오 키와 같이 넣으면 두 결과를 합쳐 보여 주고, 키가 카카오 키만 있으면 카카오로만 찾습니다. Google Cloud에서 Places API (New)를 켠 키로, 목적지 전송 형식 진단 13(Google Place ID)에도 씁니다. 키는 이 폰에만 저장됩니다.")
                 .font(.system(size: 12))
                 .foregroundStyle(DriveTheme.textSecondary)
             SecureField("카카오 네이티브 앱 키 (단속 안내용)", text: $model.kakaoNativeKey)
