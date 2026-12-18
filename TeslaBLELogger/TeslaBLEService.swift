@@ -126,6 +126,7 @@ final class TeslaBLEService {
         hasCachedChargeState = false
         hasCachedClimateState = false
         hasCachedTirePressure = false
+        resetKnownDriveCache()
         status = .idle
     }
 
@@ -202,6 +203,7 @@ final class TeslaBLEService {
                 hasCachedChargeState = false
                 hasCachedClimateState = false
                 hasCachedTirePressure = false
+                resetKnownDriveCache()
                 lastChargeFetchAt = .distantPast
                 lastClimateFetchAt = .distantPast
                 lastTirePressureFetchAt = .distantPast
@@ -214,7 +216,9 @@ final class TeslaBLEService {
                         if failures > 0 { log("데이터 조회 성공 (재시도 \(failures)회 후)") }
                         failures = 0
                         status = .connected
-                        let sample = Self.sample(from: data)
+                        // 응답에서 기어·누적거리가 빠졌거나 주행 요청이 한 턴 실패해도
+                        // 직전에 확인한 값이 화면에서 사라지지 않게 캐시로 채운다.
+                        let sample = sampleWithKnownDriveCache(from: data)
                         // 다음 턴부터는 이번에 읽은 기어 상태에 맞춰 요청 묶음과 간격을 고른다.
                         isDrivingPoll = sample.gear.isDriving
                         onSample?(sample)
@@ -255,6 +259,7 @@ final class TeslaBLEService {
                 hasCachedChargeState = false
                 hasCachedClimateState = false
                 hasCachedTirePressure = false
+                resetKnownDriveCache()
                 if shouldStayConnected && !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: Self.reconnectDelayNanoseconds)
                 }
@@ -269,6 +274,33 @@ final class TeslaBLEService {
         hasCachedChargeState = false
         hasCachedClimateState = false
         hasCachedTirePressure = false
+        resetKnownDriveCache()
+    }
+
+    /// 기어·누적거리 캐시. BLE 응답에 driveState 필드가 하나 빠지거나 주행 요청이
+    /// 한 턴 실패해도 직전 유효 값을 유지해 화면의 기어·누적거리가 사라지지 않게 한다.
+    /// 세션이 새로 시작되거나 연결이 끊길 때 초기화한다.
+    private var lastKnownGear: Gear = .unknown
+    private var lastKnownOdometerKm: Double?
+
+    private func resetKnownDriveCache() {
+        lastKnownGear = .unknown
+        lastKnownOdometerKm = nil
+    }
+
+    private func sampleWithKnownDriveCache(from data: CarServer_VehicleData) -> VehicleSample {
+        var sample = Self.sample(from: data)
+        if sample.gear == .unknown {
+            sample.gear = lastKnownGear
+        } else {
+            lastKnownGear = sample.gear
+        }
+        if let odometerKm = sample.odometerKm {
+            lastKnownOdometerKm = odometerKm
+        } else {
+            sample.odometerKm = lastKnownOdometerKm
+        }
+        return sample
     }
 
     /// 목적지 전송은 실차 검증된 field 90 `location:위도|경도|encodeURIComponent(이름)`
@@ -351,6 +383,7 @@ final class TeslaBLEService {
     private var hasCachedTirePressure = false
     private var lastTirePressureFetchAt: Date = .distantPast
     private let slowExtraCategoryInterval: TimeInterval = 25
+    // 기어·누적거리(lastKnownGear·lastKnownOdometerKm)는 주행 응답이 빠진 턴에도 유지한다.
 
     private func fetchDataWithFallbacks(_ vehicle: TeslaVehicle, attempt: Int) async throws -> CarServer_VehicleData {
         vehicle.flags = TeslaVehicle.defaultFlags

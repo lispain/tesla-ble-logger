@@ -579,6 +579,9 @@ struct DashboardView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 16)
             }
+            // 경로 상세를 펼치면 바깥 ScrollView의 스크롤을 끈다. 바깥·안쪽이 모두
+            // 세로 ScrollView라 그대로 두면 제스처가 서로 막혀 패널 목록이 스크롤되지 않는다.
+            .scrollDisabled(routePanelExpanded)
         }
     }
 
@@ -874,9 +877,13 @@ struct DashboardView: View {
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.bottom, 6)
+                    .padding(.top, 2)
+                    .padding(.bottom, 10)
                 }
+                // 최대 높이 제한 안에서 내용이 넘치면 패널 안에서 스크롤된다.
+                // 바깥 ScrollView는 패널이 펼쳐진 동안 비활성화(.scrollDisabled)된다.
                 .frame(maxHeight: listMaxHeight)
+                .clipped()
             }
 
             if showChargerLegend {
