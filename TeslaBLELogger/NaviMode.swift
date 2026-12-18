@@ -245,7 +245,7 @@ struct NaviMapView: UIViewRepresentable {
             guard let coordinate = parent.location else { return }
             let moved = lastCenter.map {
                 GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: coordinate.latitude, lon2: coordinate.longitude) ?? 0
+                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
             } ?? .greatestFiniteMagnitude
             if moved > 8 {
                 if let lastCenter {
@@ -294,7 +294,7 @@ struct NaviMapView: UIViewRepresentable {
             }
             let moved = lastProject.map {
                 GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: location.latitude, lon2: location.longitude) ?? 0
+                                  lat2: location.latitude, lon2: location.longitude)
             } ?? .greatestFiniteMagnitude
             if moved > 15 || !hasCamera {
                 alongM = line.project(lat: location.latitude, lon: location.longitude).alongM
@@ -320,7 +320,7 @@ struct NaviMapView: UIViewRepresentable {
             guard parent.follow else { return }
             let moved = lastCameraCenter.map {
                 GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
-                                  lat2: coordinate.latitude, lon2: coordinate.longitude) ?? 0
+                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
             } ?? .greatestFiniteMagnitude
             let headingChanged = GeoMath.angleDiff(map.camera.heading, heading) > 2
             guard recentered || moved > 2 || headingChanged else { return }
