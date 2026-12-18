@@ -1485,23 +1485,24 @@ struct DashboardView: View {
         }
     }
 
-    /// 앞좌/앞우 · 뒤좌/뒤우 2×2 공기압(psi) + 작은 psi 단위. 값이 없으면 "-".
+    /// 앞좌/앞우 · 뒤좌/뒤우 2×2 공기압 숫자만 표시(단위 psi 글자 없음, 2026-12-18 요청). 값이 없으면 "-".
     private func minimalTireCell(_ sample: VehicleSample) -> some View {
-        let valueFont = Font.system(size: 20, weight: .semibold).monospacedDigit()
-        return VStack(spacing: 5) {
+        let valueFont = Font.system(size: 21, weight: .semibold).monospacedDigit()
+        return VStack(spacing: 6) {
             HStack(spacing: 16) {
                 Text(sample.tirePressureFLPsi.map { "\($0)" } ?? "-")
+                    .frame(width: 34)
                 Text(sample.tirePressureFRPsi.map { "\($0)" } ?? "-")
+                    .frame(width: 34)
             }
             .font(valueFont)
             HStack(spacing: 16) {
                 Text(sample.tirePressureRLPsi.map { "\($0)" } ?? "-")
+                    .frame(width: 34)
                 Text(sample.tirePressureRRPsi.map { "\($0)" } ?? "-")
+                    .frame(width: 34)
             }
             .font(valueFont)
-            Text("psi")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(DriveTheme.textSecondary)
         }
         .foregroundStyle(DriveTheme.textPrimary)
         .accessibilityElement(children: .ignore)
@@ -1526,16 +1527,18 @@ struct DashboardView: View {
         }
     }
 
+    /// 누적거리: 아래 카드와 같은 순서로 위에 큰 숫자(소수점 없는 정수 km, 예: 167,070 km),
+    /// 아래에 작은 회색 라벨 '누적거리'.
     private func minimalOdometerCell(_ sample: VehicleSample) -> some View {
-        VStack(spacing: 6) {
-            Text("누적거리")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(DriveTheme.textSecondary)
+        VStack(spacing: 4) {
             Text(minimalOdometerText(sample))
-                .font(.system(size: 19, weight: .bold).monospacedDigit())
+                .font(.system(size: 20, weight: .bold).monospacedDigit())
                 .foregroundStyle(DriveTheme.textPrimary)
                 .lineLimit(1)
-                .minimumScaleFactor(0.6)
+                .minimumScaleFactor(0.55)
+            Text("누적거리")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(DriveTheme.textSecondary)
         }
         .padding(.horizontal, 4)
     }
