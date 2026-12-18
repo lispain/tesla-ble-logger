@@ -60,6 +60,10 @@ enum DriveSettingsKey {
     /// 국도·시내 단속 안내 거리(m). 기본값 600m.
     static let localCameraAlertDistance = "settings.localCameraAlertDistance"
 
+    /// 경유지 자동 전환 거리(km). 경유지까지 이 거리 안으로 들어오면 다음 목적지를 자동 전송한다.
+    /// 기본값 2km, 범위 2~10km.
+    static let waypointAutoSwitchKm = "settings.waypointAutoSwitchKm"
+
     // 카카오내비 설정처럼 음성 안내를 항목별로 켜고 끈다(마스터는 voiceGuide).
     /// 과속·신호·구간·후면 단속 카메라 안내. 기본값 true.
     static let voiceCamera = "settings.voiceCamera"
@@ -135,6 +139,11 @@ enum DriveSettings {
     static var localCameraAlertDistance: Int {
         UserDefaults.standard.object(forKey: DriveSettingsKey.localCameraAlertDistance) as? Int
             ?? CameraAlertDistance.localDefault
+    }
+    /// 경유지 자동 전환 거리(km). 2~10km로 클램핑해 반환하고, 값이 없으면 2km.
+    static var waypointAutoSwitchKm: Double {
+        let saved = UserDefaults.standard.object(forKey: DriveSettingsKey.waypointAutoSwitchKm) as? Double
+        return min(max(saved ?? 2, 2), 10)
     }
     /// 음성 안내 세부 항목. 마스터(`voiceGuide`)가 켜져 있을 때만 의미가 있다.
     static var voiceCamera: Bool {

@@ -319,6 +319,8 @@ struct DestinationView: View {
     @State private var waypoints: [StopDraft] = []
     @State private var purpose: TripPurpose = .business
     @State private var autoSwitch = true
+    /// 경유지 자동 전환 거리(km). 설정에 저장해 다음 경로에도 이어진다(2~10km).
+    @AppStorage(DriveSettingsKey.waypointAutoSwitchKm) private var autoSwitchKm = 2.0
     @State private var addingWaypoint = false
     @State private var showSearchResults = false
     @State private var scrollRequest: String?
@@ -830,16 +832,20 @@ struct DestinationView: View {
     private var sendSection: some View {
         VStack(spacing: 10) {
             if !waypoints.isEmpty {
-                DriveSegmented(options: [(true, "2km 전 자동 전환"), (false, "수동 전환")],
+                DriveSegmented(options: [(true, "자동 전환"), (false, "수동 전환")],
                                tint: DriveTheme.blue,
                                selection: $autoSwitch)
+                if autoSwitch {
+                    autoSwitchDistanceSlider
+                }
             }
             DrivePrimaryButton(title: waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송",
                                tint: DriveTheme.blue,
                                enabled: finalStop != nil && !model.isSendingDestination) {
                 guard let finalStop else { return }
                 model.sendRoute(waypoints: waypoints, final: finalStop,
-                                purpose: purpose, autoSwitch: autoSwitch)
+                                purpose: purpose, autoSwitch: autoSwitch,
+                                autoSwitchKm: autoSwitchKm)
             }
             if !model.destinationStatus.isEmpty {
                 Text(model.destinationStatus)
@@ -848,6 +854,39 @@ struct DestinationView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    /// 경유지 자동 전환 거리 슬라이더(2~10km, 1km 간격).
+    private var autoSwitchDistanceSlider: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text("자동 전환 거리")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                Spacer(minLength: 8)
+                Text("\(Int(clampedAutoSwitchKm)) km 전 자동 전환")
+                    .font(.system(size: 14, weight: .heavy))
+                    .foregroundStyle(DriveTheme.blue)
+            }
+            Slider(value: Binding(
+                get: { clampedAutoSwitchKm },
+                set: { autoSwitchKm = min(max($0.rounded(), 2), 10) }
+            ), in: 2...10, step: 1)
+            .tint(DriveTheme.blue)
+            HStack {
+                Text("2 km")
+                Spacer(minLength: 0)
+                Text("10 km")
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(DriveTheme.textTertiary)
+        }
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var clampedAutoSwitchKm: Double {
+        min(max(autoSwitchKm.rounded(), 2), 10)
     }
 
     // MARK: - 최근 전송

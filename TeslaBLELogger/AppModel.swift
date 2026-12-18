@@ -57,14 +57,15 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(value, forKey: key)
     }
 
-    // 진행 중 경로 상태. 경유지 2km 전 자동 전환에 쓴다.
+    // 진행 중 경로 상태. 경유지 자동 전환 거리(기본 2km, 설정 2~10km)에 쓴다.
     // 앱이 재시작돼도 자동 전환이 이어지도록 UserDefaults에 저장한다.
     // (기존에는 메모리 값이라 앱을 다시 열면 경로가 사라져 자동 전환이 안 됐다.)
-    static let autoSwitchMeters: Double = 2000
     private var routeStops: [StopDraft] = []
     private var routeIndex = 0
     private var routePurpose: TripPurpose = .business
     private var routeAutoSwitch = true
+    /// 경로 시작 시 설정한 자동 전환 거리(m). 기본 2km.
+    private var routeAutoSwitchMeters: Double = 2000
     private var routeGroupId = UUID()
     /// 현재 정차지 전송이 성공했는지. 실패하면 자동 재시도하고,
     /// 성공 전에는 다음 목적지로 넘어가지 않는다.
@@ -81,6 +82,8 @@ final class AppModel: ObservableObject {
         var index: Int
         var purpose: TripPurpose
         var autoSwitch: Bool
+        /// 자동 전환 거리(km). 구버전 저장값에는 없을 수 있어 옵셔널(기본 2km).
+        var autoSwitchKm: Double?
         var groupId: UUID
         var currentSent: Bool
         var savedAt: Date
@@ -94,6 +97,7 @@ final class AppModel: ObservableObject {
         }
         let state = PersistedRoute(stops: routeStops, index: routeIndex,
                                    purpose: routePurpose, autoSwitch: routeAutoSwitch,
+                                   autoSwitchKm: routeAutoSwitchMeters / 1000,
                                    groupId: routeGroupId, currentSent: routeCurrentSent,
                                    savedAt: Date())
         if let data = try? JSONEncoder().encode(state) {
@@ -123,6 +127,7 @@ final class AppModel: ObservableObject {
         routeIndex = state.index
         routePurpose = state.purpose
         routeAutoSwitch = state.autoSwitch
+        routeAutoSwitchMeters = (state.autoSwitchKm ?? 2) * 1000
         routeGroupId = state.groupId
         routeCurrentSent = state.currentSent
         updateActiveRouteText()
@@ -537,21 +542,23 @@ final class AppModel: ObservableObject {
     }
 
     /// 경유지 + 최종 목적지 전송. 첫 정차지를 지금 보내고,
-    /// 나머지는 자동(2km 전) 또는 수동 버튼으로 이어 보낸다.
+    /// 나머지는 자동(autoSwitchKm km 전) 또는 수동 버튼으로 이어 보낸다.
     func sendRoute(waypoints: [StopDraft], final: StopDraft,
-                   purpose: TripPurpose, autoSwitch: Bool) {
+                   purpose: TripPurpose, autoSwitch: Bool,
+                   autoSwitchKm: Double = DriveSettings.waypointAutoSwitchKm) {
         routeGeneration += 1
         routeStops = waypoints + [final]
         routeIndex = 0
         routePurpose = purpose
         routeAutoSwitch = autoSwitch
+        routeAutoSwitchMeters = min(max(autoSwitchKm, 2), 10) * 1000
         routeGroupId = UUID()
         routeCurrentSent = false
         lastRouteSendAttemptAt = nil
         saveRouteState()
         startLocationForDestination()
         startLiveTicker()
-        appendLog("진단: 경유 경로 시작 · 정차지 \(routeStops.count)개 · 자동전환=\(autoSwitch) (2km 전)")
+        appendLog("진단: 경유 경로 시작 · 정차지 \(routeStops.count)개 · 자동전환=\(autoSwitch) (\(Self.kmText(routeAutoSwitchMeters)) 전)")
         sendCurrentStop()
     }
 
@@ -631,7 +638,7 @@ final class AppModel: ObservableObject {
                 PiPManager.shared.prepareIfEnabled()
                 if index < total - 1 {
                     destinationStatus = routeAutoSwitch
-                        ? "\(stop.place.name) 전송 완료. 2km 전에 다음 목적지를 자동 전송해요"
+                        ? "\(stop.place.name) 전송 완료. \(Self.kmText(routeAutoSwitchMeters)) 전에 다음 목적지를 자동 전송해요"
                         : "\(stop.place.name) 전송 완료. 다음은 버튼으로 전송하세요"
                 } else {
                     destinationStatus = "\(stop.place.name) 전송 완료"
@@ -665,11 +672,11 @@ final class AppModel: ObservableObject {
                 latitude: current.place.latitude, longitude: current.place.longitude))
             text += String(format: " · 경유지까지 %.1fkm", meters / 1000)
         }
-        text += routeAutoSwitch ? " · 2km 전 자동 전환" : " · 수동 전환"
+        text += routeAutoSwitch ? " · \(Self.kmText(routeAutoSwitchMeters)) 전 자동 전환" : " · 수동 전환"
         activeRouteText = text
     }
 
-    /// 현재 경유지 2km 이내면 다음 목적지를 자동 전송한다.
+    /// 현재 경유지 설정 거리(routeAutoSwitchMeters) 이내면 다음 목적지를 자동 전송한다.
     /// 폰 GPS 콜백·BLE 샘플·1초 타이머 세 경로에서 모두 호출돼,
     /// 어느 한쪽이 멈춰도(BLE 공백, 백그라운드 위치 정지) 판정이 이어진다.
     private func checkAutoSwitch(location: CLLocation, source: String) {
@@ -687,10 +694,17 @@ final class AppModel: ObservableObject {
         guard routeAutoSwitch, routeCurrentSent, !isSendingDestination else { return }
         // 정확도가 너무 낮으면 엉뚱한 위치로 조기 전환할 수 있어 건너뛴다.
         if location.horizontalAccuracy > 200 { return }
-        if meters <= Self.autoSwitchMeters {
-            service.onLog?("경유지 2km 이내 (\(Int(meters))m · \(source)), 다음 목적지 자동 전송")
+        if meters <= routeAutoSwitchMeters {
+            service.onLog?("경유지 \(Self.kmText(routeAutoSwitchMeters)) 이내 (\(Int(meters))m · \(source)), 다음 목적지 자동 전송")
             sendNextStop()
         }
+    }
+
+    /// 자동 전환 거리를 화면·로그 문구에 쓰이는 짧은 문자열로 만든다(2km·3.5km).
+    static func kmText(_ meters: Double) -> String {
+        let km = meters / 1000
+        if abs(km - km.rounded()) < 0.01 { return "\(Int(km.rounded()))km" }
+        return String(format: "%.1fkm", km)
     }
 
     /// 현재 정차지 전송이 실패한 상태면 20초 간격으로 다시 보낸다.
