@@ -155,6 +155,11 @@ final class AppModel: ObservableObject {
             }
             self.isRecordingTrip = self.recorder.isRecording
             self.refreshActiveTrip()
+            // PiP 왼쪽 기어 배지·하단 정보 바(배터리/이번 구간)에 쓸 공유 상태.
+            DriveLiveState.shared.updateGear(sample.gear)
+            DriveLiveState.shared.updateBattery(sample.batteryPercent)
+            DriveLiveState.shared.updateActiveTripDistance(
+                self.isRecordingTrip ? self.activeTripDistanceKm : nil)
             // PiP 자동 표시는 주행 중일 때만: 기어 D·R이거나 구간 기록 중.
             PiPManager.shared.updateDriving(sample.gear.isDriving || self.recorder.isRecording)
             #if canImport(ActivityKit)
@@ -273,6 +278,7 @@ final class AppModel: ObservableObject {
         }
         isRecordingTrip = false
         refreshActiveTrip()
+        DriveLiveState.shared.updateActiveTripDistance(nil)
         // 기록을 멈췄으면 자동 PiP도 내린다.
         PiPManager.shared.updateDriving(false)
         isLogging = false

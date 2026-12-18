@@ -313,6 +313,9 @@ struct ParsedRoute {
 
 @MainActor
 final class RouteGuideService: ObservableObject {
+    /// PiP 타이머처럼 대시보드 뷰 밖에서도 경로 안내(TBT·도착 정보)를 읽을 수 있게 공유한다.
+    static let shared = RouteGuideService()
+
     @Published var guide: RouteGuide?
 
     /// 경로상 휴게소·충전기 (HighwayRestService.swift)

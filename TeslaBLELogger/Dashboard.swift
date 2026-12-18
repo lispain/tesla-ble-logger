@@ -368,7 +368,8 @@ struct DashboardView: View {
     @ObservedObject private var kakaoSafety = KakaoSafetyService.shared
     /// 속도계도 PiP와 같은 공유 상태(GPS 우선 속도)를 본다.
     @ObservedObject private var liveState = DriveLiveState.shared
-    @StateObject private var routeGuide = RouteGuideService()
+    /// PiP도 같은 경로 안내를 읽어야 해서 공유 인스턴스를 본다(Guidance.swift).
+    @ObservedObject private var routeGuide = RouteGuideService.shared
     #if canImport(ActivityKit)
     private let liveActivity = LiveActivityManager.shared
     #endif

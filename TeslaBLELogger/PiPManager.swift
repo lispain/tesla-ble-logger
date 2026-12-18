@@ -21,6 +21,12 @@ final class DriveLiveState: ObservableObject {
     @Published private(set) var vehicleUpdatedAt: Date = .distantPast
     @Published private(set) var gpsSpeedKmh: Double?
     @Published private(set) var gpsUpdatedAt: Date = .distantPast
+    /// 기어 표시(P/R/N/D/-). 차량 샘플마다 AppModel이 갱신한다.
+    @Published private(set) var gearLabel: String = "-"
+    /// 배터리 잔량(%). 경로 안내가 없을 때 PiP 하단 정보 바에 쓴다.
+    @Published private(set) var batteryPercent: Int?
+    /// 기록 중인 이번 구간 거리(km). 기록 중이 아니면 nil.
+    @Published private(set) var activeTripDistanceKm: Double?
 
     private init() {}
 
@@ -35,6 +41,22 @@ final class DriveLiveState: ObservableObject {
         guard metersPerSecond >= 0 else { return }
         gpsSpeedKmh = metersPerSecond * 3.6
         gpsUpdatedAt = Date()
+    }
+
+    /// PiP 왼쪽 기어 배지(P/R/N/D).
+    func updateGear(_ gear: Gear) {
+        let label = gear.label
+        if gearLabel != label { gearLabel = label }
+    }
+
+    /// PiP 하단 정보 바의 배터리 잔량.
+    func updateBattery(_ percent: Int?) {
+        if batteryPercent != percent { batteryPercent = percent }
+    }
+
+    /// PiP 하단 정보 바의 이번 구간 거리(기록 중이 아니면 nil).
+    func updateActiveTripDistance(_ km: Double?) {
+        if activeTripDistanceKm != km { activeTripDistanceKm = km }
     }
 
     /// 표시할 속도 — **GPS 우선**(2026-12-18 확정).
@@ -53,26 +75,39 @@ final class DriveLiveState: ObservableObject {
     }
 }
 
-// MARK: - PiP A 미니멀 (속도 크게 + 단속 아이콘 옆)
+// MARK: - PiP 1안 · 좌우 분할 균형형 (원형 게이지 제외)
 //
-// 사용자 확정값(미리보기 상대값, 2026-12-17)을 기준 레이아웃에 환산해 적용한다.
-// - 속도 숫자 121% · 가로 0 · 세로 0   (기준 112pt → 135.5pt)
-// - km/h 단위 100% · 가로 +19 · 세로 0 (기준 28pt, 오른쪽으로 19pt)
-// - 단속 아이콘 151% · 가로 -13 · 세로 0 (기준 지름 72 → 108.7, 왼쪽으로 13pt)
-// 구간단속 아이콘도 같은 자리에 같은 방식으로 표시한다(평균속도 상단 포함이라
-// 전체 높이를 맞추려고 지름만 0.86배로 줄인다. 대시보드와 같은 처리).
-// 흰 원 안 확정값(일반 91%/-1/-4, 구간 글씨 96%/0/-4, 구간 숫자 92%/0/-6)은
-// CameraAlertIcon이 그대로 담당한다.
+// 2026-12-18 사용자 선택: 3가지 시안 중 1안(좌우 분할 균형형), 단 왼쪽 원형 게이지는 뺀다.
+// - 왼쪽: 큰 현재 속도 숫자 + km/h + 아래 기어 배지(P/R/N/D).
+//         평소엔 다크 카드, 단속구간 진입·과속 주의 시 붉은 계열 테두리/배경 강조.
+// - 오른쪽 (평소 주행): 위쪽 파란 TBT 카드(화살표 + 거리 + 안내 + 다음 안내 1줄),
+//         아래쪽 도착 정보 바(HH:mm 도착 · X.X km, 경로가 없으면 배터리/이번 구간).
+// - 오른쪽 (단속구간): 위쪽 단속 경고 카드(CameraAlertIcon 표지판 + 남은 거리 배지 +
+//         '전방 단속' / '과속 주의' 또는 '정속 주행'), 아래쪽 콤팩트 TBT 바.
+// 경로 안내는 RouteGuideService.shared를, 기어·배터리·이번 구간은 DriveLiveState를 읽는다.
 
 struct PiPFrameState: Equatable {
     var speedText: String
     var isOverSpeed: Bool
+    var gearText: String
     var cameraLimitKmh: Int?
     var cameraDistanceM: Double?
     var isSection: Bool
     var isBackward: Bool
     var sectionAvgSpeedKmh: Int?
     var roadLimitKmh: Int?
+    // 경로 안내(TBT)
+    var nextGuidance: String?
+    var nextDistanceM: Double?
+    var secondGuidance: String?
+    var secondDistanceM: Double?
+    /// 도착 예정 시각("HH:mm"). 경로가 없으면 nil.
+    var arrivalTimeText: String?
+    /// 남은 거리(km). 경로가 없으면 nil.
+    var remainingKm: Double?
+    // 경로가 없을 때 하단 정보 바에 보여 줄 값
+    var batteryPercent: Int?
+    var tripDistanceKm: Double?
 }
 
 struct PiPMinimalView: View {
@@ -81,54 +116,272 @@ struct PiPMinimalView: View {
     /// 렌더 캔버스. PiP 창 가로세로 비율이 이 비율(16:9)을 따른다.
     static let canvasSize = CGSize(width: 480, height: 270)
 
-    private var iconDiameter: CGFloat { 72 * 1.51 }
+    // 색 (시안 1안 그대로)
+    private static let cardBg = Color(red: 20.0 / 255.0, green: 25.0 / 255.0, blue: 34.0 / 255.0)
+    private static let cardStroke = Color(red: 48.0 / 255.0, green: 58.0 / 255.0, blue: 78.0 / 255.0)
+    private static let alertBg = Color(red: 28.0 / 255.0, green: 20.0 / 255.0, blue: 24.0 / 255.0)
+    private static let alertStroke = Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+    private static let tbtBlue = Color(red: 29.0 / 255.0, green: 78.0 / 255.0, blue: 216.0 / 255.0)
+    private static let infoBg = Color(red: 28.0 / 255.0, green: 35.0 / 255.0, blue: 48.0 / 255.0)
+    private static let gearBg = Color(red: 30.0 / 255.0, green: 41.0 / 255.0, blue: 59.0 / 255.0)
+    private static let gearBlue = Color(red: 96.0 / 255.0, green: 165.0 / 255.0, blue: 250.0 / 255.0)
+    private static let gearAlertBg = Color(red: 69.0 / 255.0, green: 26.0 / 255.0, blue: 30.0 / 255.0)
+    private static let lightRed = Color(red: 254.0 / 255.0, green: 202.0 / 255.0, blue: 202.0 / 255.0)
+    private static let redAccent = Color(red: 248.0 / 255.0, green: 113.0 / 255.0, blue: 113.0 / 255.0)
+    private static let cameraCardBg = Color(red: 45.0 / 255.0, green: 22.0 / 255.0, blue: 28.0 / 255.0)
+    private static let cameraCardStroke = Color(red: 185.0 / 255.0, green: 28.0 / 255.0, blue: 28.0 / 255.0)
+    private static let cameraTitle = Color(red: 254.0 / 255.0, green: 226.0 / 255.0, blue: 226.0 / 255.0)
+    private static let calmGreen = Color(red: 134.0 / 255.0, green: 239.0 / 255.0, blue: 172.0 / 255.0)
+    private static let tbtSub = Color(red: 191.0 / 255.0, green: 219.0 / 255.0, blue: 254.0 / 255.0)
+    private static let infoText = Color(red: 203.0 / 255.0, green: 213.0 / 255.0, blue: 225.0 / 255.0)
+
     private var hasCamera: Bool { state.cameraDistanceM != nil }
+    /// 단속구간 진입 또는 과속 주의 — 카드 전체를 붉은 계열로 강조한다.
+    private var isAlertMode: Bool { hasCamera || state.isOverSpeed }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                Text(state.speedText)
-                    .font(.system(size: 112 * 1.21, weight: .heavy))
-                    .foregroundStyle(state.isOverSpeed ? DriveTheme.red : Color.white)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .offset(x: 0, y: 0)
-                Text("km/h")
-                    .font(.system(size: 28 * 1.00, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.56))
-                    .offset(x: 19, y: 0)
+        ZStack {
+            (isAlertMode ? Self.alertBg : Self.cardBg)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(isAlertMode ? Self.alertStroke : Self.cardStroke,
+                              lineWidth: isAlertMode ? 3 : 2)
+                .padding(2.5)
+            HStack(alignment: .center, spacing: 0) {
+                leftColumn
+                    .frame(width: 170, height: 234)
+                rightColumn
             }
-            .frame(width: 300)
-            iconSlot
-                .frame(width: 180)
+            .padding(.leading, 14)
+            .padding(.trailing, 22)
+            .padding(.vertical, 18)
         }
         .frame(width: Self.canvasSize.width, height: Self.canvasSize.height)
-        .background(Color.black)
     }
 
-    @ViewBuilder
-    private var iconSlot: some View {
-        if hasCamera {
+    // MARK: 왼쪽 — 속도 숫자 + 기어 배지 (원형 게이지 없음)
+
+    private var leftColumn: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Text(state.speedText)
+                .font(.system(size: 82, weight: .heavy))
+                .foregroundStyle(state.isOverSpeed ? Self.lightRed : Color.white)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.45)
+            Text("km/h")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(state.isOverSpeed ? Self.redAccent : Color.white.opacity(0.56))
+                .padding(.top, -4)
+            Text(state.gearText)
+                .font(.system(size: 17, weight: .heavy))
+                .foregroundStyle(isAlertMode ? Self.redAccent : Self.gearBlue)
+                .frame(width: 46, height: 29)
+                .background(isAlertMode ? Self.gearAlertBg : Self.gearBg)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.top, 16)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: 오른쪽 — 평소(TBT + 도착 정보) / 단속구간(단속 카드 + 콤팩트 TBT)
+
+    private var rightColumn: some View {
+        Group {
+            if hasCamera {
+                VStack(spacing: 12) {
+                    cameraCard
+                        .frame(height: 144)
+                    compactTBTCard
+                        .frame(height: 78)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    tbtCard
+                        .frame(height: 150)
+                    infoBar
+                        .frame(height: 70)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 평소 주행 위쪽 파란 TBT 카드.
+    private var tbtCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let guidance = state.nextGuidance {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: Self.guidanceSymbol(guidance))
+                        .font(.system(size: 27, weight: .heavy))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 30)
+                    Text(Self.bigDistanceText(state.nextDistanceM ?? 0))
+                        .font(.system(size: 37, weight: .heavy))
+                        .foregroundStyle(Color.white)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+                Text(guidance)
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.94))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .padding(.top, 6)
+                if let second = state.secondGuidance, !second.isEmpty {
+                    Text("다음 \(Self.compactDistanceText(state.secondDistanceM ?? 0)) \(second)")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Self.tbtSub)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.top, 4)
+                }
+                Spacer(minLength: 0)
+            } else {
+                Spacer(minLength: 0)
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 24, weight: .heavy))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                    Text("경로 안내 없음")
+                        .font(.system(size: 25, weight: .heavy))
+                        .foregroundStyle(Color.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Text("목적지를 보내면 여기에 안내가 떠요")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Self.tbtSub)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.top, 6)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Self.tbtBlue)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    /// 평소 주행 아래쪽 도착 정보 바.
+    private var infoBar: some View {
+        HStack(spacing: 0) {
+            Text(infoBarText)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Self.infoText)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Self.infoBg)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var infoBarText: String {
+        if let arrival = state.arrivalTimeText, let km = state.remainingKm {
+            return "\(arrival) 도착 · \(String(format: "%.1f km", km))"
+        }
+        var parts: [String] = []
+        if let battery = state.batteryPercent { parts.append("배터리 \(battery)%") }
+        if let trip = state.tripDistanceKm { parts.append(String(format: "이번 구간 %.1f km", trip)) }
+        if parts.isEmpty, let limit = state.roadLimitKmh { parts.append("제한속도 \(limit) km/h") }
+        return parts.isEmpty ? "경로 안내 없음" : parts.joined(separator: " · ")
+    }
+
+    /// 단속구간 위쪽 단속 경고 카드.
+    private var cameraCard: some View {
+        HStack(spacing: 12) {
             CameraAlertIcon(
                 limitKmh: state.cameraLimitKmh ?? state.roadLimitKmh,
                 distanceM: state.cameraDistanceM,
                 isSection: state.isSection,
                 isBackward: state.isBackward,
                 sectionAvgSpeedKmh: state.sectionAvgSpeedKmh,
-                // 구간은 검은 평균속도 상단이 붙어 전체 높이가 커지므로 지름을 줄인다.
-                // 후면은 상단이 라벨뿐이라 구간과 같은 비율을 유지한다(지름 0.86배).
-                diameter: state.isSection || state.isBackward
-                    ? iconDiameter * 0.86 : iconDiameter)
-                .offset(x: -13, y: 0)
-        } else if let limit = state.roadLimitKmh {
-            // 단속이 아닐 때는 도로 제한속도 표지판만 같은 자리에 둔다.
-            CameraAlertIcon(limitKmh: limit, diameter: iconDiameter)
-                .offset(x: -13, y: 0)
-        } else {
-            // 아이콘이 없을 때도 속도 위치가 흔들리지 않게 빈 자리를 유지한다.
-            Color.clear.frame(width: iconDiameter, height: iconDiameter)
+                // 구간 표지판은 위 평균속도 머리까지 붙어 세로로 길어지므로 지름을 줄여
+                // 카드 높이(144) 안에 들어오게 한다. 일반·후면은 크게.
+                diameter: state.isSection ? 60 : 74)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("전방 단속")
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(Self.cameraTitle)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(state.isOverSpeed ? "과속 주의" : "정속 주행")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(state.isOverSpeed ? Self.redAccent : Self.calmGreen)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Self.cameraCardBg)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Self.cameraCardStroke, lineWidth: 2)
+        )
+    }
+
+    /// 단속구간 아래쪽 콤팩트 TBT 바.
+    private var compactTBTCard: some View {
+        HStack(spacing: 8) {
+            if let guidance = state.nextGuidance {
+                Image(systemName: Self.guidanceSymbol(guidance))
+                    .font(.system(size: 21, weight: .heavy))
+                    .foregroundStyle(Color.white)
+                Text("\(Self.compactDistanceText(state.nextDistanceM ?? 0)) \(guidance)")
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+            } else {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 20, weight: .heavy))
+                    .foregroundStyle(Color.white.opacity(0.9))
+                Text("경로 안내 없음")
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Self.tbtBlue)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    // MARK: 표시 도우미
+
+    private static func bigDistanceText(_ meters: Double) -> String {
+        meters >= 1000
+            ? String(format: "%.1f km", meters / 1000)
+            : "\(Int(meters.rounded())) m"
+    }
+
+    private static func compactDistanceText(_ meters: Double) -> String {
+        meters >= 1000
+            ? String(format: "%.1fkm", meters / 1000)
+            : "\(Int(meters.rounded()))m"
+    }
+
+    /// 대시보드 `guidanceIcon`과 같은 화살표 규칙.
+    private static func guidanceSymbol(_ guidance: String) -> String {
+        if guidance.contains("유턴") { return "arrow.uturn.left" }
+        if guidance.contains("좌회전") || guidance.contains("왼쪽") { return "arrow.turn.up.left" }
+        if guidance.contains("우회전") || guidance.contains("오른쪽") { return "arrow.turn.up.right" }
+        if guidance.contains("목적지") { return "mappin.and.ellipse" }
+        return "arrow.up"
     }
 }
 
@@ -403,6 +656,13 @@ final class PiPManager: NSObject, ObservableObject,
         self.timer = timer
     }
 
+    /// 도착 예정 시각 표시 형식. 프레임마다 새로 만들지 않게 한 번만 만든다.
+    private static let arrivalFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
     private func currentFrameState() -> PiPFrameState {
         let speed = DriveLiveState.shared.displaySpeedKmh
         let camera: CameraAlert? = DriveSettings.cameraAlerts
@@ -413,9 +673,15 @@ final class PiPManager: NSObject, ObservableObject,
         let over = camera?.isOverSpeed
             ?? limit.map { (speed ?? 0) > Double($0) * DriveSettings.overSpeedFactor }
             ?? false
+        // 경로 안내(TBT·도착 정보)는 대시보드와 같은 공유 서비스에서 읽는다.
+        let guide = RouteGuideService.shared.guide
+        let arrivalText = guide.map {
+            Self.arrivalFormatter.string(from: Date().addingTimeInterval($0.durationSec))
+        }
         return PiPFrameState(
             speedText: speed.map { "\(Int($0.rounded()))" } ?? "-",
             isOverSpeed: over,
+            gearText: DriveLiveState.shared.gearLabel,
             cameraLimitKmh: camera?.limitKmh,
             cameraDistanceM: camera.map {
                 $0.isSection ? Double($0.sectionRemainM ?? Int($0.distanceM)) : $0.distanceM
@@ -423,7 +689,15 @@ final class PiPManager: NSObject, ObservableObject,
             isSection: camera?.isSection ?? false,
             isBackward: camera?.isBackward ?? false,
             sectionAvgSpeedKmh: camera?.sectionAvgSpeedKmh,
-            roadLimitKmh: roadLimit)
+            roadLimitKmh: roadLimit,
+            nextGuidance: guide?.nextGuidance,
+            nextDistanceM: guide?.nextDistanceM,
+            secondGuidance: guide?.secondGuidance,
+            secondDistanceM: guide?.secondDistanceM,
+            arrivalTimeText: arrivalText,
+            remainingKm: guide.map { $0.remainingM / 1000 },
+            batteryPercent: DriveLiveState.shared.batteryPercent,
+            tripDistanceKm: DriveLiveState.shared.activeTripDistanceKm)
     }
 
     private func renderFrame(force: Bool) {
