@@ -423,6 +423,8 @@ struct DashboardView: View {
     @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
     /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄우는 미리보기 토글.
     @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
+    /// 임시: 미니멀 UI 속도·단속 아이콘 이동 애니메이션 시간(초, 0.20~1.50).
+    @AppStorage(DriveSettingsKey.minimalCameraAnimDuration) private var minimalCameraAnimDuration = 0.45
 
     private var isMinimalStyle: Bool {
         driveUIStyleRaw == DriveUIStyle.minimal.rawValue
@@ -1338,19 +1340,22 @@ struct DashboardView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// 중앙 속도 + 단속 아이콘. 단속구간 진입(또는 미리보기 켜기) 시 스프링 애니메이션으로
-    /// 속도가 왼쪽 절반 중앙, 단속 아이콘이 오른쪽 절반 중앙으로 부드럽게 자리 잡는다.
+    /// 중앙 속도 + 단속 아이콘. 단속구간 진입(또는 미리보기 켜기) 시 GeometryReader 안에서
+    /// 속도 블록의 X 중심을 width*0.50 ↔ width*0.25로 직접 배치하고 easeInOut으로 연속
+    /// 보간 이동한다. 단속 아이콘도 같은 시간으로 오른쪽 절반 중앙(width*0.75)에 opacity+scale로 나타난다.
     private func minimalSpeedArea(_ sample: VehicleSample) -> some View {
         let camera = minimalCameraAlert
-        let showCamera = camera != nil
+        let hasCamera = camera != nil
         let over = isOverLimit(sample)
         let speed = displayedSpeed(sample)
         let tuneX = CGFloat(minimalCameraOffsetX)
         let tuneY = CGFloat(minimalCameraOffsetY)
         let diameter = CGFloat(minimalCameraDiameter)
+        let animDuration = min(max(minimalCameraAnimDuration, 0.2), 1.5)
         return GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
+            let speedX: CGFloat = hasCamera ? w * 0.25 : w * 0.50
             ZStack {
                 VStack(spacing: 0) {
                     Text("\(Int(speed))")
@@ -1364,7 +1369,7 @@ struct DashboardView: View {
                         .foregroundStyle(DriveTheme.textSecondary)
                 }
                 .frame(width: 190)
-                .position(x: showCamera ? w * 0.25 : w * 0.5, y: h / 2)
+                .position(x: speedX, y: h / 2)
 
                 if let camera {
                     CameraAlertIcon(
@@ -1381,7 +1386,7 @@ struct DashboardView: View {
                 }
             }
             .frame(width: w, height: h)
-            .animation(.spring(response: 0.45, dampingFraction: 0.86), value: showCamera)
+            .animation(.easeInOut(duration: animDuration), value: hasCamera)
         }
         .frame(height: 168)
     }
@@ -1389,7 +1394,7 @@ struct DashboardView: View {
     /// 가운데 0kW 기준으로 왼쪽은 회생(초록), 오른쪽은 가속(파랑, 과속·단속 경고 시 빨강)으로 차오르는 가로 바.
     private func minimalPowerBar(_ sample: VehicleSample) -> some View {
         let speed = displayedSpeed(sample)
-        let over = sample.map(isOverLimit) ?? false
+        let over = isOverLimit(sample)
         let power = sample.powerKw
         let driveFraction: Double
         let regenFraction: Double

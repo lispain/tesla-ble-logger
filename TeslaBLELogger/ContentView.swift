@@ -55,6 +55,7 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.minimalCameraOffsetX) private var minimalCameraOffsetX = 0.0
     @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
     @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
+    @AppStorage(DriveSettingsKey.minimalCameraAnimDuration) private var minimalCameraAnimDuration = 0.45
     @ObservedObject private var pip = PiPManager.shared
     #if canImport(ActivityKit)
     @ObservedObject private var liveActivity = LiveActivityManager.shared
@@ -220,27 +221,34 @@ struct SettingsView: View {
             minimalTuningSlider(title: "크기 (지름)", value: $minimalCameraDiameter, range: 40...180)
             minimalTuningSlider(title: "X 오프셋 (오른쪽 +)", value: $minimalCameraOffsetX, range: -160...160)
             minimalTuningSlider(title: "Y 오프셋 (아래 +)", value: $minimalCameraOffsetY, range: -100...100)
+            minimalTuningSlider(title: "이동 속도 (애니메이션 시간)", value: $minimalCameraAnimDuration,
+                                range: 0.20...1.50, step: 0.05, format: "%.2f초")
+            Text("이동 속도는 단속 미리보기를 켜고 껴 보면서 속도가 가운데 ↔ 왼쪽 절반으로 움직이는 시간을 바로 체감해 볼 수 있어요.")
+                .font(.system(size: 12))
+                .foregroundStyle(DriveTheme.textTertiary)
             DriveTextButton(title: "기본값으로 되돌리기", tint: DriveTheme.orange) {
                 minimalCameraDiameter = 94
                 minimalCameraOffsetX = 0
                 minimalCameraOffsetY = 0
+                minimalCameraAnimDuration = 0.45
             }
         }
     }
 
     private func minimalTuningSlider(title: String, value: Binding<Double>,
-                                     range: ClosedRange<Double>) -> some View {
+                                     range: ClosedRange<Double>, step: Double = 1,
+                                     format: String = "%.0f pt") -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(DriveTheme.textPrimary)
                 Spacer(minLength: 8)
-                Text(String(format: "%.0f pt", value.wrappedValue))
+                Text(String(format: format, value.wrappedValue))
                     .font(.system(size: 14, weight: .bold).monospacedDigit())
                     .foregroundStyle(DriveTheme.blue)
             }
-            Slider(value: value, in: range, step: 1)
+            Slider(value: value, in: range, step: step)
                 .tint(DriveTheme.blue)
         }
     }

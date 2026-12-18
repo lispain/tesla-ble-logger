@@ -57,6 +57,8 @@ enum DriveSettingsKey {
     static let minimalCameraOffsetY = "settings.minimalCameraOffsetY"
     /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄워 위치·크기를 맞추는 미리보기.
     static let minimalCameraPreview = "settings.minimalCameraPreview"
+    /// 임시: 미니멀 UI 속도·단속 아이콘 이동 애니메이션 시간(초, 기본 0.45 · 범위 0.20~1.50).
+    static let minimalCameraAnimDuration = "settings.minimalCameraAnimDuration"
 
     /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
     static let highwayCameraAlertDistance = "settings.highwayCameraAlertDistance"
