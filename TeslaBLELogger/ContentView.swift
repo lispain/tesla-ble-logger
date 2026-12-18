@@ -206,6 +206,7 @@ struct SettingsView: View {
                     Text("카카오디벨로퍼스 같은 앱의 네이티브 앱 키를 넣고, iOS 번들 ID에 com.lispain.teslablelogger를 등록해야 단속카메라·구간단속 안내가 켜져요.")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textSecondary)
+                    Group {
                     DriveHairline()
                     DriveInfoRow(title: "공공데이터포털 인증키",
                                  subtitle: dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty
@@ -238,6 +239,7 @@ struct SettingsView: View {
                     Text("고속도로 공공데이터 포털(data.ex.co.kr) OpenAPI 인증키발급에서 받은 키를 넣으세요. 공공데이터포털 키와 별개이고, 키가 없으면 방면을 확정할 수 없어 휴게소를 숨겨요. 키는 이 폰에만 저장됩니다.")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textSecondary)
+                    }
                 }
             }
         }

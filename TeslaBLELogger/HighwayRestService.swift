@@ -250,6 +250,8 @@ private struct StationFetchOutcome: Sendable {
     var failedZcodes: [String] = []
 }
 
+private enum EntryCheck: Sendable { case ok, bad, inconclusive }
+
 // MARK: - 서비스
 
 @MainActor
@@ -514,8 +516,6 @@ final class HighwayRestService {
         return bestSigned
     }
 
-    private enum EntryCheck: Sendable { case ok, bad, inconclusive }
-
     /// 후보 앞뒤 3km 지점 사이를 후보 경유로 길찾기해, 진입이 정방향인지 대조한다.
     /// 반대 방면이면 다음 나들목까지 갔다 돌아오는 우회가 경로에 드러난다.
     nonisolated private static func entryCheck(polyline: RoutePolyline, alongM: Double,
@@ -669,7 +669,7 @@ final class HighwayRestService {
             return (nil, "영업시설 정보 조회 실패")
         }
         guard let infoCount = info.count, info.list.count >= infoCount else {
-            return (nil, "영업시설 정보 수집 불완전 · \(info.list.count)/\(infoCount ?? -1)행")
+            return (nil, "영업시설 정보 수집 불완전 · \(info.list.count)/\(info.count ?? -1)행")
         }
         // 상하행은 영업부대시설코드(bsopAdtnlFcltCd)·휴게소코드(svarCd)로 연결한다.
         // 같은 코드에 서로 다른 상하행이 붙으면 방면을 확정할 수 없어 비워 둔다.
