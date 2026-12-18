@@ -586,9 +586,9 @@ struct NaviMapView: UIViewRepresentable {
     }
 }
 
-#else
+#endif
 
-// MARK: - 애플 지도 대체 (KNSDK를 못 불러오는 빌드용)
+// MARK: - 애플 지도 (위성지도 선택 시 + KNSDK를 못 불러오는 빌드용)
 
 /// 현위치(진행 방향 화살표가 그려진 파란 원).
 final class NaviVehicleAnnotation: NSObject, MKAnnotation {
@@ -657,7 +657,7 @@ final class NaviPlaceMarkerView: MKAnnotationView {
 }
 
 /// 카카오 길찾기 경로선 + 현위치 + 목적지 + 앞쪽 단속 카메라를 그리는 다크 지도.
-struct NaviMapView: UIViewRepresentable {
+struct AppleNaviMapView: UIViewRepresentable {
     var route: [RoutePoint]
     var destination: CLLocationCoordinate2D?
     var destinationName: String
@@ -678,7 +678,7 @@ struct NaviMapView: UIViewRepresentable {
         let map = MKMapView()
         map.delegate = context.coordinator
         map.overrideUserInterfaceStyle = .dark
-        map.mapType = .standard
+        map.mapType = .hybrid
         map.pointOfInterestFilter = .excludingAll
         map.showsCompass = false
         map.showsScale = false
@@ -701,7 +701,7 @@ struct NaviMapView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, MKMapViewDelegate {
-        var parent: NaviMapView
+        var parent: AppleNaviMapView
         private weak var map: MKMapView?
 
         private var routeCasing: MKPolyline?
@@ -722,7 +722,7 @@ struct NaviMapView: UIViewRepresentable {
         private var lastFollow = false
         private var hasCamera = false
 
-        init(parent: NaviMapView = NaviMapView(route: [], destination: nil, destinationName: "",
+        init(parent: AppleNaviMapView = AppleNaviMapView(route: [], destination: nil, destinationName: "",
                                                location: nil, cameraAheadM: nil, follow: true,
                                                onUserMove: {})) {
             self.parent = parent
@@ -944,6 +944,10 @@ struct NaviMapView: UIViewRepresentable {
     }
 }
 
+
+#if !canImport(KNSDK)
+/// KNSDK를 못 불러오는 빌드에서는 애플 지도가 일반지도 역할도 한다.
+typealias NaviMapView = AppleNaviMapView
 #endif
 
 // MARK: - 내비 모드 화면
@@ -973,6 +977,8 @@ struct NaviModeView: View {
 
     /// 현위치 추적 중인지. 지도를 직접 움직이면 꺼지고, 재정렬 버튼으로 돌아온다.
     @State private var following = true
+    /// 일반(카카오)/위성(애플) 지도 선택. 설정 탭 토글과 같은 값을 쓴다.
+    @AppStorage(DriveSettingsKey.naviMapSatellite) private var satelliteMap = false
     /// 단속 경고 번쩍임 토글(애니메이션 반복용). 계기판과 같은 규칙.
     @State private var cameraPulseOn = false
 
@@ -988,16 +994,31 @@ struct NaviModeView: View {
 
     private var mapSection: some View {
         ZStack {
-            NaviMapView(route: guide?.routePoints ?? [],
-                        destination: destinationCoordinate,
-                        destinationName: destinationName,
-                        location: currentCoordinate,
-                        locationTimestamp: currentTimestamp,
-                        locationSpeedMps: currentSpeedMps,
-                        locationCourse: currentCourse,
-                        cameraAheadM: cameraAheadM,
-                        follow: following,
-                        onUserMove: { following = false })
+            Group {
+                if satelliteMap {
+                    AppleNaviMapView(route: guide?.routePoints ?? [],
+                                     destination: destinationCoordinate,
+                                     destinationName: destinationName,
+                                     location: currentCoordinate,
+                                     locationTimestamp: currentTimestamp,
+                                     locationSpeedMps: currentSpeedMps,
+                                     locationCourse: currentCourse,
+                                     cameraAheadM: cameraAheadM,
+                                     follow: following,
+                                     onUserMove: { following = false })
+                } else {
+                    NaviMapView(route: guide?.routePoints ?? [],
+                                destination: destinationCoordinate,
+                                destinationName: destinationName,
+                                location: currentCoordinate,
+                                locationTimestamp: currentTimestamp,
+                                locationSpeedMps: currentSpeedMps,
+                                locationCourse: currentCourse,
+                                cameraAheadM: cameraAheadM,
+                                follow: following,
+                                onUserMove: { following = false })
+                }
+            }
                 .background(DriveTheme.card.opacity(0.6))
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
 
@@ -1011,6 +1032,7 @@ struct NaviModeView: View {
                 HStack(alignment: .bottom, spacing: 8) {
                     restChip
                     Spacer(minLength: 4)
+                    mapTypeButton
                     recenterButton
                 }
             }
@@ -1132,6 +1154,26 @@ struct NaviModeView: View {
             .clipShape(Capsule())
             .overlay(Capsule().stroke(DriveTheme.stroke, lineWidth: 1))
         }
+    }
+
+    /// 우하단 일반/위성 지도 전환 버튼. 설정 토글과 같은 값을 바꾼다.
+    private var mapTypeButton: some View {
+        Button {
+            satelliteMap.toggle()
+        } label: {
+            VStack(spacing: 1) {
+                Image(systemName: satelliteMap ? "map.fill" : "globe.asia.australia.fill")
+                    .font(.system(size: 16, weight: .bold))
+                Text(satelliteMap ? "일반" : "위성")
+                    .font(.system(size: 10, weight: .heavy))
+            }
+            .foregroundStyle(Color.white)
+            .frame(width: 44, height: 44)
+            .background(DriveTheme.card.opacity(0.92))
+            .clipShape(Circle())
+            .overlay(Circle().stroke(DriveTheme.stroke, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     /// 우하단 현위치 재정렬(자동 추적 복귀) 버튼.
