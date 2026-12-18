@@ -376,6 +376,7 @@ struct DashboardView: View {
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
+    @AppStorage(DriveSettingsKey.exDataKey) private var exDataKey = ""
     /// 단속 아이콘 지름은 `CameraIconStyle`의 확정값을 그대로 쓴다(일반 94.2 / 구간 94.0 — 2026-12-17 확정).
     ///
     /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
@@ -459,7 +460,7 @@ struct DashboardView: View {
                               lon: location.coordinate.longitude,
                               destinationName: destination.placeName,
                               destLat: destination.latitude, destLon: destination.longitude,
-                              apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
+                              apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey, exDataKey: exDataKey)
             guidanceGroupId = destination.groupId.uuidString
             guidanceUpdatedAt = location.timestamp.timeIntervalSince1970
         }
@@ -475,7 +476,7 @@ struct DashboardView: View {
                    guidanceHeldGroupId != destination.groupId.uuidString {
                     routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
                                       destLat: destination.latitude, destLon: destination.longitude,
-                                      apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey)
+                                      apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey, exDataKey: exDataKey)
                     guidanceGroupId = destination.groupId.uuidString
                     guidanceUpdatedAt = sample.date.timeIntervalSince1970
                 } else if routeGuide.guide != nil {
@@ -966,6 +967,10 @@ struct DashboardView: View {
                         Spacer(minLength: 0)
                     }
                     .font(.system(size: 15, weight: .semibold))
+                    if exDataKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Text("설정에서 한국도로공사 키를 넣으면 방면이 확인된 휴게소만 나와요")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
                     if dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty {
                         Text("설정에서 공공데이터포털 키를 넣으면 휴게소별 실시간 충전 기수가 나와요")
                             .font(.system(size: 13, weight: .semibold))
@@ -1032,6 +1037,12 @@ struct DashboardView: View {
                     .padding(.top, 10)
                 restChargerBrandRows(item.restArea?.chargers ?? .unknown)
                     .padding(.top, 8)
+                if let note = item.restArea?.chargers.statusNote, !note.isEmpty {
+                    Text(note)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                        .padding(.top, 6)
+                }
             } else if !item.subtitle.isEmpty {
                 HStack(spacing: 8) {
                     Text(item.subtitle)

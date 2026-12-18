@@ -317,6 +317,13 @@ struct RoutePlannedStep {
     var alongM: Double = 0
 }
 
+/// 카카오 길찾기 roads 한 구간의 도로명과 경로상 위치. 휴게소 노선 대조에 쓴다.
+struct RouteRoadSegment {
+    var name: String
+    var startAlongM: Double
+    var endAlongM: Double
+}
+
 /// 안내 문구에 이름으로 들어 있는 휴게소 지점.
 struct RouteRestPoint {
     var name: String
@@ -329,6 +336,7 @@ struct ParsedRoute {
     var polyline: RoutePolyline
     var steps: [RoutePlannedStep]
     var restPoints: [RouteRestPoint]
+    var roadSegments: [RouteRoadSegment] = []
     var remainingM: Double
     var durationSec: Double
 }
@@ -382,7 +390,8 @@ final class RouteGuideService: ObservableObject {
     }
 
     func update(lat: Double, lon: Double, destinationName: String,
-                destLat: Double, destLon: Double, apiKey: String, dataGoKrKey: String = "") {
+                destLat: Double, destLon: Double, apiKey: String, dataGoKrKey: String = "",
+                exDataKey: String = "") {
         guard !apiKey.isEmpty else { return }
         lastPosition = (lat, lon)
         let key = "\(destLat),\(destLon)"
@@ -407,7 +416,8 @@ final class RouteGuideService: ObservableObject {
             fetchLat = lat
             fetchLon = lon
             fetchRoute(lat: lat, lon: lon, destinationName: destinationName, destLat: destLat,
-                       destLon: destLon, apiKey: apiKey, dataGoKrKey: dataGoKrKey)
+                       destLon: destLon, apiKey: apiKey, dataGoKrKey: dataGoKrKey,
+                       exDataKey: exDataKey)
         }
         publish(lat: lat, lon: lon)
     }
@@ -435,7 +445,8 @@ final class RouteGuideService: ObservableObject {
     // MARK: 경로 받기
 
     private func fetchRoute(lat: Double, lon: Double, destinationName: String, destLat: Double,
-                            destLon: Double, apiKey: String, dataGoKrKey: String) {
+                            destLon: Double, apiKey: String, dataGoKrKey: String,
+                            exDataKey: String) {
         let key = "\(destLat),\(destLon)"
         requestedKey = key
         fetchGeneration += 1
@@ -452,8 +463,9 @@ final class RouteGuideService: ObservableObject {
             self.baseDurationSec = parsed.durationSec
             self.publish(lat: lat, lon: lon)
             self.restService.load(routeKey: key, polyline: parsed.polyline,
+                                  roadSegments: parsed.roadSegments,
                                   guideRestPoints: parsed.restPoints, kakaoKey: apiKey,
-                                  dataGoKrKey: dataGoKrKey)
+                                  dataGoKrKey: dataGoKrKey, exDataKey: exDataKey)
         }
     }
 
@@ -481,19 +493,37 @@ final class RouteGuideService: ObservableObject {
         var polyline = RoutePolyline()
         var steps: [RoutePlannedStep] = []
         var restPoints: [RouteRestPoint] = []
+        var roadSegments: [RouteRoadSegment] = []
+        var runningAlongM = 0.0
+        var lastPoint: RoutePoint?
 
         for section in sections {
             if let roads = section["roads"] as? [[String: Any]] {
                 for road in roads {
                     guard let vertexes = road["vertexes"] as? [Any] else { continue }
+                    let segmentStart = runningAlongM
                     var index = 0
                     while index + 1 < vertexes.count {
                         if let x = (vertexes[index] as? NSNumber)?.doubleValue,
                            let y = (vertexes[index + 1] as? NSNumber)?.doubleValue {
-                            polyline.append(RoutePoint(lat: y, lon: x))
+                            let point = RoutePoint(lat: y, lon: x)
+                            if let previous = lastPoint {
+                                let step = GeoMath.distanceM(lat1: previous.lat, lon1: previous.lon,
+                                                             lat2: point.lat, lon2: point.lon)
+                                if step >= 1.0 {
+                                    runningAlongM += step
+                                    lastPoint = point
+                                }
+                            } else {
+                                lastPoint = point
+                            }
+                            polyline.append(point)
                         }
                         index += 2
                     }
+                    roadSegments.append(RouteRoadSegment(
+                        name: road["name"] as? String ?? "",
+                        startAlongM: segmentStart, endAlongM: runningAlongM))
                 }
             }
             guard let guides = section["guides"] as? [[String: Any]] else { continue }
@@ -522,6 +552,7 @@ final class RouteGuideService: ObservableObject {
         let remaining = (summary["distance"] as? NSNumber)?.doubleValue ?? polyline.totalM
         let duration = (summary["duration"] as? NSNumber)?.doubleValue ?? 0
         return ParsedRoute(polyline: polyline, steps: resolved, restPoints: restPoints,
+                           roadSegments: roadSegments,
                            remainingM: remaining, durationSec: duration)
     }
 
@@ -554,7 +585,7 @@ final class RouteGuideService: ObservableObject {
             guard distance > -400 else { continue }
             areas.append(RouteRestArea(id: seed.id, name: seed.name, latitude: seed.latitude,
                                        longitude: seed.longitude, distanceM: max(0, distance),
-                                       subtitle: Self.restSubtitle(seed.name),
+                                       subtitle: seed.subtitle,
                                        chargers: seed.chargers))
         }
         areas.sort { $0.distanceM < $1.distanceM }
@@ -612,12 +643,4 @@ final class RouteGuideService: ObservableObject {
         return true
     }
 
-    /// "입장휴게소(서울방향)" → "서울방향"
-    private static func restSubtitle(_ name: String) -> String {
-        if let open = name.firstIndex(of: "("),
-           let close = name.lastIndex(of: ")"), open < close {
-            return String(name[name.index(after: open)..<close])
-        }
-        return "휴게소"
-    }
 }

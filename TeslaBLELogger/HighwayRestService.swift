@@ -3,12 +3,18 @@ import SwiftUI
 
 // MARK: - 경로상 휴게소와 충전기
 //
-// 경로(카카오 길찾기 좌표) 주변에서 휴게소를 찾고, 공공데이터포털의
-// 한국환경공단_전기자동차 충전소 정보(kind=C0, kindDetail=C001 = 고속도로 휴게소)에서
-// 휴게소별 NACS·DC콤보 기수와 사용 가능 기수를 붙인다. 조회는 전국 일괄이 아니라
-// 경로상 휴게소가 속한 시도(zcode)만 지역별로 받아, 한 지역 실패가 전체를 막지 않게 한다.
+// 휴게소는 한국도로공사 고속도로 공공데이터(data.ex.co.kr)의 휴게소 코드·노선·방면
+// 정보(locationinfoRest + hiwaySvarInfoList)로만 식별한다. 카카오 장소 검색 후보나
+// 방향 미상 후보는 표시하지 않는다. 앱 카카오 경로의 도로명(노선)·진행 방향 오른쪽·
+// 안내 문구·카카오 경유지 진입 경로가 서로 맞을 때만 정방향으로 보고, 방면을
+// 확정하지 못하면 숨긴다. 앱 경로는 차량 내비 경로와 다를 수 있음을 안내에 밝힌다.
 //
-// 키(data.go.kr)가 없거나 조회에 실패하면 기수 없이 커넥터 종류 아이콘만 남긴다.
+// 충전기는 공공데이터포털 한국환경공단 정보(kind=C0, kindDetail=C001)에서 받되,
+// 이름·거리만으로 붙이지 않는다. 방면별 휴게소 코드(stdRestCd) ↔ 충전소 ID(statId)
+// 대응표에 검증돼 들어간 충전소만 표시하고, 대응이 불확실하면 기수를 숨긴다.
+// 조회는 경로상 휴게소가 속한 시도(zcode)만 지역별로 받고, 전체 페이지를 다
+// 수집했을 때만 성공으로 본다. 지역별 성공/실패와 조회 시각을 따로 기억해,
+// 실패한 지역은 옛 데이터를 새것처럼 보여 주지 않고 상태 미확인으로 표시한다.
 // 표시 순서는 항상 NACS → DC콤보.
 
 // MARK: 충전기 요약
@@ -50,7 +56,31 @@ struct RestAreaChargers: Equatable {
     var brands: [RestAreaBrandChargers] = []
     /// 공공데이터 충전기 목록을 받아 이 휴게소와 매칭까지 끝냈는지.
     var dataAvailable = false
+    /// 앱이 공공데이터를 마지막으로 조회한 시각.
     var updatedAt: Date?
+    /// 충전기 상태가 마지막으로 바뀐 시각(statUpdDt 중 최신).
+    var statusChangedAt: Date?
+    /// 최신 조회가 실패해 옛 값이라 상태 미확인인지.
+    var isStale = false
+
+    /// 카드 아래 한 줄: 조회 시각과 상태 변경 시각을 따로 보여 준다.
+    var statusNote: String {
+        func time(_ date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "ko_KR")
+            formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "M/d HH:mm"
+            return formatter.string(from: date)
+        }
+        if isStale {
+            if let updatedAt { return "상태 미확인 · 마지막 조회 \(time(updatedAt))" }
+            return "상태 미확인"
+        }
+        guard let updatedAt else { return dataAvailable ? "" : "상태 미확인" }
+        if let statusChangedAt {
+            return "조회 \(time(updatedAt)) · 상태변경 \(time(statusChangedAt))"
+        }
+        return "조회 \(time(updatedAt))"
+    }
 
     static let unknown = RestAreaChargers()
 
@@ -59,12 +89,21 @@ struct RestAreaChargers: Equatable {
 
 /// 경로 시작부터의 거리(alongM)를 가진 내부 휴게소 값.
 struct RestAreaSeed: Identifiable, Equatable {
+    /// 도로공사 휴게소 코드(stdRestCd). 이름이 아니라 코드로 식별한다.
     var id: String
     var name: String
     var latitude: Double
     var longitude: Double
     var alongM: Double
+    /// 노선명(예: 서해안선)과 방면(예: 서울). 카드 부제에 쓴다.
+    var routeName: String = ""
+    var directionName: String = ""
     var chargers: RestAreaChargers = .unknown
+
+    var subtitle: String {
+        let direction = directionName.isEmpty ? "" : "\(directionName)방향"
+        return [routeName, direction].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 /// 화면에 그릴 휴게소. distanceM은 지금 위치에서 남은 거리.
@@ -111,13 +150,6 @@ private let nonRestAreaNameTokens: [String] = [
 
 // MARK: - 내부 값
 
-private struct RestAreaCandidate: Sendable {
-    var name: String
-    var latitude: Double
-    var longitude: Double
-    var alongM: Double
-}
-
 private struct ChargerUnit: Codable, Sendable {
     var chgerId: String
     var chgerType: Int
@@ -125,6 +157,8 @@ private struct ChargerUnit: Codable, Sendable {
     /// 정리된 운영사 표시명("워터", "한전", "SK일렉링크" …). 모르면 빈 문자열.
     /// 예전 캐시에는 이 값이 없어 nil로 읽힌다 — 그런 캐시는 버리고 새로 조회한다.
     var brand: String? = nil
+    /// 상태갱신일시 원문(yyyyMMddHHmmss). 예전 캐시에는 없다.
+    var statUpdDt: String? = nil
 }
 
 private struct ChargerStation: Codable, Sendable {
@@ -141,6 +175,28 @@ private struct ChargerStation: Codable, Sendable {
 private struct CachedStations: Codable {
     var savedAt: Date
     var stations: [ChargerStation]
+    /// 시도별 마지막 성공 조회 시각. 지역별 신선도를 따로 판단한다.
+    var regionFetchedAt: [String: Date] = [:]
+}
+
+/// 도로공사 휴게소 한 곳. 코드·노선·방면이 모두 있어야 후보가 된다.
+private struct ExRestArea: Codable, Sendable {
+    var stdRestCd: String
+    var serviceAreaCode: String
+    var name: String
+    var routeNo: String
+    var routeName: String
+    var latitude: Double
+    var longitude: Double
+    /// 상행/하행/양방향 (hiwaySvarInfoList gudClssNm). 모르면 빈 문자열.
+    var upDown: String
+    /// 이름 괄호 안 방면 지명(예: 서울). 양방향 통합형은 비어 있을 수 있다.
+    var directionName: String
+}
+
+private struct CachedCatalog: Codable {
+    var savedAt: Date
+    var areas: [ExRestArea]
 }
 
 /// JSON을 못 받았을 때(기본 XML 응답) item 태그만 뽑아 쓰는 대비책.
@@ -228,15 +284,28 @@ final class HighwayRestService {
     private var stationsCoveredZcodes: Set<String> = []
     private var statusRetryTask: Task<Void, Never>?
     private var statusRetryCount = 0
+    /// 시도별 마지막 성공 조회 시각과 최신 시도에서 실패한 시도.
+    private var regionFetchedAt: [String: Date] = [:]
+    private var failedZcodes: Set<String> = []
+    /// stdRestCd → 검증된 충전소 ID 목록. 파일로 보관해 다음 주행에도 쓴다.
+    private var chargerMapping: [String: [String]] = [:]
+    private var mappingLoaded = false
+    private var catalogNote = ""
+    private var lastExKey = ""
 
     // MARK: 바깥에서 부르는 입구
 
-    func load(routeKey: String, polyline: RoutePolyline, guideRestPoints: [RouteRestPoint],
-              kakaoKey: String, dataGoKrKey: String) {
+    func load(routeKey: String, polyline: RoutePolyline, roadSegments: [RouteRoadSegment],
+              guideRestPoints: [RouteRestPoint],
+              kakaoKey: String, dataGoKrKey: String, exDataKey: String) {
         hasDataKey = !dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         lastDataKey = dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines)
         lastKakaoKey = kakaoKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if routeKey == self.routeKey, rebuilding || !seeds.isEmpty {
+        let exKey = exDataKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exKeyChanged = exKey != lastExKey
+        lastExKey = exKey
+        // 도로공사 키를 새로 넣으면 같은 목적지라도 방면 검증을 다시 한다.
+        if routeKey == self.routeKey, !exKeyChanged, rebuilding || !seeds.isEmpty {
             refreshStatusesIfNeeded(dataGoKrKey: dataGoKrKey)
             return
         }
@@ -250,8 +319,10 @@ final class HighwayRestService {
         note = "휴게소를 찾는 중"
         publish()
         Task {
-            await self.rebuild(polyline: polyline, guideRestPoints: guideRestPoints,
-                               kakaoKey: kakaoKey, dataGoKrKey: dataGoKrKey, generation: generation)
+            await self.rebuild(polyline: polyline, roadSegments: roadSegments,
+                               guideRestPoints: guideRestPoints,
+                               kakaoKey: kakaoKey, dataGoKrKey: dataGoKrKey,
+                               exDataKey: exDataKey, generation: generation)
         }
     }
 
@@ -298,15 +369,19 @@ final class HighwayRestService {
 
     // MARK: 경로 주변 휴게소 찾기
 
-    private func rebuild(polyline: RoutePolyline, guideRestPoints: [RouteRestPoint],
-                         kakaoKey: String, dataGoKrKey: String, generation: Int) async {
+    private func rebuild(polyline: RoutePolyline, roadSegments: [RouteRoadSegment],
+                         guideRestPoints: [RouteRestPoint],
+                         kakaoKey: String, dataGoKrKey: String, exDataKey: String,
+                         generation: Int) async {
         rebuilding = true
         defer {
             if generation == self.generation { rebuilding = false }
         }
         loadStationCacheIfNeeded()
-        await searchRestAreas(polyline: polyline, guideRestPoints: guideRestPoints,
-                              kakaoKey: kakaoKey, generation: generation)
+        loadChargerMappingIfNeeded()
+        await searchRestAreas(polyline: polyline, roadSegments: roadSegments,
+                              guideRestPoints: guideRestPoints,
+                              kakaoKey: kakaoKey, exDataKey: exDataKey, generation: generation)
         guard generation == self.generation else { return }
         await resolveSeedZcodes()
         guard generation == self.generation else { return }
@@ -315,106 +390,102 @@ final class HighwayRestService {
         applyChargers()
     }
 
-    private func searchRestAreas(polyline: RoutePolyline, guideRestPoints: [RouteRestPoint],
-                                 kakaoKey: String, generation: Int) async {
-        var candidates: [RestAreaCandidate] = []
-
-        // 1) 길찾기 안내 문구에 이름으로 들어 있는 휴게소 (키 없이도 얻을 수 있는 것)
-        for point in guideRestPoints {
-            let projection = polyline.project(lat: point.latitude, lon: point.longitude)
-            guard projection.offsetM < 2000 else { continue }
-            candidates.append(RestAreaCandidate(name: point.name, latitude: point.latitude,
-                                                longitude: point.longitude, alongM: projection.alongM))
+    private func searchRestAreas(polyline: RoutePolyline, roadSegments: [RouteRoadSegment],
+                                 guideRestPoints: [RouteRestPoint],
+                                 kakaoKey: String, exDataKey: String, generation: Int) async {
+        // 도로공사 코드·노선·방면 목록이 없으면 방면을 확정할 수 없어 전부 숨긴다.
+        guard let catalog = await loadCatalog(exDataKey: exDataKey) else {
+            guard generation == self.generation else { return }
+            seeds = []
+            note = catalogNote.isEmpty ? "휴게소 방면 확인 정보가 없어요" : catalogNote
+            publish()
+            return
         }
-
-        // 2) 경로선을 따라 일정 간격으로 카카오 장소 검색 (한 번에 4개씩)
-        if !kakaoKey.isEmpty {
-            // 긴 경로도 끝까지 훑도록 간격을 경로 길이에 맞춘다 (최대 48곳).
-            let step = max(9000.0, polyline.totalM / 47.0)
-            let samples = Self.samplePoints(polyline: polyline, stepM: step, maxCount: 48)
-            var start = 0
-            while start < samples.count {
-                guard generation == self.generation else { return }
-                let end = min(start + 4, samples.count)
-                let batch = Array(samples[start..<end])
-                let found = await withTaskGroup(of: [RestAreaCandidate].self) { group -> [RestAreaCandidate] in
-                    for sample in batch {
-                        group.addTask {
-                            await Self.searchRestAreasOnce(lat: sample.lat, lon: sample.lon,
-                                                           radiusM: 8000, apiKey: kakaoKey)
-                        }
-                    }
-                    var collected: [RestAreaCandidate] = []
-                    for await items in group { collected.append(contentsOf: items) }
-                    return collected
-                }
-                candidates.append(contentsOf: found)
-                start = end
-            }
-        }
-
         guard generation == self.generation else { return }
 
-        // 경로선에서 먼 곳(다른 길의 휴게소)은 버리고, 같은 곳을 두 번 찾은 것은 합친다.
-        var resolved: [RestAreaCandidate] = []
-        for candidate in candidates.sorted(by: { $0.alongM < $1.alongM }) {
-            let projection = polyline.project(lat: candidate.latitude, lon: candidate.longitude)
+        let guideKeys = Set(guideRestPoints.map {
+            "\(Self.baseName($0.name))|\(Self.direction($0.name))"
+        })
+        var candidates: [(area: ExRestArea, alongM: Double, side: Double, guide: Bool)] = []
+        var seenCodes: Set<String> = []
+        for area in catalog {
+            // 같은 코드는 한 번만. 양방향을 합치는 처리는 하지 않는다.
+            guard seenCodes.insert(area.stdRestCd).inserted else { continue }
+            let projection = polyline.project(lat: area.latitude, lon: area.longitude)
             guard projection.offsetM < 700 else { continue }
-            var item = candidate
-            item.alongM = projection.alongM
-            // 같은 휴게소 본체와 부속 시설(화물차힐링센터 등)은 이름이 달라
-            // 기존 이름·150m 규칙을 피한다. 같은 본체명+가까운 위치면 하나로 합치고
-            // 방면이 적힌 본체를 남긴다. 반대 방면끼리는 서로 다른 휴게소라 합치지 않는다.
-            if let index = resolved.firstIndex(where: { Self.isSameRestArea($0, item) }) {
-                if Self.restAreaPriority(item.name) > Self.restAreaPriority(resolved[index].name) {
-                    resolved[index] = item
+            // 앱 경로의 도로명과 휴게소 노선이 맞아야 한다. 노선을 못 맞추면 숨긴다.
+            guard Self.routeMatches(segments: roadSegments, alongM: projection.alongM,
+                                    routeName: area.routeName) else { continue }
+            let guide = guideKeys.contains("\(Self.baseName(area.name))|\(area.directionName)")
+            let side = Self.signedOffsetM(polyline: polyline, lat: area.latitude, lon: area.longitude)
+            let bothWays = area.upDown.contains("양") || area.directionName == "양방향"
+            if bothWays {
+                // 양방향 통합형은 안내 문구나 경유지 진입 확인이 있어야 보여 준다.
+                candidates.append((area, projection.alongM, side, guide))
+            } else if !area.directionName.isEmpty, !area.upDown.isEmpty {
+                // 방면 지명과 상하행 구분이 모두 있어야 한다. 진행 방향 왼쪽(반대 방면)은
+                // 안내 문구가 정방향이라고 말할 때만 예외로 둔다.
+                if side > 20, !guide { continue }
+                candidates.append((area, projection.alongM, side, guide))
+            }
+            // 방면 미상 후보는 통과시키지 않는다.
+        }
+        candidates.sort { $0.alongM < $1.alongM }
+        candidates = Array(candidates.prefix(30))
+
+        // 카카오 경유지 경로로 진입을 대조한다. 경로가 나왔다는 사실만으로 정방향을
+        // 확정하지 않고, 우회·역주행이 드러나는 경우만 탈락시킨다. 안내 문구도 없고
+        // 좌우 판정도 애매한 후보는 경유지 확인이 돼야만 남는다.
+        var verified: [RestAreaSeed] = []
+        var start = 0
+        while start < candidates.count {
+            guard generation == self.generation else { return }
+            let batch = Array(candidates[start..<min(start + 4, candidates.count)])
+            let checks = await withTaskGroup(of: (Int, EntryCheck).self) { group -> [(Int, EntryCheck)] in
+                for (offset, candidate) in batch.enumerated() {
+                    group.addTask {
+                        (offset, await Self.entryCheck(polyline: polyline, alongM: candidate.alongM,
+                                                       lat: candidate.area.latitude,
+                                                       lon: candidate.area.longitude,
+                                                       kakaoKey: kakaoKey))
+                    }
                 }
-                continue
+                var collected: [(Int, EntryCheck)] = []
+                for await item in group { collected.append(item) }
+                return collected.sorted { $0.0 < $1.0 }
             }
-            resolved.append(item)
+            for (offset, check) in checks {
+                let candidate = batch[offset]
+                let bothWays = candidate.area.upDown.contains("양")
+                    || candidate.area.directionName == "양방향"
+                let sideClear = candidate.side < -20
+                let keep: Bool
+                switch check {
+                case .ok:
+                    keep = candidate.guide || sideClear || bothWays
+                case .bad:
+                    keep = false
+                case .inconclusive:
+                    keep = candidate.guide || (sideClear && !bothWays)
+                }
+                guard keep else { continue }
+                var seed = RestAreaSeed(id: candidate.area.stdRestCd, name: candidate.area.name,
+                                        latitude: candidate.area.latitude,
+                                        longitude: candidate.area.longitude,
+                                        alongM: candidate.alongM,
+                                        routeName: candidate.area.routeName,
+                                        directionName: candidate.area.directionName)
+                seed.chargers = matchChargers(for: seed)
+                verified.append(seed)
+            }
+            start += batch.count
         }
-
-        // 같은 휴게소의 반대 방면(예: 서울방향 주행 중 목포방향)이 같이 잡히면
-        // 경로 진행 방향 쪽만 남긴다. 안내 문구에 있는 방면이 정답이고,
-        // 없으면 진행 방향 오른쪽(우측통행)에 있는 쪽을 남긴다.
-        let guideDirections = Dictionary(grouping: guideRestPoints, by: { Self.baseName($0.name) })
-            .mapValues { Set($0.map { Self.restDirection($0.name) }.filter { !$0.isEmpty }) }
-        resolved = resolved.filter { candidate in
-            let direction = Self.restDirection(candidate.name)
-            guard !direction.isEmpty else { return true }
-            let base = Self.baseName(candidate.name)
-            let rivals = resolved.filter {
-                Self.baseName($0.name) == base
-                    && !Self.restDirection($0.name).isEmpty
-                    && Self.restDirection($0.name) != direction
-                    && abs($0.alongM - candidate.alongM) < 2000
-            }
-            guard !rivals.isEmpty else { return true }
-            if let guide = guideDirections[base], !guide.isEmpty {
-                return guide.contains(direction)
-            }
-            let mine = Self.signedOffsetM(polyline: polyline, lat: candidate.latitude, lon: candidate.longitude)
-            // 오른쪽이면 음수. 내가 오른쪽이고 상대가 왼쪽이면 나만 남는다.
-            return rivals.allSatisfy { rival in
-                let theirs = Self.signedOffsetM(polyline: polyline, lat: rival.latitude, lon: rival.longitude)
-                if (mine < 0) != (theirs < 0) { return mine < 0 }
-                return abs(mine) <= abs(theirs)
-            }
-        }
-
-        var seeds: [RestAreaSeed] = []
-        for candidate in resolved.prefix(30) {
-            var seed = RestAreaSeed(id: "\(candidate.name)@\(Int(candidate.alongM))",
-                                    name: candidate.name, latitude: candidate.latitude,
-                                    longitude: candidate.longitude, alongM: candidate.alongM)
-            seed.chargers = matchChargers(for: seed)
-            seeds.append(seed)
-        }
-        self.seeds = seeds
-        self.note = noteText()
+        guard generation == self.generation else { return }
+        seeds = verified
+        note = noteText()
+        onLog?("진단: 휴게소 방면 검증 · 후보 \(candidates.count)곳 · 표시 \(verified.count)곳")
         publish()
     }
-
 
     /// 경로 진행 방향 기준 부호 있는 거리. 오른쪽이면 음수, 왼쪽이면 양수.
     nonisolated private static func signedOffsetM(polyline: RoutePolyline, lat: Double, lon: Double) -> Double {
@@ -443,76 +514,234 @@ final class HighwayRestService {
         return bestSigned
     }
 
-    nonisolated private static func isSameRestArea(_ lhs: RestAreaCandidate, _ rhs: RestAreaCandidate) -> Bool {
-        let distance = GeoMath.distanceM(lat1: lhs.latitude, lon1: lhs.longitude,
-                                         lat2: rhs.latitude, lon2: rhs.longitude)
-        if lhs.name == rhs.name && abs(lhs.alongM - rhs.alongM) < 600 { return true }
-        if distance < 150 { return true }
-        let lhsBase = baseName(lhs.name), rhsBase = baseName(rhs.name)
-        guard !lhsBase.isEmpty, lhsBase == rhsBase else { return false }
-        guard abs(lhs.alongM - rhs.alongM) < 1500, distance < 1500 else { return false }
-        let lhsDirection = restDirection(lhs.name), rhsDirection = restDirection(rhs.name)
-        // 반대 방면은 별개 휴게소다. 한쪽이 부속 시설(방면 없음)이면 같은 곳으로 본다.
-        return lhsDirection.isEmpty || rhsDirection.isEmpty || lhsDirection == rhsDirection
-    }
+    private enum EntryCheck: Sendable { case ok, bad, inconclusive }
 
-    /// 부속 시설 이름 뒤에 붙는 말을 방면으로 오인하지 않게 걸러 낸 방면.
-    nonisolated private static func restDirection(_ name: String) -> String {
-        let value = direction(name)
-        let subsidiary = ["힐링", "화물", "쉼터", "주차", "센터", "주유", "충전", "편의"]
-        if subsidiary.contains(where: { value.contains($0) }) { return "" }
-        return value
-    }
-
-    /// 같은 곳이 겹치면 남길 우선순위. 방면 적힌 본체 > 본체 > 부속 시설.
-    nonisolated private static func restAreaPriority(_ name: String) -> Int {
-        var score = 0
-        if !restDirection(name).isEmpty { score += 40 }
-        if name.contains("방향") { score += 20 }
-        let subsidiary = ["힐링센터", "화물차", "쉼터", "주차장", "주유소", "충전소", "편의점"]
-        if subsidiary.contains(where: { name.contains($0) }) { score -= 50 }
-        score -= min(20, name.count)
-        return score
-    }
-
-    nonisolated private static func samplePoints(polyline: RoutePolyline, stepM: Double, maxCount: Int) -> [RoutePoint] {
-        guard !polyline.isEmpty, stepM > 0 else { return [] }
-        var points: [RoutePoint] = []
-        var along = stepM * 0.5
-        while along < polyline.totalM && points.count < maxCount {
-            points.append(polyline.point(at: along))
-            along += stepM
-        }
-        return points
-    }
-
-    nonisolated private static func searchRestAreasOnce(lat: Double, lon: Double, radiusM: Int,
-                                                        apiKey: String) async -> [RestAreaCandidate] {
-        var components = URLComponents(string: "https://dapi.kakao.com/v2/local/search/keyword.json")
+    /// 후보 앞뒤 3km 지점 사이를 후보 경유로 길찾기해, 진입이 정방향인지 대조한다.
+    /// 반대 방면이면 다음 나들목까지 갔다 돌아오는 우회가 경로에 드러난다.
+    nonisolated private static func entryCheck(polyline: RoutePolyline, alongM: Double,
+                                               lat: Double, lon: Double,
+                                               kakaoKey: String) async -> EntryCheck {
+        let key = kakaoKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return .inconclusive }
+        let originAlong = max(0, alongM - 3000)
+        let destAlong = min(polyline.totalM, alongM + 3000)
+        guard alongM - originAlong > 500, destAlong - alongM > 500 else { return .inconclusive }
+        let origin = polyline.point(at: originAlong)
+        let destination = polyline.point(at: destAlong)
+        var components = URLComponents(string: "https://apis-navi.kakaomobility.com/v1/directions")
         components?.queryItems = [
-            URLQueryItem(name: "query", value: "휴게소"),
-            URLQueryItem(name: "x", value: String(lon)),
-            URLQueryItem(name: "y", value: String(lat)),
-            URLQueryItem(name: "radius", value: String(radiusM)),
-            URLQueryItem(name: "size", value: "15"),
-            URLQueryItem(name: "sort", value: "distance"),
+            URLQueryItem(name: "origin", value: "\(origin.lon),\(origin.lat)"),
+            URLQueryItem(name: "destination", value: "\(destination.lon),\(destination.lat)"),
+            URLQueryItem(name: "waypoints", value: "\(lon),\(lat)"),
+            URLQueryItem(name: "priority", value: "RECOMMEND"),
+            URLQueryItem(name: "summary", value: "false"),
         ]
-        guard let url = components?.url else { return [] }
+        guard let url = components?.url else { return .inconclusive }
         var request = URLRequest(url: url)
-        request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 12
+        request.setValue("KakaoAK \(key)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let documents = json["documents"] as? [[String: Any]] else { return [] }
-        return documents.compactMap { document in
-            let name = document["place_name"] as? String ?? ""
-            let category = document["category_name"] as? String ?? ""
-            guard Self.isHighwayRestArea(name: name, category: category) else { return nil }
-            guard let x = Double(document["x"] as? String ?? ""),
-                  let y = Double(document["y"] as? String ?? "") else { return nil }
-            return RestAreaCandidate(name: name, latitude: y, longitude: x, alongM: 0)
+              let routes = json["routes"] as? [[String: Any]], let route = routes.first,
+              (route["result_code"] as? Int) == 0,
+              let summary = route["summary"] as? [String: Any],
+              let total = (summary["distance"] as? NSNumber)?.doubleValue,
+              let sections = route["sections"] as? [[String: Any]], sections.count >= 2
+        else { return .inconclusive }
+        func alongRange(_ section: [String: Any]) -> (min: Double, max: Double)? {
+            guard let roads = section["roads"] as? [[String: Any]] else { return nil }
+            var low = Double.greatestFiniteMagnitude, high = -Double.greatestFiniteMagnitude
+            for road in roads {
+                guard let vertexes = road["vertexes"] as? [Any] else { continue }
+                var index = 0
+                while index + 1 < vertexes.count {
+                    if let x = (vertexes[index] as? NSNumber)?.doubleValue,
+                       let y = (vertexes[index + 1] as? NSNumber)?.doubleValue {
+                        let along = polyline.project(lat: y, lon: x).alongM
+                        low = min(low, along); high = max(high, along)
+                    }
+                    index += 2
+                }
+            }
+            return high >= low ? (low, high) : nil
         }
+        guard let first = alongRange(sections[0]),
+              let second = alongRange(sections[sections.count - 1]) else { return .inconclusive }
+        let span = destAlong - originAlong
+        if total > span * 1.8 + 2000 || first.max > alongM + 2500 || second.min < alongM - 2500 {
+            return .bad
+        }
+        if total <= span * 1.4 + 1200, first.max <= alongM + 1000, second.min >= alongM - 1000 {
+            return .ok
+        }
+        return .inconclusive
+    }
+
+    /// 카카오 도로명(서해안고속도로)과 도로공사 노선명(서해안선)이 같은 노선인지.
+    nonisolated private static func routeMatches(segments: [RouteRoadSegment], alongM: Double,
+                                                 routeName: String) -> Bool {
+        func normalize(_ name: String) -> String {
+            var text = name.replacingOccurrences(of: " ", with: "")
+            for suffix in ["고속도로", "고속국도", "자동차전용도로", "선"] where text.hasSuffix(suffix) {
+                text = String(text.dropLast(suffix.count))
+                break
+            }
+            return text
+        }
+        let target = normalize(routeName)
+        guard !target.isEmpty else { return false }
+        // 후보 위치를 지나는 구간과 그 앞뒤 구간에서 노선명을 찾는다.
+        return segments.contains { segment in
+            segment.startAlongM - 1500 <= alongM && alongM <= segment.endAlongM + 1500
+                && normalize(segment.name) == target
+        }
+    }
+
+    // MARK: 도로공사 휴게소 목록
+
+    private static var catalogCacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("ex-rest-catalog-v1.json")
+    }
+
+    /// 도로공사 휴게소 목록을 받아 온다. 7일 캐시를 쓰고, 조회가 실패하면
+    /// 캐시가 있을 때만 그걸로 버틴다(안내 문구에 캐시 기준임을 밝힌다).
+    private func loadCatalog(exDataKey: String) async -> [ExRestArea]? {
+        let key = exDataKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cached: CachedCatalog?
+        if let url = Self.catalogCacheURL, let data = try? Data(contentsOf: url) {
+            cached = try? JSONDecoder().decode(CachedCatalog.self, from: data)
+        }
+        if let cached, Date().timeIntervalSince(cached.savedAt) < 7 * 24 * 3600 {
+            catalogNote = ""
+            return cached.areas
+        }
+        guard !key.isEmpty else {
+            catalogNote = "휴게소 방면 확인용 도로공사 키가 필요해요 · 설정에서 등록"
+            return cached?.areas
+        }
+        let outcome = await Self.fetchCatalog(serviceKey: key)
+        onLog?("진단: 도로공사 휴게소 목록 · \(outcome.diagnostic)")
+        if let areas = outcome.areas {
+            catalogNote = ""
+            if let url = Self.catalogCacheURL,
+               let data = try? JSONEncoder().encode(CachedCatalog(savedAt: Date(), areas: areas)) {
+                try? data.write(to: url, options: .atomic)
+            }
+            return areas
+        }
+        catalogNote = cached == nil
+            ? "휴게소 방면 정보를 불러오지 못했어요 · 상태 미확인"
+            : "휴게소 방면 정보는 저장된 목록 기준이에요"
+        return cached?.areas
+    }
+
+    /// locationinfoRest(코드·노선·좌표) 전체 페이지와 hiwaySvarInfoList(상하행)를
+    /// 모두 수집했을 때만 성공으로 본다. 일부만 받으면 실패로 처리한다.
+    nonisolated private static func fetchCatalog(serviceKey: String)
+        async -> (areas: [ExRestArea]?, diagnostic: String) {
+        // 1) 위치 정보 전체 페이지
+        var locationRows: [[String: String]] = []
+        var totalCount: Int?
+        var totalPages: Int?
+        var page = 1
+        while page <= 20 {
+            guard let payload = await exPayload(
+                path: "locationinfo/locationinfoRest", key: serviceKey,
+                query: [("numOfRows", "99"), ("pageNo", String(page))]) else {
+                return (nil, "위치 정보 \(page)페이지 조회 실패 · 수집 \(locationRows.count)행")
+            }
+            if totalCount == nil { totalCount = payload.count }
+            if totalPages == nil { totalPages = payload.pageSize }
+            locationRows.append(contentsOf: payload.list)
+            if let totalPages, page >= totalPages { break }
+            if payload.list.isEmpty { break }
+            page += 1
+        }
+        guard let totalCount, let totalPages, page >= totalPages,
+              locationRows.count >= totalCount else {
+            return (nil, "위치 정보 수집 불완전 · \(locationRows.count)/\(totalCount ?? -1)행")
+        }
+        // 2) 영업시설 정보(상하행 구분) 전체
+        guard let info = await exPayload(path: "restinfo/hiwaySvarInfoList", key: serviceKey,
+                                         query: []) else {
+            return (nil, "영업시설 정보 조회 실패")
+        }
+        guard let infoCount = info.count, info.list.count >= infoCount else {
+            return (nil, "영업시설 정보 수집 불완전 · \(info.list.count)/\(infoCount ?? -1)행")
+        }
+        // 상하행은 영업부대시설코드(bsopAdtnlFcltCd)·휴게소코드(svarCd)로 연결한다.
+        // 같은 코드에 서로 다른 상하행이 붙으면 방면을 확정할 수 없어 비워 둔다.
+        var upDownByCode: [String: String] = [:]
+        var ambiguous: Set<String> = []
+        for row in info.list {
+            let upDown = (row["gudClssNm"] ?? "").trimmingCharacters(in: .whitespaces)
+            guard !upDown.isEmpty else { continue }
+            for code in [row["bsopAdtnlFcltCd"] ?? "", row["svarCd"] ?? ""]
+            where !code.isEmpty {
+                if let existing = upDownByCode[code], existing != upDown {
+                    ambiguous.insert(code)
+                } else {
+                    upDownByCode[code] = upDown
+                }
+            }
+        }
+        var areas: [ExRestArea] = []
+        for row in locationRows {
+            guard let stdRestCd = row["stdRestCd"], !stdRestCd.isEmpty,
+                  let name = row["unitName"], name.contains("휴게소"),
+                  let lat = Double(row["yValue"] ?? ""), let lon = Double(row["xValue"] ?? ""),
+                  lat != 0, lon != 0 else { continue }
+            let serviceAreaCode = row["serviceAreaCode"] ?? ""
+            var upDown = ""
+            for code in [serviceAreaCode, stdRestCd] where !code.isEmpty {
+                if ambiguous.contains(code) { upDown = ""; break }
+                if let value = upDownByCode[code] { upDown = value; break }
+            }
+            areas.append(ExRestArea(
+                stdRestCd: stdRestCd, serviceAreaCode: serviceAreaCode, name: name,
+                routeNo: row["routeNo"] ?? "", routeName: row["routeName"] ?? "",
+                latitude: lat, longitude: lon, upDown: upDown,
+                directionName: direction(name)))
+        }
+        guard !areas.isEmpty else { return (nil, "휴게소 행 0개") }
+        return (areas, "휴게소 \(areas.count)곳 · 위치 \(locationRows.count)행 · 영업시설 \(info.list.count)행")
+    }
+
+    /// 도로공사 OpenAPI 한 번 호출. code가 SUCCESS가 아니면 실패로 본다.
+    /// 기본 User-Agent가 막히는 경우가 있어 앱 이름을 밝힌다.
+    nonisolated private static func exPayload(path: String, key: String,
+                                              query: [(String, String)])
+        async -> (list: [[String: String]], count: Int?, pageSize: Int?)? {
+        var components = URLComponents(string: "https://data.ex.co.kr/openapi/\(path)")
+        components?.queryItems = [URLQueryItem(name: "key", value: key),
+                                  URLQueryItem(name: "type", value: "json")]
+            + query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        guard let url = components?.url else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("DriveLog", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 20
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (json["code"] as? String) == "SUCCESS",
+              let rawList = json["list"] as? [[String: Any]] else { return nil }
+        let list = rawList.map { element -> [String: String] in
+            var row: [String: String] = [:]
+            for (field, value) in element {
+                if let string = value as? String { row[field] = string }
+                else if let number = value as? NSNumber { row[field] = number.stringValue }
+            }
+            return row
+        }
+        func intValue(_ value: Any?) -> Int? {
+            if let number = value as? NSNumber { return number.intValue }
+            if let text = value as? String { return Int(text) }
+            return nil
+        }
+        return (list, intValue(json["count"]), intValue(json["pageSize"]))
     }
 
     /// 카카오 로컬의 category_name으로 진짜 고속도로 휴게소만 통과시킨다.
@@ -557,8 +786,10 @@ final class HighwayRestService {
         // 백그라운드에서 최신 조회로 교체한다. 오래된 캐시가 그대로 남지 않게 한다.
         // 캐시가 신선해도 이 경로의 시도가 조회 범위에 없으면 새로 받아야 한다.
         let needed = neededZcodes()
-        let covered = stationsCoveredZcodes.contains("*") || needed.allSatisfy { stationsCoveredZcodes.contains($0) }
-        let fresh = !stations.isEmpty && covered && Date().timeIntervalSince(stationsFetchedAt) < 60
+        let covered = needed.allSatisfy { stationsCoveredZcodes.contains($0) }
+        let fresh = covered && !needed.isEmpty && needed.allSatisfy {
+            regionFetchedAt[$0].map { Date().timeIntervalSince($0) < 60 } ?? false
+        }
         guard !fresh, !statusRefreshing else {
             note = noteText()
             publish()
@@ -650,13 +881,14 @@ final class HighwayRestService {
         return String(code.prefix(2))
     }
 
-    /// 지역별 조회 결과를 기존 stations와 합친다. 실패한 지역은 옛 값을 유지해
-    /// 한 지역 실패가 경로 전체 휴게소를 "?"로 만들지 않게 한다.
+    /// 지역별 조회 결과를 기존 stations와 합친다. 성공한 지역만 새 값으로 바꾸고
+    /// 조회 시각을 갱신한다. 실패한 지역은 옛 값을 남기되 상태 미확인으로 표시해,
+    /// 옛 데이터를 새로 받은 것처럼 보여 주지 않는다.
     private func applyFetchOutcome(_ outcome: StationFetchOutcome) {
+        failedZcodes = Set(outcome.failedZcodes)
         guard let fetched = outcome.stations else {
-            stationsFetchFailed = stations.isEmpty || !outcome.failedZcodes.isEmpty
-            note = noteText()
-            publish()
+            stationsFetchFailed = true
+            applyChargers()
             scheduleStatusRetry()
             return
         }
@@ -666,7 +898,9 @@ final class HighwayRestService {
         }
         for station in fetched { merged[station.statId] = station }
         stations = Array(merged.values)
-        stationsFetchedAt = Date()
+        let now = Date()
+        stationsFetchedAt = now
+        for zcode in outcome.succeededZcodes { regionFetchedAt[zcode] = now }
         stationsCoveredZcodes = Set(outcome.succeededZcodes)
             .union(stationsCoveredZcodes.intersection(Set(outcome.failedZcodes)))
         saveStationCache()
@@ -687,13 +921,14 @@ final class HighwayRestService {
             publish()
             return
         }
+        refreshChargerMapping()
         var updated = seeds
         for index in updated.indices {
             updated[index].chargers = matchChargers(for: updated[index])
         }
         seeds = updated
         let matched = updated.filter { $0.chargers.hasAnyConnector }.count
-        onLog?("진단: 충전기 매칭 · 충전소 \(stations.count)곳 · 휴게소 \(matched)/\(updated.count)곳에 기수 표시")
+        onLog?("진단: 충전기 대응표 · 충전소 \(stations.count)곳 · 휴게소 \(matched)/\(updated.count)곳에 기수 표시 · 대응표 \(chargerMapping.count)건")
         note = noteText()
         publish()
     }
@@ -703,52 +938,128 @@ final class HighwayRestService {
     }
 
     private func noteText() -> String {
-        if seeds.isEmpty { return "경로상 휴게소 정보가 없어요" }
-        if let updated = seeds.compactMap({ $0.chargers.updatedAt }).max() {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "ko_KR")
-            formatter.dateFormat = Calendar.current.isDateInToday(updated) ? "HH:mm" : "M/d HH:mm"
-            return "충전 상태 \(formatter.string(from: updated)) 기준"
+        // 앱 카카오 경로 기준임을 항상 밝힌다. 차량 내비 경로와 다를 수 있다.
+        let basis = "앱 카카오 경로 기준"
+        if seeds.isEmpty {
+            return catalogNote.isEmpty ? "정방향으로 확인된 휴게소가 없어요 · \(basis)" : catalogNote
         }
-        if !hasDataKey { return "충전 정보 미확인 · 설정에서 키 등록" }
+        if !hasDataKey { return "충전 상태 미확인 · 공공데이터 키 필요 · \(basis)" }
+        let fetched = seeds.compactMap { $0.chargers.updatedAt }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ko_KR")
+        formatter.dateFormat = "HH:mm"
+        if !failedZcodes.isEmpty {
+            if let latest = fetched.max() {
+                return "일부 지역 상태 미확인 · 마지막 조회 \(formatter.string(from: latest)) · \(basis)"
+            }
+            return "충전 상태 미확인 · 자동으로 다시 시도 중 · \(basis)"
+        }
+        if let latest = fetched.max() {
+            return "충전 조회 \(formatter.string(from: latest)) · \(basis)"
+        }
         if stations.isEmpty || stationsFetchFailed {
-            return "충전 정보를 불러오지 못했어요 · 자동으로 다시 시도 중"
+            return "충전 상태 미확인 · 자동으로 다시 시도 중 · \(basis)"
         }
-        return "이 경로 휴게소의 충전기 정보가 없어요"
+        return "대응이 확인된 충전기 정보가 없어요 · \(basis)"
     }
 
-    // MARK: 충전기 ↔ 휴게소 매칭
+    // MARK: 충전기 ↔ 휴게소 대응표
 
+    private static var mappingCacheURL: URL? {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("rest-charger-mapping-v1.json")
+    }
+
+    private func loadChargerMappingIfNeeded() {
+        guard !mappingLoaded else { return }
+        mappingLoaded = true
+        guard let url = Self.mappingCacheURL, let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: [String]].self, from: data)
+        else { return }
+        chargerMapping = decoded
+    }
+
+    private func saveChargerMapping() {
+        guard let url = Self.mappingCacheURL,
+              let data = try? JSONEncoder().encode(chargerMapping) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// 대응표에 새 항목을 넣는 검증. 이름·거리만으로는 부족하므로 모두 요구한다:
+    /// 본체명 정확히 일치, 방면 지명 정확히 일치(양방향은 충전소 방면도 양방향/없음),
+    /// 800m 이내, 그리고 같은 충전소를 다른 표시 휴게소가 함께 주장하지 않을 것.
+    /// 하나라도 어긋나면 대응을 만들지 않고 기수를 숨긴다.
+    private func refreshChargerMapping() {
+        guard !stations.isEmpty else { return }
+        var claims: [String: Set<String>] = [:]
+        var verified: [String: [String]] = [:]
+        for seed in seeds {
+            let base = Self.baseName(seed.name)
+            var ids: [String] = []
+            for station in stations {
+                guard Self.baseName(station.name) == base, !base.isEmpty else { continue }
+                let stationDirection = Self.direction(station.name)
+                let bothWays = seed.directionName == "양방향" || seed.directionName.isEmpty
+                if bothWays {
+                    guard stationDirection.isEmpty || stationDirection == "양방향" else { continue }
+                } else {
+                    guard stationDirection == seed.directionName else { continue }
+                }
+                let distance = GeoMath.distanceM(lat1: seed.latitude, lon1: seed.longitude,
+                                                 lat2: station.lat, lon2: station.lon)
+                guard distance < 800 else { continue }
+                ids.append(station.statId)
+                claims[station.statId, default: []].insert(seed.id)
+            }
+            if !ids.isEmpty { verified[seed.id] = ids.sorted() }
+        }
+        var changed = false
+        for seed in seeds {
+            guard let ids = verified[seed.id] else { continue }
+            // 다른 휴게소와 겹쳐 주장하는 충전소가 있으면 대응 전체를 보류한다.
+            guard ids.allSatisfy({ claims[$0]?.count == 1 }) else { continue }
+            if chargerMapping[seed.id] != ids {
+                chargerMapping[seed.id] = ids
+                changed = true
+            }
+        }
+        if changed { saveChargerMapping() }
+    }
+
+    /// 기수는 대응표에 들어간 충전소 ID로만 붙인다. 대응이 없으면 숨긴다.
     private func matchChargers(for seed: RestAreaSeed) -> RestAreaChargers {
-        guard !stations.isEmpty else { return .unknown }
-        let base = Self.baseName(seed.name)
-        let direction = Self.direction(seed.name)
-
-        var pool: [ChargerStation] = []
-        for station in stations {
-            let distance = GeoMath.distanceM(lat1: seed.latitude, lon1: seed.longitude,
-                                             lat2: station.lat, lon2: station.lon)
-            guard distance < 800 else { continue }
-            let stationBase = Self.baseName(station.name)
-            let nameMatches = !base.isEmpty && !stationBase.isEmpty
-                && (stationBase == base || stationBase.contains(base) || base.contains(stationBase))
-            // 이름이 달라도 휴게소 바로 옆(120m)이면 같은 휴게소의 충전기로 본다.
-            if nameMatches || distance < 120 { pool.append(station) }
+        let region = seedZcodes[seed.id]
+        let regionFailed = region.map { failedZcodes.contains($0) } ?? stationsFetchFailed
+        let fetchedAt = region.flatMap { regionFetchedAt[$0] }
+            ?? (stationsCoveredZcodes.contains("*") ? regionFetchedAt["*"] : nil)
+        guard let ids = chargerMapping[seed.id], !ids.isEmpty else {
+            return RestAreaChargers(dataAvailable: !stations.isEmpty && !regionFailed,
+                                    updatedAt: fetchedAt, isStale: regionFailed)
         }
-        guard !pool.isEmpty else {
-            return RestAreaChargers(nacs: nil, combo: nil, dataAvailable: true, updatedAt: stationsFetchedAt)
+        let pool = stations.filter { ids.contains($0.statId) }
+        guard pool.count == ids.count else {
+            // 대응표의 충전소가 조회 결과에 없으면 대응이 불확실한 것으로 보고 숨긴다.
+            return RestAreaChargers(dataAvailable: false, updatedAt: fetchedAt,
+                                    isStale: regionFailed)
         }
-
-        // 상·하행 휴게소가 가까이 있어도 방면이 다르면 다른 곳이다. 한 방면만 남긴다.
-        pool = Self.preferDirection(pool, directionHint: direction, seed: seed)
-
         let units = pool.flatMap { $0.chargers }
         return RestAreaChargers(
             nacs: Self.count(units, types: nacsChargerTypes),
             combo: Self.count(units, types: comboChargerTypes),
             brands: Self.brandChargers(units),
             dataAvailable: true,
-            updatedAt: stationsFetchedAt)
+            updatedAt: fetchedAt,
+            statusChangedAt: units.compactMap { Self.parseStatDate($0.statUpdDt) }.max(),
+            isStale: regionFailed)
+    }
+
+    nonisolated private static func parseStatDate(_ text: String?) -> Date? {
+        guard let text, text.count == 14 else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Seoul")
+        formatter.dateFormat = "yyyyMMddHHmmss"
+        return formatter.date(from: text)
     }
 
     /// 충전기를 운영사별로 묶어 화면용 목록으로 만든다.
@@ -800,29 +1111,6 @@ final class HighwayRestService {
         return ChargerCount(available: known ? available : nil, total: matched.count)
     }
 
-    nonisolated private static func preferDirection(_ pool: [ChargerStation], directionHint: String,
-                                                    seed: RestAreaSeed) -> [ChargerStation] {
-        var groups: [String: [ChargerStation]] = [:]
-        for station in pool {
-            groups[direction(station.name), default: []].append(station)
-        }
-        if groups.count <= 1 { return pool }
-        if !directionHint.isEmpty, let matched = groups[directionHint], !matched.isEmpty { return matched }
-        // 방면을 모르면 휴게소 좌표에 가장 가까운 방면 그룹을 쓴다.
-        var bestKey = ""
-        var bestDistance = Double.greatestFiniteMagnitude
-        for (key, group) in groups {
-            let distance = group.map {
-                GeoMath.distanceM(lat1: seed.latitude, lon1: seed.longitude, lat2: $0.lat, lon2: $0.lon)
-            }.min() ?? .greatestFiniteMagnitude
-            if distance < bestDistance {
-                bestDistance = distance
-                bestKey = key
-            }
-        }
-        return groups[bestKey] ?? pool
-    }
-
     /// "입장휴게소(서울방향)" → "입장"
     nonisolated private static func baseName(_ name: String) -> String {
         var text = name
@@ -860,10 +1148,8 @@ final class HighwayRestService {
     /// 못 구한 경우) 기존 전국 조회로 fallback한다.
     nonisolated private static func fetchStations(serviceKey: String, zcodes: [String]) async -> StationFetchOutcome {
         guard !zcodes.isEmpty else {
-            var outcome = await fetchStationsInRegion(serviceKey: serviceKey, zcode: nil)
-            if outcome.stations != nil { outcome.succeededZcodes = ["*"] }
-            outcome.diagnostic = "전국 조회(fallback) · " + outcome.diagnostic
-            return outcome
+            return StationFetchOutcome(stations: nil,
+                                       diagnostic: "지역 코드를 못 구해 조회 보류 · 상태 미확인")
         }
         let outcomes = await withTaskGroup(of: (String, StationFetchOutcome).self) { group -> [(String, StationFetchOutcome)] in
             for zcode in zcodes {
@@ -897,6 +1183,8 @@ final class HighwayRestService {
             succeededZcodes: succeeded, failedZcodes: failed)
     }
 
+    /// 한 지역의 전체 페이지를 다 수집했을 때만 성공이다. 중간 페이지가 실패하거나
+    /// totalCount만큼 못 받으면 부분 결과를 버리고 지역 실패로 처리한다.
     nonisolated private static func fetchStationsInRegion(serviceKey: String, zcode: String?) async -> StationFetchOutcome {
         let trimmed = serviceKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -905,6 +1193,7 @@ final class HighwayRestService {
         // 공공데이터포털은 인코딩된 키와 디코딩된 키를 모두 준다. %가 있으면 이미 인코딩된 키다.
         let key = trimmed.contains("%") ? (trimmed.removingPercentEncoding ?? trimmed) : trimmed
         var rows: [[String: String]] = []
+        var totalCount: Int?
         var page = 1
         var lastDiagnostic = "응답 없음"
         while page <= 6 {
@@ -922,7 +1211,7 @@ final class HighwayRestService {
                 components?.queryItems?.append(URLQueryItem(name: "zcode", value: zcode))
             }
             guard let url = components?.url else {
-                return StationFetchOutcome(stations: finish(rows, defaultZcode: zcode), diagnostic: "URL 생성 실패 · 누적 행 \(rows.count)")
+                return StationFetchOutcome(stations: nil, diagnostic: "URL 생성 실패")
             }
             var request = URLRequest(url: url)
             request.timeoutInterval = 20
@@ -931,48 +1220,60 @@ final class HighwayRestService {
             do {
                 (data, response) = try await URLSession.shared.data(for: request)
             } catch {
-                // 네트워크 오류는 키 문제와 구분되게 남긴다 (키 자체는 기록하지 않는다).
-                return StationFetchOutcome(stations: finish(rows, defaultZcode: zcode),
-                                           diagnostic: "네트워크 오류 \((error as NSError).code) · 누적 행 \(rows.count)")
+                return StationFetchOutcome(
+                    stations: nil,
+                    diagnostic: "네트워크 오류 \((error as NSError).code) · \(page)페이지 · 수집 \(rows.count)/\(totalCount ?? -1)행 · 부분 결과 폐기")
             }
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return StationFetchOutcome(stations: finish(rows, defaultZcode: zcode),
-                                           diagnostic: "HTTP \(http.statusCode) · 누적 행 \(rows.count)")
+                return StationFetchOutcome(
+                    stations: nil,
+                    diagnostic: "HTTP \(http.statusCode) · \(page)페이지 · 수집 \(rows.count)/\(totalCount ?? -1)행 · 부분 결과 폐기")
             }
             let payload = parsePayload(data)
             lastDiagnostic = payload.diagnostic
-            // 서버가 kind 필터를 무시하면 전국 20만 건을 받게 된다. 그런 응답은 포기하고 아이콘만 쓴다.
-            if let total = payload.totalCount, total > 20_000 {
+            guard let total = payload.totalCount else {
+                return StationFetchOutcome(stations: nil,
+                                           diagnostic: "\(lastDiagnostic) · totalCount 없음 · 수집 불완전")
+            }
+            // 서버가 kind 필터를 무시하면 전국 20만 건을 받게 된다.
+            guard total <= 20_000 else {
                 return StationFetchOutcome(stations: nil,
                                            diagnostic: "kind 필터 무시 의심 · totalCount=\(total)")
             }
-            guard !payload.rows.isEmpty else { break }
-            // 응답에 구분 코드가 실려 있으면 한 번 더 걸러 둔다.
+            if let known = totalCount, known != total {
+                return StationFetchOutcome(stations: nil,
+                                           diagnostic: "조회 중 totalCount 변경 \(known)→\(total) · 수집 불완전")
+            }
+            totalCount = total
+            // 응답에 구분 코드가 실려 있으면 한 번 더 걸러 둔다. 걸러진 행이 있으면
+            // totalCount와 어긋나므로 수집 불완전으로 본다.
             let filtered = payload.rows.filter { row in
                 guard let kind = row["kind"], let detail = row["kindDetail"] else { return true }
                 return kind.uppercased() == "C0" && detail.uppercased() == "C001"
             }
-            guard !filtered.isEmpty else {
-                lastDiagnostic += " · kindDetail 필터 후 0행"
-                break
+            guard filtered.count == payload.rows.count else {
+                return StationFetchOutcome(
+                    stations: nil,
+                    diagnostic: "\(lastDiagnostic) · kindDetail 불일치 행 \(payload.rows.count - filtered.count)개 · 수집 불완전")
             }
             rows.append(contentsOf: filtered)
-            if rows.count > 20_000 {
-                return StationFetchOutcome(stations: nil, diagnostic: "행 수 초과 \(rows.count)")
+            if rows.count >= total { break }
+            guard !payload.rows.isEmpty else {
+                return StationFetchOutcome(
+                    stations: nil,
+                    diagnostic: "\(lastDiagnostic) · 빈 페이지 · 수집 \(rows.count)/\(total)행 · 부분 결과 폐기")
             }
-            if payload.rows.count < 9999 { break }
             page += 1
         }
-        let stations = finish(rows, defaultZcode: zcode)
-        // 정상 응답인데 0행이면 그 지역에 휴게소 충전기가 없는 것으로 보고 성공 처리한다.
-        let resolved = stations ?? (lastDiagnostic.hasPrefix("정상 응답") ? [] : nil)
-        return StationFetchOutcome(stations: resolved,
-                                   diagnostic: "\(lastDiagnostic) · 행 \(rows.count) · 충전소 \(stations?.count ?? 0)곳")
-    }
-
-    nonisolated private static func finish(_ rows: [[String: String]], defaultZcode: String?) -> [ChargerStation]? {
-        guard !rows.isEmpty else { return nil }
-        return stations(from: rows, defaultZcode: defaultZcode)
+        guard let totalCount, rows.count >= totalCount else {
+            return StationFetchOutcome(
+                stations: nil,
+                diagnostic: "\(lastDiagnostic) · 수집 \(rows.count)/\(totalCount ?? -1)행 · 부분 결과 폐기")
+        }
+        let stations = stations(from: rows, defaultZcode: zcode)
+        return StationFetchOutcome(
+            stations: stations,
+            diagnostic: "\(lastDiagnostic) · 전체 \(page)페이지 수집 \(rows.count)/\(totalCount)행 · 충전소 \(stations.count)곳")
     }
 
     nonisolated private static func parsePayload(_ data: Data)
@@ -1023,7 +1324,7 @@ final class HighwayRestService {
                 raw = [single]
             }
         }
-        guard !raw.isEmpty else { return nil }
+        guard !raw.isEmpty || total != nil else { return nil }
         let rows = raw.compactMap { element -> [String: String]? in
             guard let dictionary = element as? [String: Any] else { return nil }
             var row: [String: String] = [:]
@@ -1107,21 +1408,22 @@ final class HighwayRestService {
                                                          lat: lat, lon: lon, chargers: [],
                                                          zcode: rowZcode.isEmpty ? defaultZcode : rowZcode)
             station.chargers.append(ChargerUnit(chgerId: chgerId, chgerType: type, stat: stat,
-                                                brand: brand))
+                                                brand: brand, statUpdDt: row["statUpdDt"]))
             byId[statId] = station
         }
         return Array(byId.values)
     }
 
-    /// 캐시 파일 이름. 브랜드 필드가 붙은 0.7.38부터 v2로 올려, 예전 파일과 섞이지 않게 한다.
+    /// 캐시 파일 이름. 지역별 조회 시각이 붙은 0.7.92부터 v3로 올려, 예전 파일과 섞이지 않게 한다.
     private static var cacheURL: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("highway-rest-chargers-v2.json")
+            .appendingPathComponent("highway-rest-chargers-v3.json")
     }
 
     private func saveStationCache() {
         guard let url = Self.cacheURL else { return }
-        let payload = CachedStations(savedAt: stationsFetchedAt, stations: stations)
+        let payload = CachedStations(savedAt: stationsFetchedAt, stations: stations,
+                                     regionFetchedAt: regionFetchedAt)
         guard let data = try? JSONEncoder().encode(payload) else { return }
         try? data.write(to: url, options: .atomic)
     }
@@ -1138,7 +1440,8 @@ final class HighwayRestService {
         guard hasBrands else { return }
         stations = payload.stations
         stationsFetchedAt = payload.savedAt
-        stationsCoveredZcodes = Set(payload.stations.compactMap { $0.zcode })
+        regionFetchedAt = payload.regionFetchedAt
+        stationsCoveredZcodes = Set(payload.regionFetchedAt.keys)
     }
 }
 

@@ -46,6 +46,7 @@ struct SettingsView: View {
     private var localCameraAlertDistance = CameraAlertDistance.localDefault
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
+    @AppStorage(DriveSettingsKey.exDataKey) private var exDataKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
     @AppStorage(DriveSettingsKey.naviMapSatellite) private var naviMapSatellite = false
     @ObservedObject private var pip = PiPManager.shared
@@ -180,7 +181,7 @@ struct SettingsView: View {
                     withAnimation(.easeInOut(duration: 0.2)) { showApiKeys.toggle() }
                 } label: {
                     DriveDisclosureRow(title: "API · 외부 키 설정",
-                                       subtitle: "카카오 \(kakaoState.text) · 공공데이터포털 \(dataGoKrState.text)",
+                                       subtitle: "카카오 \(kakaoState.text) · 공공데이터포털 \(dataGoKrState.text) · 도로공사 \(exDataState.text)",
                                        isExpanded: showApiKeys)
                 }
                 .buttonStyle(.plain)
@@ -219,6 +220,22 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                         .driveField()
                     Text("한국환경공단_전기자동차 충전소 정보(data.go.kr 15076352) 활용 신청 뒤 받은 인증키를 넣으세요. 인코딩·디코딩 키 모두 쓸 수 있고, 키는 이 폰에만 저장됩니다.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    DriveHairline()
+                    DriveInfoRow(title: "한국도로공사 인증키",
+                                 subtitle: exDataKey.trimmingCharacters(in: .whitespaces).isEmpty
+                                    ? "키를 넣으면 휴게소 코드·노선·방면을 확인해 정방향만 보여줘요"
+                                    : "등록됨 · 휴게소 코드·노선·방면 확인") {
+                        Text(exDataState.text)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(exDataState.color)
+                    }
+                    SecureField("한국도로공사 인증키 (data.ex.co.kr)", text: $exDataKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .driveField()
+                    Text("고속도로 공공데이터 포털(data.ex.co.kr) OpenAPI 인증키발급에서 받은 키를 넣으세요. 공공데이터포털 키와 별개이고, 키가 없으면 방면을 확정할 수 없어 휴게소를 숨겨요. 키는 이 폰에만 저장됩니다.")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textSecondary)
                 }
@@ -495,6 +512,13 @@ struct SettingsView: View {
 
     private var kakaoState: (text: String, color: Color) {
         if model.kakaoNativeKey.trimmingCharacters(in: .whitespaces).isEmpty {
+            return ("키 필요", DriveTheme.orange)
+        }
+        return ("연동됨", DriveTheme.green)
+    }
+
+    private var exDataState: (text: String, color: Color) {
+        if exDataKey.trimmingCharacters(in: .whitespaces).isEmpty {
             return ("키 필요", DriveTheme.orange)
         }
         return ("연동됨", DriveTheme.green)
