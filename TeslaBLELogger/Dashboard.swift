@@ -422,6 +422,9 @@ struct DashboardView: View {
     /// 사용자가 '안내 종료'를 눌러 끝낸 전송 그룹. 차에 같은 목적지가 살아 있어도
     /// 새 목적지를 보낼 때까지 다시 이어서 안내하지 않는다.
     @AppStorage("guidanceEndedGroupId") private var guidanceEndedGroupId = ""
+    /// 도착이 확정된 전송 그룹. 주차로 접힌 안내와 달리, 같은 그룹은 다시 달려도
+    /// 되살리지 않는다. 차가 옛 목적지(경유지 등)를 번갈아 실어 와도 도착 상태가 유지된다.
+    @AppStorage("guidanceArrivedGroupId") private var guidanceArrivedGroupId = ""
     /// 계기판 화면 ↔ 내비 모드. 주행 탭을 열면 마지막에 보던 화면으로 시작한다.
     @AppStorage("naviMode") private var naviMode = false
     var body: some View {
@@ -685,7 +688,13 @@ struct DashboardView: View {
 
     @ViewBuilder
     private var destinationCard: some View {
-        if let guide = routeGuide.guide {
+        // 도착 래치·접힘 상태에서는 차가 옛 목적지를 다시 실어 와도 카드로 되살리지 않는다.
+        if let latest = latestDestination(),
+           guidanceArrivedGroupId == latest.groupId.uuidString
+            || guidanceHeldGroupId == latest.groupId.uuidString {
+            emptyDestinationCard
+        } else if let guide = routeGuide.guide,
+                  latestDestination().map({ guideMatchesLatest(guide, $0) }) ?? true {
             guideDestinationCard(guide)
         } else if let sample = model.lastSample, let destination = sample.routeDestination {
             // 차가 아직 옛 목적지(경유지 등)를 들고 있는데 앱 최신 전송이 다른 곳이면,
@@ -1504,6 +1513,18 @@ struct DashboardView: View {
         sample?.gear.label ?? "-"
     }
 
+    private func guideMatchesLatest(_ guide: RouteGuide, _ latest: SendRecord) -> Bool {
+        let guideName = Self.normalizedPlaceName(guide.destinationName)
+        let latestName = Self.normalizedPlaceName(latest.placeName)
+        return guideName == latestName || guideName.contains(latestName) || latestName.contains(guideName)
+    }
+
+    /// 도착 확정 래치. 같은 전송 그룹은 새 목적지를 보낼 때까지 안내·카드를 되살리지 않는다.
+    private func latchArrival(_ destination: SendRecord, reason: String) {
+        guidanceArrivedGroupId = destination.groupId.uuidString
+        holdGuidance(destination, reason: reason)
+    }
+
     /// 경로 안내 표시를 접는다(2026-12-18 확정 규칙).
     /// - 차에 같은 목적지가 살아 있는 채로 다시 달리면 팝업 없이 바로 이어서 안내한다.
     /// - 차 목적지가 사라졌으면(도착·안내 종료) 이 상태 그대로 두어 되살아나지 않게 한다.
@@ -1542,9 +1563,14 @@ struct DashboardView: View {
             guidanceHeldGroupId = ""
             guidanceCarConfirmedGroupId = ""
             guidanceEndedGroupId = ""
+            guidanceArrivedGroupId = ""
             carDestinationMissingSince = nil
             guidanceParkedAt = 0
             guidanceUpdatedAt = 0
+        }
+        if guidanceArrivedGroupId == groupId {
+            if routeGuide.guide != nil { routeGuide.clear() }
+            return
         }
         if guidanceHeldGroupId == groupId { return }
         if gear?.isDriving == true { return }
@@ -1578,6 +1604,10 @@ struct DashboardView: View {
             return
         }
         let groupId = destination.groupId.uuidString
+        if guidanceArrivedGroupId == groupId {
+            if routeGuide.guide != nil { routeGuide.clear() }
+            return
+        }
         // 주행 데이터를 못 받은 샘플(기어 unknown)로는 차 목적지 유무를 판정하지 않는다.
         let carStateKnown = sample.gear != .unknown
         let carHasDestination = carStateKnown && carDestinationIsSet(sample)
@@ -1586,10 +1616,23 @@ struct DashboardView: View {
         // 목적지 도착 상태(남은 거리 50m 이하 또는 0m)에서 차에 목적지가 없거나 P단이면
         // 유예를 기다리지 않고 안내를 바로 끝낸다. (차는 목적지를 껐는데 화면에
         // `0 m 목적지까지 직진`이 남아 있던 문제)
-        if let guide = routeGuide.guide,
+        let nearDestination = sample.latitude.map {
+            GeoMath.distanceM(lat1: $0, lon1: sample.longitude ?? 0,
+                              lat2: destination.latitude, lon2: destination.longitude) <= 150
+        } ?? false
+        let slowOrParked = sample.gear == .park || (sample.speedKmh ?? 0) <= 15
+        if let guide = routeGuide.guide, guideMatchesLatest(guide, destination),
            guide.remainingM <= Self.arrivalEndDistanceM,
-           !carHasDestination || sample.gear == .park {
-            holdGuidance(destination, reason: "목적지 도착")
+           !carHasDestination || slowOrParked || (sample.routeKmToArrival ?? .infinity) <= 0.15 {
+            latchArrival(destination, reason: "목적지 도착")
+            return
+        }
+        // 차 안내 남은 거리가 0에 가깝고 목적지 근처에서 느리게 움직이면 도착으로 래치한다.
+        // (집 도착 직후 D단 저속에서 집/옛 경유지가 번갈아 뜨던 영상 케이스)
+        if nearDestination, slowOrParked,
+           (sample.routeKmToArrival ?? .infinity) <= 0.15,
+           !carHasDestination || destinationMatches(car: sample.routeDestination ?? "", record: destination) {
+            latchArrival(destination, reason: "목적지 도착")
             return
         }
 
@@ -1607,7 +1650,11 @@ struct DashboardView: View {
             if carDestinationMissingSince == nil { carDestinationMissingSince = sample.date }
             if let since = carDestinationMissingSince,
                sample.date.timeIntervalSince(since) >= Self.carDestinationMissingGrace {
-                holdGuidance(destination, reason: "차 목적지 사라짐")
+                if nearDestination {
+                    latchArrival(destination, reason: "목적지 도착")
+                } else {
+                    holdGuidance(destination, reason: "차 목적지 사라짐")
+                }
                 return
             }
         }
@@ -1628,7 +1675,7 @@ struct DashboardView: View {
             if guidanceParkedAt != 0 { guidanceParkedAt = 0 }
             // 접어 둔 안내라도 차에 같은 목적지가 살아 있으면 묻지 않고 바로 이어서 안내한다.
             // 단, 사용자가 '안내 종료'를 누른 그룹은 새 목적지를 보낼 때까지 되살리지 않는다.
-            if guidanceHeldGroupId == groupId, guidanceEndedGroupId != groupId,
+            if guidanceHeldGroupId == groupId, guidanceEndedGroupId != groupId, guidanceArrivedGroupId != groupId,
                carHasDestination,
                destinationMatches(car: sample.routeDestination ?? "", record: destination) {
                 guidanceHeldGroupId = ""
@@ -1659,6 +1706,9 @@ struct DashboardView: View {
     /// 오래된 기록으로 엉뚱한 경로를 안내하는 것을 막는다.
     private func guidedDestination(sample: VehicleSample?) -> SendRecord? {
         guard let destination = latestDestination() else { return nil }
+        // 도착 래치·접힌 그룹은 폰 GPS 콜백으로도 안내를 되살리지 않는다.
+        guard guidanceArrivedGroupId != destination.groupId.uuidString,
+              guidanceHeldGroupId != destination.groupId.uuidString else { return nil }
         guard let sample, carDestinationIsSet(sample) else { return destination }
         guard sample.date.timeIntervalSince(destination.sentAt) >= Self.guidanceSwitchGrace else {
             return destination

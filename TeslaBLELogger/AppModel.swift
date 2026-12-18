@@ -185,6 +185,19 @@ final class AppModel: ObservableObject {
         }
         service.onSample = { [weak self] sample in
             guard let self else { return }
+            // 늦게 도착한 옛 샘플이 최신 화면·구간 값을 되돌리지 않게 버린다.
+            // 누적거리는 뒤로 갈 수 없으므로, 눈에 띄게 줄어든 샘플도 옛 응답으로 본다.
+            if let last = self.lastSample {
+                let outOfOrder = sample.date <= last.date
+                let odometerRegressed = (sample.odometerKm ?? .infinity) < (last.odometerKm ?? -.infinity) - 0.05
+                if outOfOrder || odometerRegressed {
+                    if self.lastSampleStaleLogAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+                        self.lastSampleStaleLogAt = Date()
+                        self.appendLog("진단: 옛 BLE 샘플 버림 · 순서역행=\(outOfOrder) 누적거리역행=\(odometerRegressed)")
+                    }
+                    return
+                }
+            }
             if let last = self.lastSampleAt {
                 let gap = sample.date.timeIntervalSince(last)
                 if gap > 10 {
@@ -428,7 +441,8 @@ final class AppModel: ObservableObject {
             if activeTripAverageWhPerKm != nil { activeTripAverageWhPerKm = nil }
             return
         }
-        activeTripDistanceKm = recorder.currentTripDistanceKm
+        // 같은 구간 안에서는 거리가 뒤로 튀지 않게 단조 증가로 유지한다(옛 샘플·GPS 흔들림 차단).
+        activeTripDistanceKm = max(activeTripDistanceKm, recorder.currentTripDistanceKm)
         activeTripDurationSeconds = recorder.currentTripDurationSeconds
         activeTripAverageWhPerKm = recorder.currentTripAverageWhPerKm
     }
