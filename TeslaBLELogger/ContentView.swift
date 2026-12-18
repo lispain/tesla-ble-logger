@@ -55,6 +55,7 @@ struct SettingsView: View {
     @State private var showVoiceGuideItems = false
     @State private var showPipHelp = false
     @State private var showPlaces = false
+    @State private var showCameraTuning = false
 
     private let overSpeedChoices = [0, 5, 10, 15, 20]
 
@@ -77,6 +78,7 @@ struct SettingsView: View {
             .background(DriveTheme.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $logFile) { file in ShareSheet(items: [file.url]) }
+            .fullScreenCover(isPresented: $showCameraTuning) { CameraIconTuningView() }
         }
         .environment(\.colorScheme, .dark)
     }
@@ -290,8 +292,19 @@ struct SettingsView: View {
                             .foregroundStyle(DriveTheme.blue)
                     }
                 }
+                DriveHairline()
+                cameraTuningRow
             }
         }
+    }
+
+    private var cameraTuningRow: some View {
+        Button { showCameraTuning = true } label: {
+            DriveDisclosureRow(title: "단속 이미지 임시 튜닝",
+                               subtitle: "속도 100km/h 가정 · 일반/구간/후면 위치·크기",
+                               isExpanded: false)
+        }
+        .buttonStyle(.plain)
     }
 
     /// 단속 안내 거리 선택 줄. 고속도로(800·1,000·1,200·1,500m) / 국도·시내(400·600·800·1,000m).
@@ -524,4 +537,203 @@ struct ShareSheet: UIViewControllerRepresentable {
 struct IdentifiableURL: Identifiable {
     let url: URL
     var id: String { url.absoluteString }
+}
+
+// MARK: - 단속 이미지 임시 튜닝 (2026-12-18 요청)
+//
+// 속도 100km/h(세 자리)를 가정한 실제 주행 화면 크기 게이지 위에
+// 일반/구간단속/후면단속 아이콘을 띄우고, 종류별로 크기·가로·세로를
+// 슬라이더로 맞춘다. 값은 저장돼 주행 화면 아이콘에 바로 적용된다.
+// 확정되면 수치를 복사해 알려 주면 상수로 고정하고 이 화면은 지운다.
+
+struct CameraIconTuningView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var kind: CameraIconKind = .general
+    @State private var copied = false
+
+    @AppStorage(DriveSettingsKey.cameraGeneralScale) private var generalScale = 100.0
+    @AppStorage(DriveSettingsKey.cameraGeneralDX) private var generalDX = 0.0
+    @AppStorage(DriveSettingsKey.cameraGeneralDY) private var generalDY = 0.0
+    @AppStorage(DriveSettingsKey.cameraSectionScale) private var sectionScale = 100.0
+    @AppStorage(DriveSettingsKey.cameraSectionDX) private var sectionDX = 0.0
+    @AppStorage(DriveSettingsKey.cameraSectionDY) private var sectionDY = 0.0
+    @AppStorage(DriveSettingsKey.cameraBackwardScale) private var backwardScale = 100.0
+    @AppStorage(DriveSettingsKey.cameraBackwardDX) private var backwardDX = 0.0
+    @AppStorage(DriveSettingsKey.cameraBackwardDY) private var backwardDY = 0.0
+
+    private var scale: Binding<Double> {
+        switch kind {
+        case .general: return $generalScale
+        case .section: return $sectionScale
+        case .backward: return $backwardScale
+        }
+    }
+    private var dx: Binding<Double> {
+        switch kind {
+        case .general: return $generalDX
+        case .section: return $sectionDX
+        case .backward: return $backwardDX
+        }
+    }
+    private var dy: Binding<Double> {
+        switch kind {
+        case .general: return $generalDY
+        case .section: return $sectionDY
+        case .backward: return $backwardDY
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("단속 이미지 임시 튜닝")
+                            .font(.system(size: 24, weight: .heavy))
+                            .foregroundStyle(.white)
+                        Text("속도 100km/h 가정 · 실제 주행 화면 크기")
+                            .font(.system(size: 13))
+                            .foregroundStyle(DriveTheme.textSecondary)
+                    }
+                    Spacer()
+                    Button("닫기") { dismiss() }
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(DriveTheme.blue)
+                }
+                .padding(.horizontal, 18)
+
+                Picker("단속 종류", selection: $kind) {
+                    ForEach(CameraIconKind.allCases) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 18)
+
+                previewGauge
+                    // 주행 화면 게이지와 같은 좌우 여백(38)이라 아이콘 크기가 실제와 같다.
+                    .padding(.horizontal, 38)
+
+                VStack(spacing: 18) {
+                    tuningSlider(title: "크기", value: scale, range: 50...200, unit: "%")
+                    tuningSlider(title: "가로 위치", value: dx, range: -80...80, unit: "")
+                    tuningSlider(title: "세로 위치", value: dy, range: -80...80, unit: "")
+                }
+                .padding(.horizontal, 18)
+
+                Text(summaryText)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 18)
+
+                HStack(spacing: 12) {
+                    Button(copied ? "복사됐어요" : "수치 복사") {
+                        UIPasteboard.general.string = summaryText
+                        copied = true
+                    }
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(DriveTheme.blue)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                    Button("이 종류 초기화") {
+                        scale.wrappedValue = 100
+                        dx.wrappedValue = 0
+                        dy.wrappedValue = 0
+                    }
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(DriveTheme.red)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(DriveTheme.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 28)
+            }
+            .padding(.top, 12)
+        }
+        .background(DriveTheme.background.ignoresSafeArea())
+        .environment(\.colorScheme, .dark)
+        .onChange(of: kind) { _ in copied = false }
+    }
+
+    /// 주행 화면 원형 게이지를 속도 100으로 재현한 미리보기.
+    private var previewGauge: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 13, lineCap: .round))
+            Capsule()
+                .fill(Color.white.opacity(0.30))
+                .frame(width: 2, height: 9)
+                .frame(maxHeight: .infinity, alignment: .top)
+            Circle()
+                .trim(from: 0, to: 0.5 * 0.30)
+                .stroke(DriveTheme.blue, style: StrokeStyle(lineWidth: 13, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            VStack(spacing: 2) {
+                HStack(spacing: 20) {
+                    ForEach(["P", "R", "N", "D"], id: \.self) { gear in
+                        Text(gear)
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundStyle(gear == "D" ? DriveTheme.green : Color.white.opacity(0.28))
+                    }
+                }
+                Text("100")
+                    .font(.system(size: 101, weight: .heavy))
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                Text("km/h")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+            .padding(.horizontal, 24)
+
+            CameraAlertIcon(
+                limitKmh: 80,
+                distanceM: 500,
+                isSection: kind == .section,
+                isBackward: kind == .backward,
+                sectionAvgSpeedKmh: kind == .section ? 92 : nil,
+                diameter: kind.baseDiameter * CGFloat(scale.wrappedValue) / 100)
+                .padding(.trailing, kind == .section ? 4 : 5)
+                .padding(.bottom, 18)
+                .offset(x: CGFloat(dx.wrappedValue), y: CGFloat(dy.wrappedValue))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    private func tuningSlider(title: String, value: Binding<Double>,
+                              range: ClosedRange<Double>, unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Text("\(Int(value.wrappedValue.rounded()))\(unit)")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(DriveTheme.blue)
+                    .monospacedDigit()
+            }
+            Slider(value: value, in: range, step: 1)
+                .tint(DriveTheme.blue)
+        }
+    }
+
+    private var summaryText: String {
+        func line(_ title: String, _ scale: Double, _ dx: Double, _ dy: Double) -> String {
+            "\(title) 크기 \(Int(scale.rounded()))% · 가로 \(Int(dx.rounded())) · 세로 \(Int(dy.rounded()))"
+        }
+        return [
+            line("일반", generalScale, generalDX, generalDY),
+            line("구간단속", sectionScale, sectionDX, sectionDY),
+            line("후면단속", backwardScale, backwardDX, backwardDY)
+        ].joined(separator: "\n")
+    }
 }

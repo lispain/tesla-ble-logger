@@ -54,6 +54,16 @@ enum DriveSettingsKey {
     static let highwayCameraAlertDistance = "settings.highwayCameraAlertDistance"
     /// 국도·시내 단속 안내 거리(m). 기본값 600m.
     static let localCameraAlertDistance = "settings.localCameraAlertDistance"
+    /// 임시 튜닝: 단속 종류별 아이콘 크기(%)·가로·세로 이동(pt). 기본 100%·0·0.
+    static let cameraGeneralScale = "settings.cameraTuning.general.scale"
+    static let cameraGeneralDX = "settings.cameraTuning.general.dx"
+    static let cameraGeneralDY = "settings.cameraTuning.general.dy"
+    static let cameraSectionScale = "settings.cameraTuning.section.scale"
+    static let cameraSectionDX = "settings.cameraTuning.section.dx"
+    static let cameraSectionDY = "settings.cameraTuning.section.dy"
+    static let cameraBackwardScale = "settings.cameraTuning.backward.scale"
+    static let cameraBackwardDX = "settings.cameraTuning.backward.dx"
+    static let cameraBackwardDY = "settings.cameraTuning.backward.dy"
 
     // 카카오내비 설정처럼 음성 안내를 항목별로 켜고 끈다(마스터는 voiceGuide).
     /// 과속·신호·구간·후면 단속 카메라 안내. 기본값 true.

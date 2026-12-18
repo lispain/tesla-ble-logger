@@ -170,3 +170,19 @@ struct CameraAlertIcon: View {
             : "\(Int(meters.rounded()))m"
     }
 }
+
+/// 임시 튜닝에서 고르는 단속 종류.
+enum CameraIconKind: String, CaseIterable, Identifiable {
+    case general, section, backward
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: return "일반"
+        case .section: return "구간단속"
+        case .backward: return "후면단속"
+        }
+    }
+    var baseDiameter: CGFloat {
+        self == .general ? CameraIconStyle.generalDiameter : CameraIconStyle.sectionDiameter
+    }
+}
