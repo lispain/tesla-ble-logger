@@ -108,9 +108,15 @@ def check(path: Path, expected_sheet: str):
             fail(f"sharedStrings 범위 초과: {max(shared_refs)} >= {si_count}")
         # 5) app.xml 시트 목록
         app = ET.fromstring(z.read("docProps/app.xml"))
-        titles = [e.text for e in app.iter("{http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes}lpstr")]
-        if titles and titles[0] != expected_sheet:
-            fail(f"app.xml 첫 제목 {titles[:2]}")
+        vt = "{http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes}"
+        titles_part = app.find("{%s}TitlesOfParts" % "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties")
+        if titles_part is None:
+            fail("app.xml TitlesOfParts 없음")
+        titles = [e.text for e in titles_part.iter(vt + "lpstr")]
+        if not titles or titles[0] != expected_sheet:
+            fail(f"app.xml 제목 목록 {titles[:3]}")
+        if len(titles) > 3:
+            fail(f"app.xml 제목이 너무 많음({len(titles)}): 예전 시트 이름이 남음")
     # 6) openpyxl로 실제 로드
     import openpyxl
     wb2 = openpyxl.load_workbook(path)

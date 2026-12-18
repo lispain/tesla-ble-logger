@@ -824,7 +824,7 @@ public enum LogbookWorkbook {
 
         // docProps/app.xml 의 시트 목록도 남긴 시트 기준으로 다시 쓴다.
         // (70개 시트 이름이 남아 있으면 Excel이 문서 속성을 어긋난 것으로 본다)
-        var parts: [String] = [keptSheet.name] + namedRangeTitles
+        let parts: [String] = [keptSheet.name] + namedRangeTitles
         let titles = parts.map { "<vt:lpstr>\(LogbookXML.escapeText($0))</vt:lpstr>" }.joined()
         let headingPairs: String
         if namedRangeTitles.isEmpty {
