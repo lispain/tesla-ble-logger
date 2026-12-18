@@ -29,6 +29,10 @@ public final class BLEConnection: NSObject, VehicleConnector, @unchecked Sendabl
     private var blockLength = 20
     private var receiveContinuation: AsyncStream<Data>.Continuation?
     private var receiveStreamStorage: AsyncStream<Data>!
+    /// 저장해 둔 페리페럴 UUID로 바로 연결을 시도하는 중인지와 세대 번호.
+    /// 세대 번호가 바뀌면 이전 캐시 시도의 지연 폴백 타이머는 아무 일도 하지 않는다.
+    private var cachedConnectActive = false
+    private var cachedConnectGeneration = 0
 
     public init(
         vin: String,
@@ -99,7 +103,7 @@ public final class BLEConnection: NSObject, VehicleConnector, @unchecked Sendabl
                         if self.central == nil {
                             self.central = CBCentralManager(delegate: self, queue: self.queue)
                         } else if self.central?.state == .poweredOn {
-                            self.startScan()
+                            self.beginConnect()
                         } else if let central = self.central {
                             self.handleCentralState(central.state)
                         }
@@ -136,6 +140,8 @@ public final class BLEConnection: NSObject, VehicleConnector, @unchecked Sendabl
     public func close() {
         Log.info("Closing BLE connection to \(targetLocalName)")
         queue.async {
+            self.cachedConnectActive = false
+            self.cachedConnectGeneration &+= 1
             self.central?.stopScan()
             if let peripheral = self.peripheral {
                 self.central?.cancelPeripheralConnection(peripheral)
@@ -173,11 +179,94 @@ public final class BLEConnection: NSObject, VehicleConnector, @unchecked Sendabl
         )
     }
 
+    /// 캐시한 페리페럴 UUID가 있으면 스캔을 기다리지 않고 바로 연결을 시도한다.
+    /// 2.5초 안에 연결·특성이 준비되지 않거나 페리페럴을 못 찾으면 기존 스캔으로 폴백한다.
+    private func beginConnect() {
+        guard let central = self.central else { startScan(); return }
+        guard let cached = Self.cachedPeripheralUUID(vin: vin),
+              let uuid = UUID(uuidString: cached) else {
+            startScan()
+            return
+        }
+        var found = central.retrievePeripherals(withIdentifiers: [uuid]).first
+        if found == nil {
+            found = central.retrieveConnectedPeripherals(withServices: [Self.vehicleServiceUUID])
+                .first { $0.identifier == uuid }
+        }
+        guard let peripheral = found else {
+            Log.debug("Cached peripheral not found, scanning")
+            startScan()
+            return
+        }
+        Log.debug("Connecting directly to cached peripheral \(uuid.uuidString)")
+        cachedConnectGeneration &+= 1
+        let generation = cachedConnectGeneration
+        cachedConnectActive = true
+        self.peripheral = peripheral
+        peripheral.delegate = self
+        if peripheral.state == .connected {
+            peripheral.discoverServices([Self.vehicleServiceUUID])
+        } else {
+            central.connect(peripheral, options: nil)
+        }
+        queue.asyncAfter(deadline: .now() + Self.cachedConnectTimeout) { [weak self] in
+            guard let self, self.cachedConnectActive,
+                  self.cachedConnectGeneration == generation,
+                  self.connectContinuation != nil,
+                  self.peripheral === peripheral else { return }
+            Log.debug("Cached connect timed out, falling back to scan")
+            self.cachedConnectActive = false
+            self.central?.cancelPeripheralConnection(peripheral)
+            self.peripheral = nil
+            self.txCharacteristic = nil
+            self.rxCharacteristic = nil
+            self.framer = BLEFramer()
+            self.startScan()
+        }
+    }
+
+    /// 연결 핸드셰이크 중 실패를 처리한다. 캐시 연결 시도 중이면 오류로 끝내지 않고
+    /// 스캔으로 폴백해 안정성을 유지한다.
+    private func failConnect(with error: Error) {
+        if cachedConnectActive {
+            Log.debug("Cached connect failed, falling back to scan:", Log.errorSummary(error))
+            cachedConnectActive = false
+            cachedConnectGeneration &+= 1
+            if let peripheral = self.peripheral {
+                central?.cancelPeripheralConnection(peripheral)
+            }
+            peripheral = nil
+            txCharacteristic = nil
+            rxCharacteristic = nil
+            framer = BLEFramer()
+            startScan()
+            return
+        }
+        resumeConnect(with: error)
+    }
+
+    /// 캐시 연결을 기다려 주는 시간. 지나면 즉시 스캔으로 폴백한다.
+    private static let cachedConnectTimeout: TimeInterval = 2.5
+
+    /// vin별로 마지막으로 연결에 성공한 페리페럴 UUID를 저장·조회한다.
+    private static func peripheralUUIDKey(vin: String) -> String {
+        "TeslaBLEKeyKit.peripheralUUID.\(vin.uppercased())"
+    }
+
+    private static func cachedPeripheralUUID(vin: String) -> String? {
+        UserDefaults.standard.string(forKey: peripheralUUIDKey(vin: vin))
+    }
+
+    private func rememberPeripheral(_ peripheral: CBPeripheral) {
+        UserDefaults.standard.set(peripheral.identifier.uuidString,
+                                  forKey: Self.peripheralUUIDKey(vin: vin))
+    }
+
     private func handleCentralState(_ state: CBManagerState) {
         Log.debug("Central state: \(state.rawValue)")
         switch state {
         case .poweredOn:
-            startScan()
+            beginConnect()
         case .unauthorized:
             resumeConnect(with: TeslaError.bluetoothUnauthorized)
         case .poweredOff:
@@ -239,6 +328,9 @@ extension BLEConnection: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Log.debug("Peripheral connected, discovering services")
         queue.async {
+            guard peripheral === self.peripheral else { return }
+            // 연결에 성공한 페리페럴 UUID를 기억해 다음부터는 스캔을 건너뛴다.
+            self.rememberPeripheral(peripheral)
             peripheral.discoverServices([Self.vehicleServiceUUID])
         }
     }
@@ -246,13 +338,15 @@ extension BLEConnection: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         Log.error("Failed to connect peripheral:", error.map { Log.errorSummary($0) } ?? "unknown")
         queue.async {
-            self.resumeConnect(with: error ?? TeslaError.notConnected)
+            guard peripheral === self.peripheral else { return }
+            self.failConnect(with: error ?? TeslaError.notConnected)
         }
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         Log.info("Peripheral disconnected:", error.map { Log.errorSummary($0) } ?? "clean")
         queue.async {
+            guard peripheral === self.peripheral else { return }
             for continuation in self.writeContinuations {
                 continuation.resume(throwing: error ?? TeslaError.notConnected)
             }
@@ -267,11 +361,11 @@ extension BLEConnection: CBPeripheralDelegate {
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         queue.async {
             if let error {
-                self.resumeConnect(with: error)
+                self.failConnect(with: error)
                 return
             }
             guard let service = peripheral.services?.first(where: { $0.uuid == Self.vehicleServiceUUID }) else {
-                self.resumeConnect(with: TeslaError.missingCharacteristic)
+                self.failConnect(with: TeslaError.missingCharacteristic)
                 return
             }
             peripheral.discoverCharacteristics(
@@ -285,7 +379,7 @@ extension BLEConnection: CBPeripheralDelegate {
         queue.async {
             if let error {
                 Log.error("Characteristic discovery failed:", Log.errorSummary(error))
-                self.resumeConnect(with: error)
+                self.failConnect(with: error)
                 return
             }
             for characteristic in service.characteristics ?? [] {
@@ -297,7 +391,7 @@ extension BLEConnection: CBPeripheralDelegate {
             }
             guard let rx = self.rxCharacteristic, self.txCharacteristic != nil else {
                 Log.error("Missing TX/RX characteristics")
-                self.resumeConnect(with: TeslaError.missingCharacteristic)
+                self.failConnect(with: TeslaError.missingCharacteristic)
                 return
             }
             self.blockLength = max(1, min(peripheral.maximumWriteValueLength(for: .withResponse), BLEFramer.maximumMessageSize))
@@ -313,13 +407,17 @@ extension BLEConnection: CBPeripheralDelegate {
     ) {
         queue.async {
             if let error {
-                self.resumeConnect(with: error)
+                self.failConnect(with: error)
                 return
             }
             guard characteristic.uuid == Self.fromVehicleCharacteristicUUID, characteristic.isNotifying else {
-                self.resumeConnect(with: TeslaError.missingCharacteristic)
+                self.failConnect(with: TeslaError.missingCharacteristic)
                 return
             }
+            // 캐시 연결이든 스캔 연결이든 핸드셰이크가 끝났으면 이제 정상 상태다.
+            self.cachedConnectActive = false
+            self.cachedConnectGeneration &+= 1
+            self.rememberPeripheral(peripheral)
             self.resumeConnect()
         }
     }

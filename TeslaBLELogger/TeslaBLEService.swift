@@ -127,6 +127,29 @@ final class TeslaBLEService {
         status = .idle
     }
 
+    /// 차를 깨운 뒤 다시 요청하기까지 기다리는 시간(예전 3초 → 1.5초).
+    private static let wakeWaitNanoseconds: UInt64 = 1_500_000_000
+    /// 차가 잠들어 있을 수 있는 첫 인포테인먼트 세션 시도는 짧게 끊는다.
+    /// (차가 이미 깨워져 있으면 바로 성공하고, 아니면 빨리 wake로 넘어간다)
+    private static let firstSessionAttemptTimeout: TimeInterval = 4
+    /// 데이터 조회 실패 후 다음 시도까지 기다리는 시간(예전 5초 → 1초).
+    private static let dataRetryDelayNanoseconds: UInt64 = 1_000_000_000
+    /// 연결이 끊긴 뒤 재연결까지 기다리는 시간(예전 10초 → 2초).
+    private static let reconnectDelayNanoseconds: UInt64 = 2_000_000_000
+
+    /// 차가 잠들어 있을 때 첫 요청이 돌려주는 무응답·시간 초과 계열 오류.
+    /// 이 경우에만 wakeVehicle을 한 번 보내고 재시도한다.
+    private static func isWakeRetryableError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        guard let tesla = error as? TeslaError else { return false }
+        switch tesla {
+        case .timeout, .vehicleBusy, .notConnected, .noSession, .replayedResponse:
+            return true
+        default:
+            return false
+        }
+    }
+
     private func connectionLoop(vin: String) async {
         while shouldStayConnected, !Task.isCancelled {
             do {
@@ -150,12 +173,23 @@ final class TeslaBLEService {
                 status = .info("2/5 보안 세션 됨, 차량 상태 확인 중"); log("VCSEC 세션 성공, 차량 상태 요청")
                 do { _ = try await vehicle.vehicleStatus(); log("차량 상태 응답 성공") }
                 catch { log("차량 상태 응답 실패(계속 진행): \(error.localizedDescription)") }
-                status = .info("3/5 차량 깨우는 중"); log("wake 전송")
-                try? await vehicle.wakeVehicle()
-                try await Task.sleep(nanoseconds: 3_000_000_000)
-                status = .info("4/5 인포테인먼트 세션 시작 중"); log("인포테인먼트 세션 시작 (표준 nonce)")
-                try await vehicle.startInfotainmentSession()
-                status = .info("5/5 세션 됨, 데이터 요청 중")
+
+                // 예전에는 연결 직후 무조건 wake + 3초를 기다렸다. 차가 이미 깨어 있으면
+                // 그 3초가 그대로 버려지므로, 먼저 인포테인먼트 세션과 주행 데이터 요청을
+                // 바로 시도하고 슬립/무응답으로 실패했을 때만 한 번 깨우고 재시도한다.
+                var wakeRetried = false
+                status = .info("3/5 인포테인먼트 세션 시작 중"); log("인포테인먼트 세션 시작 (표준 nonce, wake 생략)")
+                do {
+                    try await vehicle.startInfotainmentSession(timeout: Self.firstSessionAttemptTimeout)
+                } catch {
+                    guard !wakeRetried, Self.isWakeRetryableError(error) else { throw error }
+                    wakeRetried = true
+                    log("세션 첫 시도 실패(슬립 추정): \(error.localizedDescription) · wake 후 재시도")
+                    try? await vehicle.wakeVehicle()
+                    try await Task.sleep(nanoseconds: Self.wakeWaitNanoseconds)
+                    try await vehicle.startInfotainmentSession()
+                }
+                status = .info("4/5 세션 됨, 데이터 요청 중")
                 log("인포테인먼트 세션 성공")
                 do { _ = try await vehicle.ping(); log("ping 성공") }
                 catch { log("ping 실패: \(error.localizedDescription)") }
@@ -186,23 +220,45 @@ final class TeslaBLEService {
                         // 주행 중 연속 실패는 초고속 폴링을 잠시 접고, 다음 턴에
                         // 전체 카테고리를 한 번 읽어 상태를 되찾게 한다.
                         if failures >= 2 { isDrivingPoll = false }
+                        // 첫 데이터 요청이 슬립/무응답으로 실패했으면 이때 한 번 깨운다.
+                        if !wakeRetried, Self.isWakeRetryableError(error) {
+                            wakeRetried = true
+                            log("첫 데이터 요청 실패(슬립 추정): \(error.localizedDescription) · wake 후 재시도")
+                            try? await vehicle.wakeVehicle()
+                            try await Task.sleep(nanoseconds: Self.wakeWaitNanoseconds)
+                            failures = 0
+                            continue
+                        }
                         if failures >= 5 { throw error }
                         log("데이터 조회 실패 \(failures)/5: \(error.localizedDescription)")
                         status = .failed("데이터 조회 재시도 중 (\(failures)/5): \(error.localizedDescription)")
-                        try await Task.sleep(nanoseconds: 5_000_000_000)
+                        try await Task.sleep(nanoseconds: Self.dataRetryDelayNanoseconds)
                     }
                 }
             } catch {
                 if shouldStayConnected {
                     log("연결/조회 실패: \(error.localizedDescription)")
-                    status = .failed("연결/조회 실패: \(error.localizedDescription). 10초 뒤 재시도")
+                    status = .failed("연결/조회 실패: \(error.localizedDescription). 2초 뒤 재시도")
                 }
                 vehicle?.disconnect()
+                // vehicle 생성 전·연결 도중에 실패했거나 끊김 처리 중이어도 BLE 연결은 확실히 닫는다.
+                connection?.close()
                 vehicle = nil
                 connection = nil
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                isDrivingPoll = false
+                hasCachedChargeState = false
+                if shouldStayConnected && !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: Self.reconnectDelayNanoseconds)
+                }
             }
         }
+        // 루프가 끝날 때(중지·취소·비정상 종료)도 남은 BLE 연결을 확실히 닫는다.
+        vehicle?.disconnect()
+        connection?.close()
+        vehicle = nil
+        connection = nil
+        isDrivingPoll = false
+        hasCachedChargeState = false
     }
 
     /// 목적지 전송은 실차 검증된 field 90 `location:위도|경도|encodeURIComponent(이름)`

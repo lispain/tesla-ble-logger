@@ -72,11 +72,13 @@ public final class TeslaVehicle {
         connector.close()
     }
 
-    public func startInfotainmentSession() async throws {
+    /// `timeout`를 주면 그 시간 안에 세션 핸드셰이크를 마치지 못할 때 빨리 포기한다.
+    /// (차가 잠들어 있을 때 첫 시도를 짧게 끊고 wake로 넘어가는 데 쓴다)
+    public func startInfotainmentSession(timeout: TimeInterval? = nil) async throws {
         Log.info("Starting Infotainment session")
         try await dispatcher.startSession(
             domain: .infotainment,
-            timeout: configuration.sessionTimeout
+            timeout: timeout ?? configuration.sessionTimeout
         )
     }
 
