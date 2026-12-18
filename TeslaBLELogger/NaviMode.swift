@@ -113,10 +113,7 @@ struct NaviMapView: UIViewRepresentable {
         context.coordinator.apply()
     }
 
-    static func dismantleUIView(_ container: NaviMapContainerView, coordinator: Coordinator) {
-        coordinator.detach()
-    }
-
+    @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: NaviMapView
         private weak var map: KNMapView?
@@ -136,6 +133,14 @@ struct NaviMapView: UIViewRepresentable {
         private var vehicleMarker: KNMapMarker?
         private var destinationMarker: KNMapMarker?
         private var cameraMarker: KNMapMarker?
+
+        // KNMapPolyline.lineColor·KNMapMarker.icon은 assign(unowned unsafe) 속성이라
+        // 색·이미지 객체를 여기에 강하게 붙잡아 둔다(임시 객체가 바로 해제되지 않게).
+        private let routeCasingColor = UIColor(red: 0.02, green: 0.10, blue: 0.28, alpha: 0.95)
+        private let routeLineColor = UIColor(red: 0.180, green: 0.427, blue: 0.980, alpha: 1)
+        private let vehicleIcon = NaviMapIcons.vehicle()
+        private let destinationIcon = NaviMapIcons.place(isCamera: false)
+        private let cameraIcon = NaviMapIcons.place(isCamera: true)
 
         private var heading: Double = 0
         private var lastCenter: CLLocationCoordinate2D?
@@ -207,13 +212,13 @@ struct NaviMapView: UIViewRepresentable {
 
         func detach() {
             for marker in [vehicleMarker, destinationMarker, cameraMarker].compactMap({ $0 }) {
-                map?.removeMarker(marker)
+                map?.remove(marker)
             }
             vehicleMarker = nil
             destinationMarker = nil
             cameraMarker = nil
-            if let casing = routeCasing { map?.removePolyline(casing) }
-            if let line = routeLine { map?.removePolyline(line) }
+            if let casing = routeCasing { map?.remove(casing) }
+            if let line = routeLine { map?.remove(line) }
             routeCasing = nil
             routeLine = nil
             map = nil
@@ -274,33 +279,33 @@ struct NaviMapView: UIViewRepresentable {
             let key = Self.routeKey(parent.route)
             guard key != routeKey else { return }
             routeKey = key
-            if let casing = routeCasing { map.removePolyline(casing) }
-            if let line = routeLine { map.removePolyline(line) }
+            if let casing = routeCasing { map.remove(casing) }
+            if let line = routeLine { map.remove(line) }
             routeCasing = nil
             routeLine = nil
             line = RoutePolyline()
             guard parent.route.count > 1 else { return }
             // KNMapPolyline 두께는 최대 5. 케이싱(진한 남색) 위에 본선(파랑)을 얹는다.
             let casing = KNMapPolyline.polyline()
-            casing.lineColor = UIColor(red: 0.02, green: 0.10, blue: 0.28, alpha: 0.95)
+            casing.lineColor = routeCasingColor
             casing.lineWidth = 5
             casing.priority = 10
             let main = KNMapPolyline.polyline()
-            main.lineColor = UIColor(red: 0.180, green: 0.427, blue: 0.980, alpha: 1)
+            main.lineColor = routeLineColor
             main.lineWidth = 3
             main.priority = 20
             var added = 0
             for point in parent.route {
                 guard let katec = toFloatPoint(lat: point.lat, lon: point.lon) else { continue }
-                casing.addPoint(katec)
-                main.addPoint(katec)
+                casing.add(katec)
+                main.add(katec)
                 added += 1
             }
             guard added > 1 else { return }
             routeCasing = casing
             routeLine = main
-            map.addPolyline(casing)
-            map.addPolyline(main)
+            map.add(casing)
+            map.add(main)
             line = RoutePolyline(points: parent.route)
         }
 
@@ -325,20 +330,20 @@ struct NaviMapView: UIViewRepresentable {
                 marker.coordinate = katec
             } else {
                 let marker = KNMapMarker.marker(coordinate: katec)
-                marker.icon = NaviMapIcons.vehicle()
+                marker.icon = vehicleIcon
                 // 마커 이미지 원점이 하단 중앙이라 반지름만큼 내려 원 중심을 좌표에 맞춘다.
                 marker.pixelOffset = IntPoint(x: 0, y: Int32(NaviMapIcons.vehicleSize * 0.5))
                 marker.priority = 50
                 marker.isVisibleCalloutBubble = false
                 vehicleMarker = marker
-                map.addMarker(marker)
+                map.add(marker)
             }
         }
 
         private func updateDestination(on map: KNMapView) {
             guard let coordinate = parent.destination, let katec = toFloatPoint(coordinate) else {
                 if let marker = destinationMarker {
-                    map.removeMarker(marker)
+                    map.remove(marker)
                     destinationMarker = nil
                 }
                 return
@@ -347,13 +352,13 @@ struct NaviMapView: UIViewRepresentable {
                 marker.coordinate = katec
             } else {
                 let marker = KNMapMarker.marker(coordinate: katec)
-                let icon = NaviMapIcons.place(isCamera: false)
+                let icon = destinationIcon
                 marker.icon = icon
                 marker.pixelOffset = IntPoint(x: 0, y: Int32(icon.size.height * 0.5))
                 marker.priority = 30
                 marker.isVisibleCalloutBubble = false
                 destinationMarker = marker
-                map.addMarker(marker)
+                map.add(marker)
             }
         }
 
@@ -361,7 +366,7 @@ struct NaviMapView: UIViewRepresentable {
             guard let ahead = parent.cameraAheadM, let location = parent.location,
                   !line.isEmpty else {
                 if let marker = cameraMarker {
-                    map.removeMarker(marker)
+                    map.remove(marker)
                     cameraMarker = nil
                 }
                 hasCamera = false
@@ -381,13 +386,13 @@ struct NaviMapView: UIViewRepresentable {
                 marker.coordinate = katec
             } else {
                 let marker = KNMapMarker.marker(coordinate: katec)
-                let icon = NaviMapIcons.place(isCamera: true)
+                let icon = cameraIcon
                 marker.icon = icon
                 marker.pixelOffset = IntPoint(x: 0, y: Int32(icon.size.height * 0.5))
                 marker.priority = 40
                 marker.isVisibleCalloutBubble = false
                 cameraMarker = marker
-                map.addMarker(marker)
+                map.add(marker)
             }
             hasCamera = true
         }
