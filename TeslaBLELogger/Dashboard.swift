@@ -811,21 +811,43 @@ struct DashboardView: View {
     /// 분기 지점만 남겨 목록이 너무 길어지지 않게 한다.
     /// 같은 지점의 중복 안내는 첫 항목만 보여 준다.
     private func detailTimelineItems(_ guide: RouteGuide) -> [RouteTimelineItem] {
+        // 도심 안내 문구(옆길·방면·지하차도 등)도 방향 선택 지점이라 함께 남긴다.
+        // 이 목록이 좁으면 안내 중인데도 경로 상세가 통째로 비어 버린다.
         let branchWords = ["분기", "JC", "IC", "나들목", "갈림", "진출", "출구",
                            "교차로", "삼거리", "사거리", "오거리",
-                           "좌회전", "우회전", "유턴", "로터리"]
-        var seenTitles = Set<String>()
-        return guide.timeline.filter { item in
+                           "좌회전", "우회전", "유턴", "로터리",
+                           "방면", "방향", "옆길", "지하차도", "고가", "터널",
+                           "다리", "합류", "진입", "램프", "고속도로", "국도"]
+        var seen: [(title: String, distanceM: Double)] = []
+        func isNearDuplicate(_ item: RouteTimelineItem) -> Bool {
+            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 같은 이름이라도 멀리 떨어진 지점은 별개 분기점이라 지우지 않는다.
+            if seen.contains(where: { $0.title == title && abs($0.distanceM - item.distanceM) < 150 }) {
+                return true
+            }
+            seen.append((title, item.distanceM))
+            return false
+        }
+        let filtered = guide.timeline.filter { item in
             let text = item.title + " " + item.subtitle
             // 휴게소는 충전기 정보까지 기존 표시 그대로 유지한다.
             if item.kind != .restArea {
                 guard item.kind == .junction else { return false }
                 guard branchWords.contains(where: { text.contains($0) }) else { return false }
             }
-            let key = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard seenTitles.insert(key).inserted else { return false }
-            return true
+            return !isNearDuplicate(item)
         }
+        // 안내 중인데 분기점 단어로 걸러져 목록이 비면, 다음 안내 지점들을
+        // 그대로 보여 준다. 경로 상세가 빈 채로 뜨는 일이 없어야 한다.
+        if !filtered.contains(where: { $0.kind == .junction }),
+           !guide.upcomingSteps.isEmpty {
+            seen = filtered.map { ($0.title.trimmingCharacters(in: .whitespacesAndNewlines), $0.distanceM) }
+            let fallback = guide.timeline
+                .filter { $0.kind == .junction && !isNearDuplicate($0) }
+                .prefix(8)
+            return (filtered + fallback).sorted { $0.distanceM < $1.distanceM }
+        }
+        return filtered
     }
 
     /// 경로 상세 목록의 휴게소 카드에 충전기(NACS·DC콤보) 아이콘이나 기수 타일이
@@ -877,7 +899,9 @@ struct DashboardView: View {
             .buttonStyle(.plain)
 
             if items.isEmpty {
-                Text("경로를 받아오면 분기점과 휴게소가 여기에 보여요")
+                Text(guide.upcomingSteps.isEmpty && guide.restAreas.isEmpty
+                     ? "남은 분기점과 휴게소가 없어요"
+                     : "경로를 받아오면 분기점과 휴게소가 여기에 보여요")
                     .font(.system(size: 17))
                     .foregroundStyle(DriveTheme.textSecondary)
                     .padding(.horizontal, 16)
