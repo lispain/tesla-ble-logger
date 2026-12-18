@@ -1056,7 +1056,7 @@ struct NaviModeView: View {
     private var tbtBlock: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 10) {
-                Image(systemName: naviTurnIcon(guide?.nextGuidance ?? ""))
+                Image(systemName: RouteGuide.symbolName(type: guide?.nextGuideType, guidance: guide?.nextGuidance ?? ""))
                     .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(Color.white)
                     .frame(width: 40)
@@ -1270,12 +1270,13 @@ struct NaviModeView: View {
         let regenFraction: Double
         if let power {
             driveFraction = power > 0 ? min(power / 200.0, 1) : 0
-            regenFraction = power < 0 ? min(-power / 80.0, 1) : 0
+            // 계기판과 같은 65kW 기준·같은 호 비율(0.46).
+            regenFraction = min(max(-power, 0) / 65.0, 1)
         } else {
             driveFraction = min(speed / 200.0, 1)
             regenFraction = 0
         }
-        let sweep = 0.34
+        let sweep = 0.46
         return ZStack {
             Circle()
                 .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 8, lineCap: .round))
@@ -1357,12 +1358,4 @@ struct NaviModeView: View {
     }
 
     /// 안내 문구에 맞는 회전 화살표.
-    private func naviTurnIcon(_ guidance: String) -> String {
-        if guidance.contains("유턴") { return "arrow.uturn.left" }
-        if guidance.contains("좌회전") || guidance.contains("왼쪽") { return "arrow.turn.up.left" }
-        if guidance.contains("우회전") || guidance.contains("오른쪽") { return "arrow.turn.up.right" }
-        if guidance.contains("목적지") || guidance.contains("도착") { return "mappin.and.ellipse" }
-        if guidance.contains("출구") || guidance.contains("진출") { return "arrow.up.right" }
-        return "arrow.up"
-    }
 }

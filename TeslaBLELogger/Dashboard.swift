@@ -749,7 +749,7 @@ struct DashboardView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(Color.white.opacity(0.18))
-                        Image(systemName: guidanceIcon(guide.nextGuidance))
+                        Image(systemName: RouteGuide.symbolName(type: guide.nextGuideType, guidance: guide.nextGuidance))
                             .font(.system(size: 38, weight: .bold))
                             .foregroundStyle(Color.white)
                     }
@@ -816,7 +816,7 @@ struct DashboardView: View {
     /// 파란 박스 오른쪽에 한 단계 작게 붙는 그다음 안내. 폭이 모자라면 안내문구만 말줄임한다.
     private func secondTurnBlock(_ guide: RouteGuide) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: guidanceIcon(guide.secondGuidance))
+            Image(systemName: RouteGuide.symbolName(type: guide.secondGuideType, guidance: guide.secondGuidance))
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(Color.white)
                 .frame(width: 24)
@@ -1017,7 +1017,7 @@ struct DashboardView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(Color.white.opacity(0.07))
-                        Image(systemName: guidanceIcon(item.title + " " + item.subtitle))
+                        Image(systemName: RouteGuide.symbolName(type: nil, guidance: item.title + " " + item.subtitle))
                             .font(.system(size: 26, weight: .bold))
                             .foregroundStyle(DriveTheme.textSecondary)
                     }
@@ -1235,8 +1235,9 @@ struct DashboardView: View {
     // 12시 방향에서 출발해 가속은 시계방향 파란 호, 회생제동은 반시계방향 초록 호로 찬다.
     // powerKw가 없으면(차량 미연결·미지원) 예전처럼 속도만으로 파란 호를 채운다.
 
-    /// 한쪽으로 차오르는 호의 최대 비율 (원의 30%). 기준을 더 키우면 살짝 넘어갈 수 있다.
-    private var gaugeSweep: Double { 0.30 }
+    /// 한쪽으로 차오르는 호의 최대 비율 (원의 46%, 12시부터 좌우 각각 약 165도).
+    /// 큰 원 테두리를 양쪽 반원 거의 다 쓰면서 바닥(6시)에서 서로 겹치지 않는 비율.
+    private var gaugeSweep: Double { 0.46 }
 
     /// 빨간 번쩍임 조건: 단속구간 안에서 현재 속도가 설정 퍼센테이지
     /// 이상일 때만 번쩍인다. 카메라가 잡혔다는 이유만으로는 번쩍이지
@@ -1268,7 +1269,8 @@ struct DashboardView: View {
         let regenFraction: Double
         if let power {
             driveFraction = power > 0 ? min(power / 200.0, 1) : 0
-            regenFraction = power < 0 ? min(-power / 80.0, 1) : 0
+            // Model Y 회생제동 범위(15~60kW)가 큰 원의 비율에 맞게 시원하게 차오르도록 65kW 기준.
+            regenFraction = min(max(-power, 0) / 65.0, 1)
         } else {
             driveFraction = min(max(speed / 200.0, 0), 1)
             regenFraction = 0
@@ -1835,13 +1837,6 @@ struct DashboardView: View {
         meters >= 1000 ? String(format: "%.1f km", meters / 1000) : "\(Int(meters.rounded())) m"
     }
 
-    private func guidanceIcon(_ guidance: String) -> String {
-        if guidance.contains("유턴") { return "arrow.uturn.left" }
-        if guidance.contains("좌회전") || guidance.contains("왼쪽") { return "arrow.turn.up.left" }
-        if guidance.contains("우회전") || guidance.contains("오른쪽") { return "arrow.turn.up.right" }
-        if guidance.contains("목적지") { return "mappin.and.ellipse" }
-        return "arrow.up"
-    }
 
     private func isOverLimit(_ sample: VehicleSample) -> Bool {
         guard let limit = speedLimit.limitKmh else { return false }

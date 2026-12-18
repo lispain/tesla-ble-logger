@@ -261,6 +261,8 @@ struct RouteStep: Identifiable, Equatable {
     let id: Int
     var name: String
     var guidance: String
+    /// 카카오 길찾기 guides[].type 숫자 코드(좌회전 1, 우회전 2, 10·11시 방향 등).
+    var guideType: Int? = nil
     /// 지금 위치에서 이 안내 지점까지 남은 거리(m).
     var distanceM: Double
     var latitude: Double
@@ -271,6 +273,9 @@ struct RouteStep: Identifiable, Equatable {
 struct RouteGuide {
     var destinationName: String
     var nextGuidance: String
+    /// 다음 안내·그다음 안내의 카카오 guides[].type 코드. 화살표 세분화에 쓴다.
+    var nextGuideType: Int? = nil
+    var secondGuideType: Int? = nil
     var nextDistanceM: Double
     var remainingM: Double
     var durationSec: Double
@@ -311,10 +316,49 @@ struct RouteGuide {
 struct RoutePlannedStep {
     var name: String
     var guidance: String
+    /// 카카오 길찾기 guides[].type 숫자 코드.
+    var guideType: Int? = nil
     var latitude: Double
     var longitude: Double
     /// 경로 시작부터 이 지점까지의 거리(m).
     var alongM: Double = 0
+}
+
+extension RouteGuide {
+    /// 카카오 길찾기 guides[].type(없으면 안내 문구)에 맞는 TBT 화살표 SF Symbol.
+    /// 대시보드·내비 모드·PiP가 모두 이 함수 하나를 쓴다.
+    static func symbolName(type: Int?, guidance: String) -> String {
+        if let type {
+            switch type {
+            case 101: return "mappin.and.ellipse"
+            case 3: return "arrow.uturn.left"
+            case 1: return "arrow.turn.up.left"
+            case 2: return "arrow.turn.up.right"
+            case 20, 21, 22: return "arrow.turn.down.right"
+            case 24, 25, 26: return "arrow.turn.down.left"
+            case 5, 8, 11, 27, 28, 43, 46, 48, 82: return "arrow.up.left"
+            case 6, 7, 9, 10, 12, 18, 19, 42, 44, 45, 47, 49, 83: return "arrow.up.right"
+            case 30...41, 70...81: return "arrow.triangle.2.circlepath"
+            case 86: return "arrow.merge"
+            case 0, 14, 15, 29, 84, 85, 300, 301: return "arrow.up"
+            default: break
+            }
+        }
+        // type이 없거나 목록에 없는 값이면 안내 문구로 폴백해 세분화한다.
+        if guidance.contains("목적지") || guidance.contains("도착") { return "mappin.and.ellipse" }
+        if guidance.contains("유턴") { return "arrow.uturn.left" }
+        if guidance.contains("로터리") || guidance.contains("회전교차로") { return "arrow.triangle.2.circlepath" }
+        if guidance.contains("합류") { return "arrow.merge" }
+        // "11시"가 "1시"를 포함하므로 10·11시를 먼저 본다.
+        if guidance.contains("10시") || guidance.contains("11시")
+            || guidance.contains("왼쪽 방향") || guidance.contains("좌측") { return "arrow.up.left" }
+        if guidance.contains("1시") || guidance.contains("2시")
+            || guidance.contains("오른쪽 방향") || guidance.contains("우측")
+            || guidance.contains("출구") || guidance.contains("진출") { return "arrow.up.right" }
+        if guidance.contains("좌회전") || guidance.contains("왼쪽") { return "arrow.turn.up.left" }
+        if guidance.contains("우회전") || guidance.contains("오른쪽") { return "arrow.turn.up.right" }
+        return "arrow.up"
+    }
 }
 
 /// 카카오 길찾기 roads 한 구간의 도로명과 경로상 위치. 휴게소 노선 대조에 쓴다.
@@ -536,7 +580,8 @@ final class RouteGuideService: ObservableObject {
                     restPoints.append(RouteRestPoint(name: name.isEmpty ? guidance : name,
                                                      latitude: gy, longitude: gx))
                 }
-                steps.append(RoutePlannedStep(name: name, guidance: guidance,
+                let guideType = (guide["type"] as? NSNumber)?.intValue
+                steps.append(RoutePlannedStep(name: name, guidance: guidance, guideType: guideType,
                                               latitude: gy, longitude: gx))
             }
         }
@@ -570,6 +615,7 @@ final class RouteGuideService: ObservableObject {
             guard remaining > 15 else { continue }
             guard Self.isMeaningful(step) else { continue }
             upcoming.append(RouteStep(id: index, name: step.name, guidance: step.guidance,
+                                      guideType: step.guideType,
                                       distanceM: remaining, latitude: step.latitude,
                                       longitude: step.longitude))
             if upcoming.count >= 40 { break }
@@ -594,8 +640,8 @@ final class RouteGuideService: ObservableObject {
         let second = upcoming.dropFirst().first
         // 안내 문구·거리(10m 단위)·남은 거리(100m 단위)가 그대로면 다시 그리지 않는다.
         let key = [
-            next.map { "\($0.name)|\($0.guidance)|\(Int($0.distanceM / 10))" } ?? "-",
-            second.map { "\($0.guidance)|\(Int($0.distanceM / 10))" } ?? "-",
+            next.map { "\($0.name)|\($0.guidance)|\($0.guideType.map(String.init) ?? "-")|\(Int($0.distanceM / 10))" } ?? "-",
+            second.map { "\($0.guidance)|\($0.guideType.map(String.init) ?? "-")|\(Int($0.distanceM / 10))" } ?? "-",
             "\(Int(remaining / 100))",
             "\(upcoming.count)",
             "\(polyline.points.count)",
@@ -608,6 +654,8 @@ final class RouteGuideService: ObservableObject {
         guide = RouteGuide(
             destinationName: destinationName,
             nextGuidance: Self.text(of: next, fallback: "목적지까지 직진"),
+            nextGuideType: next?.guideType,
+            secondGuideType: second?.guideType,
             nextDistanceM: next?.distanceM ?? remaining,
             remainingM: remaining,
             durationSec: duration,

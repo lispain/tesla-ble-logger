@@ -202,8 +202,11 @@ struct PiPFrameState: Equatable {
     var roadLimitKmh: Int?
     // 경로 안내(TBT)
     var nextGuidance: String?
+    /// 카카오 guides[].type(화살표 세분화용)
+    var nextGuideType: Int?
     var nextDistanceM: Double?
     var secondGuidance: String?
+    var secondGuideType: Int?
     var secondDistanceM: Double?
     /// 도착 예정 시각("HH:mm"). 경로가 없으면 nil.
     var arrivalTimeText: String?
@@ -327,7 +330,7 @@ struct PiPMinimalView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let guidance = state.nextGuidance {
                 HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: Self.guidanceSymbol(guidance))
+                    Image(systemName: RouteGuide.symbolName(type: state.nextGuideType, guidance: guidance))
                         .font(.system(size: 27, weight: .heavy))
                         .foregroundStyle(Color.white)
                         .frame(width: 30)
@@ -449,7 +452,7 @@ struct PiPMinimalView: View {
     private var compactTBTCard: some View {
         HStack(spacing: 8) {
             if let guidance = state.nextGuidance {
-                Image(systemName: Self.guidanceSymbol(guidance))
+                Image(systemName: RouteGuide.symbolName(type: state.nextGuideType, guidance: guidance))
                     .font(.system(size: 21, weight: .heavy))
                     .foregroundStyle(Color.white)
                 Text("\(Self.compactDistanceText(state.nextDistanceM ?? 0)) \(guidance)")
@@ -489,14 +492,6 @@ struct PiPMinimalView: View {
             : "\(Int(meters.rounded()))m"
     }
 
-    /// 대시보드 `guidanceIcon`과 같은 화살표 규칙.
-    private static func guidanceSymbol(_ guidance: String) -> String {
-        if guidance.contains("유턴") { return "arrow.uturn.left" }
-        if guidance.contains("좌회전") || guidance.contains("왼쪽") { return "arrow.turn.up.left" }
-        if guidance.contains("우회전") || guidance.contains("오른쪽") { return "arrow.turn.up.right" }
-        if guidance.contains("목적지") { return "mappin.and.ellipse" }
-        return "arrow.up"
-    }
 }
 
 /// AVSampleBufferDisplayLayer를 레이어로 갖는 호스트 뷰.
@@ -813,8 +808,10 @@ final class PiPManager: NSObject, ObservableObject,
             sectionAvgSpeedKmh: camera?.sectionAvgSpeedKmh,
             roadLimitKmh: roadLimit,
             nextGuidance: guide?.nextGuidance,
+            nextGuideType: guide?.nextGuideType,
             nextDistanceM: guide?.nextDistanceM,
             secondGuidance: guide?.secondGuidance,
+            secondGuideType: guide?.secondGuideType,
             secondDistanceM: guide?.secondDistanceM,
             arrivalTimeText: arrivalText,
             remainingKm: guide.map { $0.remainingM / 1000 },
