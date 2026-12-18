@@ -108,6 +108,8 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         recorder.onLog = { [weak self] message in self?.appendLog(message) }
+        KakaoSafetyService.shared.onLog = { [weak self] message in self?.appendLog(message) }
+        SpeedCameraService.shared.onLog = { [weak self] message in self?.appendLog(message) }
         // 분류·수정·확정·삭제 즉시 해당 월 백업.
         logbook.onMutate = { [weak self] dateKey in
             self?.backupAfterEdit(dateKey: dateKey)

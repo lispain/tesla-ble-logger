@@ -28,6 +28,14 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     private(set) var isRunning = false
     private var initializedKey = ""
     private var lastKatec: (x: Double, y: Double)?
+    /// 경로상 안전정보와 주변 안전정보를 따로 보관해 합친다. 목적지 없는
+    /// 안전운행 모드에서는 카메라가 주변 목록으로만 오는 경우가 있어,
+    /// 한쪽만 보면 아이콘이 아예 안 뜰 수 있다.
+    private var guideSafeties: [KNSafety] = []
+    private var aroundSafeties: [KNSafety] = []
+    var onLog: ((String) -> Void)?
+    private var lastDiagText = ""
+    private var lastDiagAt = Date.distantPast
     /// 지금 달리고 있는 도로 종별(경로 안내가 있을 때만 KNSDK가 알려 준다).
     private var currentRoadType: KNRoadType?
 
@@ -105,10 +113,19 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateSafetyGuide aSafetyGuide: KNGuide_Safety) {
         let safeties = aSafetyGuide.safetiesOnGuide
-        Task { @MainActor in self.updateAlert(safeties: safeties) }
+        Task { @MainActor in
+            self.guideSafeties = safeties
+            self.updateAlert()
+        }
     }
 
-    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateAroundSafeties aSafeties: [KNSafety]?) {}
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateAroundSafeties aSafeties: [KNSafety]?) {
+        let safeties = aSafeties ?? []
+        Task { @MainActor in
+            self.aroundSafeties = safeties
+            self.updateAlert()
+        }
+    }
 
     // MARK: KNGuidance_VoiceGuideDelegate
     // 음성 안내는 카카오내비 설정처럼 항목별로 켜고 끈다(설정 탭 > 네비 · 단속 안내).
@@ -128,7 +145,22 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                               replaceSndData aNewData: AutoreleasingUnsafeMutablePointer<NSData?>?) -> Bool {
         // 통화 중에는 내비 음성 안내를 내지 않는다(통화가 끝나면 바로 다시 들린다).
         guard !CallState.isOnCall else { return false }
-        // 설정에서 음성 안내 멘트를 끄면 SDK 음성 안내를 재생하지 않는다.
+        // 단속 카메라·과속 경고는 '과속 단속 경고'(cameraAlerts)에 통합됐다.
+        // 음성 안내 멘트나 상세 항목이 꺼져 있어도, 통합 스위치가 켜져 있으면
+        // 단속 음성은 재생하고 꺼져 있으면 재생하지 않는다.
+        if aVoiceGuide.voiceCode == .alert {
+            return DriveSettings.cameraAlerts
+        }
+        if aVoiceGuide.voiceCode == .safety || aVoiceGuide.voiceCode == .alram {
+            if let safety = aVoiceGuide.guideObj as? KNSafety {
+                if safety is KNSafety_Camera, !Self.isFacilityCode(safety.code) {
+                    return DriveSettings.cameraAlerts
+                }
+            } else {
+                return DriveSettings.cameraAlerts
+            }
+        }
+        // 그 밖의 안내는 설정에서 음성 안내 멘트를 끄면 재생하지 않는다.
         guard DriveSettings.voiceGuide else { return false }
         switch aVoiceGuide.voiceCode {
         case .safety, .alram:
@@ -165,7 +197,13 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
     // MARK: 변환
 
-    private func updateAlert(safeties: [KNSafety]) {
+    private func updateAlert() {
+        // 두 목록을 합치고 같은 카메라(코드+좌표)는 한 번만 센다.
+        var seen = Set<String>()
+        let safeties = (guideSafeties + aroundSafeties).filter { safety in
+            let key = "\(safety.code)|\(Int(safety.location.pos.x))|\(Int(safety.location.pos.y))"
+            return seen.insert(key).inserted
+        }
         // 승용차 단속 카메라만 화면에 띄운다. 높이제한·중량제한·과적·적재불량·노후경유차·
         // 주정차·정보수집 카메라는 주행 중 알릴 내용이 아니라서 배지로도 띄우지 않는다.
         let cameras = safeties.compactMap { $0 as? KNSafety_Camera }
@@ -197,14 +235,18 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             guard toCamera <= CameraAlertDistance.maxDistance(isHighway: isHighway) else { continue }
             // 구간 단속은 화면에 구간 내 남은 거리(remainDist)를 보여 준다.
             let distance = sectionRemain.map { Double($0) } ?? toCamera
-            picked = (camera, distance, sectionAvg, sectionRemain, isSection)
-            break
+            // 목록 순서가 거리순이라는 보장이 없어 가장 가까운 카메라를 고른다.
+            if picked == nil || distance < picked!.distance {
+                picked = (camera, distance, sectionAvg, sectionRemain, isSection)
+            }
         }
         guard let picked else {
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
+            logDiag("카카오 단속 없음: 경로상 \(guideSafeties.count)개·주변 \(aroundSafeties.count)개, 카메라 후보 \(cameras.count)개, 현위치 \(lastKatec == nil ? "없음" : "있음")")
             return
         }
+        logDiag("카카오 단속 선택: \(Self.name(for: picked.camera.code, isSection: picked.isSection)) \(Int(picked.distance))m, 후보 \(cameras.count)개")
         let camera = picked.camera
         // 후면 단속: 뒤에서 찍는 카메라. 구간 단속으로 인식된 카메라(isSection)는
         // 구간 아이콘이 우선이라 후면 표시를 켜지 않는다.
@@ -221,6 +263,15 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         )
         // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.
         // (카카오 키가 없어 OSM으로 대체될 때만 AlertSound가 동작한다)
+    }
+
+    /// 같은 진단이 반복되면 30초에 한 번만 남긴다.
+    private func logDiag(_ text: String) {
+        let now = Date()
+        guard text != lastDiagText || now.timeIntervalSince(lastDiagAt) > 30 else { return }
+        lastDiagText = text
+        lastDiagAt = now
+        onLog?("진단: \(text)")
     }
 
     // MARK: 코드 구분
@@ -315,6 +366,7 @@ final class KakaoSafetyService: ObservableObject {
     @Published var alert: CameraAlert?
     @Published var statusText = ""
     @Published var isGuiding = false
+    var onLog: ((String) -> Void)?
     func startIfNeeded(nativeKey: String) {}
     func stop() {}
 }

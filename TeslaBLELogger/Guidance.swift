@@ -50,6 +50,10 @@ final class SpeedCameraService: ObservableObject {
     /// PiP 타이머가 대시보드 뷰 없이 직접 읽을 수 있게 공유한다.
     static let shared = SpeedCameraService()
     @Published var alert: CameraAlert?
+    var onLog: ((String) -> Void)?
+    private var lastUpdate: (lat: Double, lon: Double, speedKmh: Double?,
+                             roadLimitKmh: Int?, overSpeedFactor: Double)?
+    private var lastDiagText = ""
 
     private struct Camera { var lat: Double; var lon: Double; var limitKmh: Int?; var name: String }
     private var cameras: [Camera] = []
@@ -60,6 +64,7 @@ final class SpeedCameraService: ObservableObject {
 
     func update(lat: Double, lon: Double, speedKmh: Double?, roadLimitKmh: Int?,
                 overSpeedFactor: Double = DriveSettings.overSpeedFactor) {
+        lastUpdate = (lat, lon, speedKmh, roadLimitKmh, overSpeedFactor)
         if let pLat = prevLat, let pLon = prevLon,
            GeoMath.distanceM(lat1: pLat, lon1: pLon, lat2: lat, lon2: lon) > 15 {
             heading = GeoMath.bearing(lat1: pLat, lon1: pLon, lat2: lat, lon2: lon)
@@ -87,14 +92,31 @@ final class SpeedCameraService: ObservableObject {
             request.timeoutInterval = 15
             guard let (data, _) = try? await URLSession.shared.data(for: request),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let elements = json["elements"] as? [[String: Any]] else { return }
+                  let elements = json["elements"] as? [[String: Any]] else {
+                self.logDiag("OSM 단속 조회 실패")
+                return
+            }
             self.cameras = elements.compactMap { element in
                 guard let cLat = element["lat"] as? Double, let cLon = element["lon"] as? Double else { return nil }
                 let tags = element["tags"] as? [String: String] ?? [:]
                 let limit = tags["maxspeed"].flatMap { Int($0.filter(\.isNumber)) }
                 return Camera(lat: cLat, lon: cLon, limitKmh: limit, name: tags["name"] ?? "과속 단속 카메라")
             }
+            self.logDiag("OSM 단속 조회: 카메라 \(self.cameras.count)개")
+            // 조회가 끝나기 전 recompute는 빈 목록으로 끝났으므로,
+            // 마지막 위치 기준으로 바로 다시 계산해 아이콘이 뜨게 한다.
+            if let last = self.lastUpdate {
+                self.recompute(lat: last.lat, lon: last.lon, speedKmh: last.speedKmh,
+                               roadLimitKmh: last.roadLimitKmh,
+                               overSpeedFactor: last.overSpeedFactor)
+            }
         }
+    }
+
+    private func logDiag(_ text: String) {
+        guard text != lastDiagText else { return }
+        lastDiagText = text
+        onLog?("진단: \(text)")
     }
 
     private func recompute(lat: Double, lon: Double, speedKmh: Double?, roadLimitKmh: Int?,
