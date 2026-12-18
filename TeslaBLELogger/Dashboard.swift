@@ -810,8 +810,23 @@ struct DashboardView: View {
         }
     }
 
+    /// 경로 상세 목록의 휴게소 카드에 충전기(NACS·DC콤보) 아이콘이나 기수 타일이
+    /// 하나라도 그려지는지. 휴게소가 없거나 충전기 표시가 하나도 없으면
+    /// 하단 범례(NACS · DC콤보 · 사용가능/전체)를 숨긴다.
+    private func showsRestChargerLegend(_ items: [RouteTimelineItem]) -> Bool {
+        items.contains { item in
+            guard item.kind == .restArea,
+                  let chargers = item.restArea?.chargers else { return false }
+            if !chargers.brands.isEmpty { return true }
+            if chargers.dataAvailable { return chargers.hasAnyConnector }
+            // 데이터를 못 받은 휴게소는 NACS·DC콤보 자리표시 타일을 그린다.
+            return true
+        }
+    }
+
     private func routeDetailPanel(_ guide: RouteGuide, listMaxHeight: CGFloat) -> some View {
         let items = detailTimelineItems(guide)
+        let showChargerLegend = showsRestChargerLegend(items)
         return VStack(alignment: .leading, spacing: 0) {
             // 헤더를 누르면 바로 접힌다(상단 목적지 카드의 '접기'와 같은 동작).
             Button {
@@ -864,29 +879,34 @@ struct DashboardView: View {
                 .frame(maxHeight: listMaxHeight)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 14) {
-                    HStack(spacing: 6) {
-                        RestChargerIconView(icon: .nacs, size: 30)
-                        Text("NACS")
+            if showChargerLegend {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 14) {
+                        HStack(spacing: 6) {
+                            RestChargerIconView(icon: .nacs, size: 30)
+                            Text("NACS")
+                        }
+                        HStack(spacing: 6) {
+                            RestChargerIconView(icon: .dcCombo, size: 30)
+                            Text("DC콤보")
+                        }
+                        Text("사용가능/전체")
+                        Spacer(minLength: 0)
                     }
-                    HStack(spacing: 6) {
-                        RestChargerIconView(icon: .dcCombo, size: 30)
-                        Text("DC콤보")
+                    .font(.system(size: 15, weight: .semibold))
+                    if dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                        Text("설정에서 공공데이터포털 키를 넣으면 휴게소별 실시간 충전 기수가 나와요")
+                            .font(.system(size: 13, weight: .semibold))
                     }
-                    Text("사용가능/전체")
-                    Spacer(minLength: 0)
                 }
-                .font(.system(size: 15, weight: .semibold))
-                if dataGoKrKey.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Text("설정에서 공공데이터포털 키를 넣으면 휴게소별 실시간 충전 기수가 나와요")
-                        .font(.system(size: 13, weight: .semibold))
-                }
+                .foregroundStyle(DriveTheme.textTertiary)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 14)
+            } else if !items.isEmpty {
+                // 범례를 숨긴 패널도 목록 카드가 카드 하단에 붙지 않게 여백만 둔다.
+                Color.clear.frame(height: 10)
             }
-            .foregroundStyle(DriveTheme.textTertiary)
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // 불투명 다크 카드 + 은은한 테두리·그림자로 아래 속도계 글자와 겹쳐도 잘 읽히게 한다.
