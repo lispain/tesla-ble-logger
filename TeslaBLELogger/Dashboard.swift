@@ -1125,7 +1125,7 @@ struct DashboardView: View {
     }
 
     /// 운영사 한 곳이 가진 NACS·DC콤보 타일 (아이콘 + 사용가능/전체).
-    /// 가용 대수 색상: 여유 초록, 1~2기 주황, 없음 빨강.
+    /// 가용 대수 색상: 없음·전체 불명 빨강, 1대만 남았거나 사용가능 비율 30% 이하 주황, 그 외 초록.
     private func chargerTile(icon: RestChargerIcon, label: String, count: ChargerCount?,
                              placeholder: Bool = false) -> some View {
         let available = count?.available
@@ -1133,8 +1133,9 @@ struct DashboardView: View {
             guard let available else {
                 return placeholder ? DriveTheme.textTertiary : DriveTheme.textSecondary
             }
-            if available <= 0 { return DriveTheme.red }
-            if available <= 2 { return DriveTheme.orange }
+            let total = count?.total ?? 0
+            if available <= 0 || total <= 0 { return DriveTheme.red }
+            if available == 1 || Double(available) / Double(total) <= 0.30 { return DriveTheme.orange }
             return DriveTheme.green
         }()
         let tint: Color = {
