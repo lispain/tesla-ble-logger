@@ -207,6 +207,10 @@ final class AppModel: ObservableObject {
             self?.appendLog(message)
         }
         #endif
+        #if canImport(CallKit)
+        // 통화 중 내비 음성 안내를 쉬게 하려고 앱을 열 때부터 통화를 감시한다.
+        _ = CallObserver.shared
+        #endif
         homeName = UserDefaults.standard.string(forKey: "homeName") ?? homeName
         homeAddress = UserDefaults.standard.string(forKey: "homeAddress") ?? ""
         homeLatitudeText = UserDefaults.standard.string(forKey: "homeLatitude") ?? ""
@@ -226,9 +230,11 @@ final class AppModel: ObservableObject {
         // 0.6.1에서 기본 형식이 이름만+좌표에서 이름+주소+좌표로 바뀌었다.
         // 0.7.53에서 한 번 더 승계한다: 실차 진단으로 골라 둔 형식(주소만·좌표만·
         // Place ID 등)이 남아 있으면 차가 주소를 다시 검색해 A·B·C·D 검색 목록을
-        // 띄우므로, 저장돼 있던 값과 상관없이 기본값(이름+주소+좌표, order=0)으로 맞춘다.
+        // 띄우므로, 저장돼 있던 값과 상관없이 기본값(이름+주소+좌표, order=0)으로 맞췄다.
+        // 0.7.56에서는 기본값이 Tesdrive와 같은 field 90 `location:위도|경도|이름`으로
+        // 바뀌었으므로 버전을 4로 올려 저장돼 있던 형식을 다시 기본값으로 맞춘다.
         // 이후 사용자가 진단 메뉴에서 직접 고른 값은 그대로 유지된다.
-        let variantVersion = 3
+        let variantVersion = 4
         if UserDefaults.standard.integer(forKey: "preferredDestinationVariantVersion") >= variantVersion,
            let raw = UserDefaults.standard.string(forKey: "preferredDestinationVariant"),
            let variant = TeslaBLEService.DestinationVariant(rawValue: raw) {

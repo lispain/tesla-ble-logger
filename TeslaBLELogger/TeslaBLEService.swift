@@ -230,6 +230,9 @@ final class TeslaBLEService {
         case gpsDestinationNoNameNoOrder
         case googlePlaceId
         case waypointsCoordinate
+        /// Tesdrive 4.3.3과 같은 방식: field 90에 `location:위도|경도|이름`
+        case waypointsLocation
+        case waypointsLocationNoName
         // 진단 24부터: 자동 시작 원인을 좁히기 위한 순서·간격·동시 전송 조합
         case nameAddressThenGpsImmediate        // 24: field 106(order=0) → 즉시 field 53(order=1)
         case gpsThenNameAddressImmediate        // 25: field 53(order=1) → 즉시 field 106(order=0)
@@ -272,6 +275,10 @@ final class TeslaBLEService {
                 return "Google Place ID(field 90, refId)"
             case .waypointsCoordinate:
                 return "좌표 문자열(field 90)"
+            case .waypointsLocation:
+                return "location:위도|경도|이름(field 90, Tesdrive 방식)"
+            case .waypointsLocationNoName:
+                return "location:위도|경도(field 90, 이름 없음)"
             case .nameAddressThenGpsImmediate:
                 return "이름+주소(field 106, order=0) → 즉시 좌표(field 53, order=1)"
             case .gpsThenNameAddressImmediate:
@@ -305,6 +312,8 @@ final class TeslaBLEService {
             case .gpsDestinationNoNameNoOrder: return "gpsDestinationNoName-none"
             case .googlePlaceId: return "googlePlaceId-0"
             case .waypointsCoordinate: return "waypointsCoordinate-0"
+            case .waypointsLocation: return "waypointsLocation-0"
+            case .waypointsLocationNoName: return "waypointsLocationNoName-0"
             case .nameAddressThenGpsImmediate: return "nameAddressThenGpsImmediate-0"
             case .gpsThenNameAddressImmediate: return "gpsThenNameAddressImmediate-0"
             case .combinedNameAddressAndGps: return "combinedNameAddressAndGps-0"
@@ -347,6 +356,8 @@ final class TeslaBLEService {
             case "gpsDestinationNoName": self = .gpsDestinationNoName(order: order)
             case "googlePlaceId": self = .googlePlaceId
             case "waypointsCoordinate": self = .waypointsCoordinate
+            case "waypointsLocation": self = .waypointsLocation
+            case "waypointsLocationNoName": self = .waypointsLocationNoName
             // 진단 24~30은 붙는 숫자가 고정값(0)이라 파싱한 order를 버린다.
             case "nameAddressThenGpsImmediate": self = .nameAddressThenGpsImmediate
             case "gpsThenNameAddressImmediate": self = .gpsThenNameAddressImmediate
@@ -358,8 +369,9 @@ final class TeslaBLEService {
             }
         }
 
-        /// 기본값: 이름과 주소를 함께 실은 좌표 목적지, REPLACE(order=0).
-        static let `default`: DestinationVariant = .gpsDestinationNameAddress(order: 0)
+        /// 기본값: Tesdrive 4.3.3과 같은 field 90 `location:위도|경도|이름`(2026-12-18 확정).
+        /// 차가 주소를 다시 검색해 A·B·C·D 목록을 띄우지 않고 바로 경로 안내를 시작하는 형식이다.
+        static let `default`: DestinationVariant = .waypointsLocation
 
         /// 자동 시작과 이름 유지가 모두 되는지 실차에서 한 번씩 비교하는 순서.
         static let diagnosticVariants: [DestinationVariant] = [
@@ -395,6 +407,8 @@ final class TeslaBLEService {
             .nameAddressThenGpsAfterOneSecond,     // 28
             .gpsDestinationNameAddress(order: 3),  // 29
             .navigationURL(order: 0),              // 30
+            .waypointsLocation,                    // 31: field 90 location:이름 포함(Tesdrive 방식)
+            .waypointsLocationNoName,              // 32: field 90 location:이름 없음
         ]
 
         var requiresGooglePlaceId: Bool { self == .googlePlaceId }
@@ -541,6 +555,13 @@ final class TeslaBLEService {
             case .waypointsCoordinate:
                 return NavigationActionEncoder.waypoints(
                     ["\(place.latitude),\(place.longitude)"])
+            case .waypointsLocation:
+                // Tesdrive 4.3.3과 같은 형식: `location:위도|경도|encodeURIComponent(이름)`
+                return NavigationActionEncoder.waypointsLocation(
+                    name: name, latitude: place.latitude, longitude: place.longitude)
+            case .waypointsLocationNoName:
+                return NavigationActionEncoder.waypointsLocation(
+                    name: "", latitude: place.latitude, longitude: place.longitude)
             case .navigationURL(let order):
                 // 차가 구글지도 URL을 직접 받아 목적지를 찾을 수 있는지 보는 형식(진단 30).
                 return NavigationActionEncoder.navigationText(

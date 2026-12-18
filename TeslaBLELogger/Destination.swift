@@ -619,6 +619,29 @@ enum NavigationActionEncoder {
         return action(vehicleActionField: 90, inner: inner)
     }
 
+    /// Tesdrive 4.3.3과 같은 field 90 `location:` 형식(2026-12-18 조사 결과).
+    /// `location:<위도>|<경도>|<퍼센트 인코딩한 이름>` — 이름이 없으면 좌표만 쓴다.
+    /// trip_plan_options(field 2)·order 필드는 싣지 않는다.
+    static func waypointsLocation(name: String, latitude: Double, longitude: Double) -> Data {
+        waypoints([locationString(name: name, latitude: latitude, longitude: longitude)])
+    }
+
+    /// `location:위도|경도|이름` 문자열. 이름은 JS `encodeURIComponent`와 같은 규칙으로 인코딩한다.
+    /// (`CharacterSet.alphanumerics`는 한글을 남기므로 쓰지 않는다)
+    static func locationString(name: String, latitude: Double, longitude: Double) -> String {
+        var value = "location:\(latitude)|\(longitude)"
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty,
+           let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: uriComponentAllowed) {
+            value += "|\(encoded)"
+        }
+        return value
+    }
+
+    /// JS `encodeURIComponent`가 인코딩하지 않는 문자들. 한글·공백·`|`·`,`는 모두 인코딩된다.
+    static let uriComponentAllowed = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+
     private static func action(vehicleActionField: UInt64, inner: Data) -> Data {
         var action = Data()
         action.append(lengthDelimitedField(2, lengthDelimitedField(vehicleActionField, inner)))

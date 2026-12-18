@@ -3,6 +3,61 @@ import AVFoundation
 #if canImport(UIKit)
 import UIKit
 #endif
+#if canImport(CallKit)
+import CallKit
+#endif
+
+// MARK: - 통화 중 음성 안내 차단
+//
+// 주행 중 전화를 하면 내비 음성 안내가 통화에 섮여 들리지 않게, 통화 중에는
+// 앱 비프·TTS와 카카오 음성 안내를 모두 쉬운다(2026-12-18 요청).
+// 통화 종료는 CXCallObserver가 알려 주므로 따로 조작하지 않아도 바로 돌아온다.
+
+/// 지금 통화 중인지. 카카오 음성 안내 판단(`nonisolated`)에서도 읽어야 해서 잠금으로 감싼다.
+enum CallState {
+    private static let lock = NSLock()
+    private static var onCall = false
+
+    static var isOnCall: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return onCall
+    }
+
+    fileprivate static func set(_ value: Bool) {
+        lock.lock()
+        onCall = value
+        lock.unlock()
+    }
+}
+
+#if canImport(CallKit)
+/// 통화 시작·종료를 감시해 `CallState`를 갱신한다.
+final class CallObserver: NSObject, CXCallObserverDelegate {
+    static let shared = CallObserver()
+    private let observer = CXCallObserver()
+
+    private override init() {
+        super.init()
+        observer.setDelegate(self, queue: .main)
+        update(observer.calls)
+    }
+
+    private func update(_ calls: [CXCall]) {
+        let onCall = calls.contains { !$0.hasEnded }
+        let wasOnCall = CallState.isOnCall
+        CallState.set(onCall)
+        // 통화가 막 시작됐으면 이미 울리던 안내를 바로 끊는다.
+        if onCall, !wasOnCall {
+            Task { @MainActor in AlertSound.shared.stopSpeaking() }
+        }
+    }
+
+    func callObserver(_ callObserver: CXCallObserver, callChanged call: CXCall) {
+        update(callObserver.calls)
+    }
+}
+#endif
 
 // MARK: - 단속 알림음 (TesDrive 스타일, 자체 생성)
 //
@@ -33,6 +88,10 @@ final class AlertSound {
     private init() {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: nil)
+        #if canImport(CallKit)
+        // 카카오 안내만 쓰는 날에도 통화 감시가 켜져 있게 미리 만들어 둔다.
+        _ = CallObserver.shared
+        #endif
     }
 
     // MARK: 공개 API
@@ -74,9 +133,17 @@ final class AlertSound {
         announcedClose = false
     }
 
+    /// 통화가 시작되면 진행 중인 비프·음성을 바로 멈춘다(설정은 그대로 둔다).
+    func stopSpeaking() {
+        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        if player.isPlaying { player.stop() }
+    }
+
     // MARK: 비프 합성
 
     private func beep(frequency: Double, count: Int, duration: Double, gap: Double) {
+        // 통화 중에는 내비 음성 안내를 울리지 않는다.
+        guard !CallState.isOnCall else { return }
         // 설정에서 단속 경고음을 끄면(또는 단속 경고 자체를 끄면) 비프를 울리지 않는다.
         guard DriveSettings.alertSound, DriveSettings.cameraAlerts else { return }
         guard prepareEngine(), let buffer = makeBuffer(frequency: frequency, count: count,
@@ -124,6 +191,8 @@ final class AlertSound {
     // MARK: 음성 안내
 
     private func speak(_ text: String) {
+        // 통화 중에는 말하지 않는다. 통화가 끝나면 다시 정상으로 돌아온다.
+        guard !CallState.isOnCall else { return }
         // 설정에서 음성 안내 멘트를 끄면 말하지 않는다.
         guard DriveSettings.voiceGuide, DriveSettings.cameraAlerts else { return }
         _ = prepareEngine()

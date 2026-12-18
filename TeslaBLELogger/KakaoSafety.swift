@@ -23,6 +23,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     static let shared = KakaoSafetyService()
     @Published var alert: CameraAlert?
     @Published var statusText = ""
+    /// 카카오 단속 안내가 실제로 돌고 있는지. 주행 화면 맨 윗줄 표시에 쓴다.
+    @Published var isGuiding = false
     private(set) var isRunning = false
     private var initializedKey = ""
     private var lastKatec: (x: Double, y: Double)?
@@ -46,6 +48,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                 guard let self else { return }
                 if let error {
                     self.isRunning = false
+                    self.isGuiding = false
                     self.statusText = "카카오 단속 안내 인증 실패(\(error.code)). 네이티브 앱 키와 번들 ID 등록을 확인하세요."
                     return
                 }
@@ -59,6 +62,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         guard isRunning else { return }
         KNSDK.sharedInstance()?.sharedGuidance()?.stop()
         isRunning = false
+        isGuiding = false
         alert = nil
         statusText = ""
     }
@@ -66,6 +70,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     private func startSafetyGuide() {
         guard let guidance = KNSDK.sharedInstance()?.sharedGuidance() else {
             isRunning = false
+            isGuiding = false
             statusText = "카카오 단속 안내를 시작하지 못했습니다."
             return
         }
@@ -79,6 +84,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 목적지 없는 안전운행 모드
         guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
         statusText = "카카오 단속 안내 중"
+        isGuiding = true
     }
 
     // MARK: KNGuidance_LocationGuideDelegate
@@ -113,6 +119,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
     nonisolated func guidance(_ aGuidance: KNGuidance, shouldPlayVoiceGuide aVoiceGuide: KNGuide_Voice,
                               replaceSndData aNewData: AutoreleasingUnsafeMutablePointer<NSData?>?) -> Bool {
+        // 통화 중에는 내비 음성 안내를 내지 않는다(통화가 끝나면 바로 다시 들린다).
+        guard !CallState.isOnCall else { return false }
         // 설정에서 음성 안내 멘트를 끄면 SDK 음성 안내를 재생하지 않는다.
         guard DriveSettings.voiceGuide else { return false }
         switch aVoiceGuide.voiceCode {
@@ -284,6 +292,7 @@ final class KakaoSafetyService: ObservableObject {
     static let shared = KakaoSafetyService()
     @Published var alert: CameraAlert?
     @Published var statusText = ""
+    @Published var isGuiding = false
     func startIfNeeded(nativeKey: String) {}
     func stop() {}
 }

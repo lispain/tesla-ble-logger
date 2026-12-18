@@ -373,12 +373,15 @@ struct DashboardView: View {
     private let liveActivity = LiveActivityManager.shared
     #endif
     @AppStorage(DriveSettingsKey.cameraAlerts) private var cameraAlerts = true
+    @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     /// 단속 아이콘 지름은 `CameraIconStyle`의 확정값을 그대로 쓴다(일반 94.2 / 구간 94.0 — 2026-12-17 확정).
     ///
     /// 파란 안내 박스를 펼쳐 경로상 분기점·휴게소 목록을 보는 중인지.
     @State private var routePanelExpanded = false
+    /// 단속 경고 깜빡임의 켜짐/꺼짐 토글(애니메이션 반복용).
+    @State private var cameraPulseOn = false
     /// 경로 상세 목록이 한눈에 보여 줄 최대 높이(안쪽 스크롤). 분기점 카드 3~4개 높이다.
     /// 실측 기준: 분기점 카드 약 76~99pt, 휴게소 브랜드 2줄 카드 약 181pt.
     /// 280pt면 분기점 3개 남짓이 한 번에 들어오고, 펼쳐도 화면 아래 속도계를 덮지 않는다.
@@ -422,7 +425,6 @@ struct DashboardView: View {
                         } else {
                             emptyCard
                         }
-                        loggingButton
                         footer
                     }
                     .padding(.horizontal, 18)
@@ -496,13 +498,49 @@ struct DashboardView: View {
             Circle()
                 .fill(model.lastSample != nil ? DriveTheme.green : Color.white.opacity(0.25))
                 .frame(width: 6, height: 6)
-            Text("\(model.statusText) · \(model.isRecordingTrip ? "구간 기록 중" : "대기 중")")
+            Text(statusLineText)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(DriveTheme.textSecondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .layoutPriority(1)
             Spacer(minLength: 8)
+            // 기록 중지는 맨 윗줄 오른쪽 끝의 작은 버튼으로만 둔다(화면에 카드가 다 들어오게).
+            recordingButton
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// `● 연결됨, 기록 중 · 카카오 단속 안내 중`처럼 한 줄로 이어 붙이는 상태 문구.
+    private var statusLineText: String {
+        var parts = [model.statusText, model.isRecordingTrip ? "기록 중" : "대기 중"]
+        if kakaoSafety.isGuiding { parts.append("카카오 단속 안내 중") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 상태 줄 오른쪽 끝의 작은 기록 시작/중지 버튼.
+    private var recordingButton: some View {
+        let disabled = model.vin.isEmpty && !model.isLogging
+        return Button {
+            model.toggleLogging()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: model.isLogging ? "stop.fill" : "record.circle")
+                    .font(.system(size: 10, weight: .bold))
+                Text(model.isLogging ? "기록 중지" : "기록 시작")
+                    .font(.system(size: 11, weight: .bold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(model.isLogging ? DriveTheme.red : DriveTheme.textSecondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(DriveTheme.cardRaised)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+        .fixedSize()
     }
 
     // MARK: 목적지 / 경로 안내 카드
@@ -949,6 +987,19 @@ struct DashboardView: View {
     /// 한쪽으로 차오르는 호의 최대 비율 (원의 30%). 기준을 더 키우면 살짝 넘어갈 수 있다.
     private var gaugeSweep: Double { 0.30 }
 
+    /// 단속 경고음이 울리는 조건(2026-12-18 요청): 단속 안내·경고음 설정이 켜져 있고
+    /// 전방에 단속 카메라가 잡혔을 때. 이때 속도계 원 안쪽을 빨갛게 번쩍인다.
+    private var cameraWarningActive: Bool {
+        cameraAlerts && alertSound && activeCamera != nil
+    }
+
+    /// 과속 경고 기준까지 넘었으면 더 빠르고 진하게 번쩍인다.
+    private var cameraWarningStrong: Bool {
+        guard cameraWarningActive else { return false }
+        if activeCamera?.isOverSpeed == true { return true }
+        return model.lastSample.map(isOverLimit) ?? false
+    }
+
     /// 표시할 속도. PiP와 같은 GPS 우선 기준(폰 GPS가 없거나 10초 지났을 때만 차량 BLE).
     private func displayedSpeed(_ sample: VehicleSample?) -> Double {
         liveState.displaySpeedKmh ?? sample?.speedKmh ?? 0
@@ -970,27 +1021,38 @@ struct DashboardView: View {
         return ZStack {
             Circle()
                 .stroke(Color.white.opacity(0.10), style: StrokeStyle(lineWidth: 13, lineCap: .round))
+            // 단속 경고음이 울리는 조건이면 원 안쪽을 빨갛게 천천히 번쩍인다.
+            // 설정이 꺼지거나 경고가 끝나면 곧바로 원래 배경으로 돌아간다.
+            if cameraWarningActive {
+                Circle()
+                    .fill(DriveTheme.red.opacity(cameraWarningStrong ? 0.55 : 0.35))
+                    .scaleEffect(0.88)
+                    .opacity(cameraPulseOn ? 1 : 0.15)
+                    .animation(.easeInOut(duration: cameraWarningStrong ? 0.55 : 0.85)
+                        .repeatForever(autoreverses: true), value: cameraPulseOn)
+                    .onAppear { cameraPulseOn = true }
+                    .onDisappear { cameraPulseOn = false }
+                    .allowsHitTesting(false)
+            }
             // 12시 기준 눈금
             Capsule()
                 .fill(Color.white.opacity(0.30))
                 .frame(width: 2, height: 9)
                 .frame(maxHeight: .infinity, alignment: .top)
-            // 가속: 12시에서 시계방향 (과속이면 빨강)
-            if driveFraction > 0 {
-                Circle()
-                    .trim(from: 0, to: max(driveFraction * gaugeSweep, 0.012))
-                    .stroke(over ? DriveTheme.red : DriveTheme.blue,
-                            style: StrokeStyle(lineWidth: 13, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-            }
+            // 가속: 12시에서 시계방향 (과속이면 빨강). 샘플마다 값이 바뀌어도 끊기지 않게 부드럽게 움직인다.
+            Circle()
+                .trim(from: 0, to: driveFraction > 0 ? max(driveFraction * gaugeSweep, 0.012) : 0)
+                .stroke(over ? DriveTheme.red : DriveTheme.blue,
+                        style: StrokeStyle(lineWidth: 13, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.28), value: driveFraction)
             // 회생제동: 12시에서 반시계방향 (좌우를 뒤집어 같은 기준점에서 반대로 차오른다)
-            if regenFraction > 0 {
-                Circle()
-                    .trim(from: 0, to: max(regenFraction * gaugeSweep, 0.012))
-                    .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 13, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .scaleEffect(x: -1, y: 1)
-            }
+            Circle()
+                .trim(from: 0, to: regenFraction > 0 ? max(regenFraction * gaugeSweep, 0.012) : 0)
+                .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 13, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .scaleEffect(x: -1, y: 1)
+                .animation(.easeOut(duration: 0.28), value: regenFraction)
             VStack(spacing: 2) {
                 HStack(spacing: 20) {
                     ForEach(["P", "R", "N", "D"], id: \.self) { gear in
@@ -1007,10 +1069,6 @@ struct DashboardView: View {
                 Text("km/h")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(DriveTheme.textSecondary)
-                if let power, sample != nil {
-                    powerBadge(power, over: over)
-                        .padding(.top, 3)
-                }
             }
             .padding(.horizontal, 24)
             // 제한속도는 내비처럼 표지판으로 우측 하단에 크게 띄우고,
@@ -1048,40 +1106,8 @@ struct DashboardView: View {
         .padding(.horizontal, 27)
     }
 
-    /// 속도 아래에 붙는 작은 파워 배지. 회생제동은 초록 -kW, 가속은 파랑 +kW.
-    private func powerBadge(_ power: Int, over: Bool) -> some View {
-        let color: Color
-        let label: String
-        let value: String
-        if power < 0 {
-            color = DriveTheme.green
-            label = "회생"
-            value = "\(power) kW"
-        } else if power > 0 {
-            color = over ? DriveTheme.red : DriveTheme.blue
-            label = "가속"
-            value = "+\(power) kW"
-        } else {
-            color = DriveTheme.textSecondary
-            label = "주행"
-            value = "0 kW"
-        }
-        return HStack(spacing: 4) {
-            Circle()
-                .fill(color)
-                .frame(width: 5, height: 5)
-            Text(value)
-                .font(.system(size: 12, weight: .heavy))
-                .foregroundStyle(color)
-            Text(label)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(DriveTheme.textTertiary)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(color.opacity(0.14))
-        .clipShape(Capsule())
-    }
+    /// 속도 아래에 붙던 작은 파워 배지는 2026-12-18 요청으로 없앴다.
+    /// (속도계 안은 속도·기어만 남기고, 가속·회생 정도는 원형 호로만 보여 준다)
 
     // MARK: 배터리 · 주행가능
 
@@ -1166,28 +1192,7 @@ struct DashboardView: View {
         .frame(maxWidth: .infinity)
     }
 
-    // MARK: 기록 시작/중지
-
-    private var loggingButton: some View {
-        let disabled = model.vin.isEmpty && !model.isLogging
-        return Button {
-            model.toggleLogging()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: model.isLogging ? "stop.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 16, weight: .bold))
-                Text(model.isLogging ? "기록 중지" : "기록 시작")
-                    .font(.system(size: 15, weight: .bold))
-            }
-            .foregroundStyle(model.isLogging ? DriveTheme.red : Color.white)
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .background(DriveTheme.cardRaised)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
-    }
+    // MARK: 기록 시작/중지 (맨 윗줄 오른쪽 끝 작은 버튼)
 
     private var emptyCard: some View {
         VStack(spacing: 6) {
@@ -1209,7 +1214,8 @@ struct DashboardView: View {
         VStack(spacing: 4) {
             if model.vin.isEmpty {
                 Text("설정 탭에서 VIN과 키를 등록하면 기록이 시작돼요")
-            } else if !kakaoSafety.statusText.isEmpty {
+            } else if !kakaoSafety.statusText.isEmpty, !kakaoSafety.isGuiding {
+                // '카카오 단속 안내 중'은 맨 윗줄에 붙고, 연결/오류 안내만 여기에 남긴다.
                 Text(kakaoSafety.statusText)
             } else if model.kakaoNativeKey.isEmpty {
                 Text("카카오 단속 안내는 설정에서 네이티브 앱 키를 넣으면 켜져요. 지금은 지도 데이터로 안내 중이에요.")
