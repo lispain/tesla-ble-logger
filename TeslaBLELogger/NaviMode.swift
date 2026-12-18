@@ -997,7 +997,7 @@ struct NaviModeView: View {
         }
         .onChange(of: powerKw) { newPower in
             guard let newPower else { gaugePowerKw = 0; return }
-            gaugePowerKw += (Double(newPower) - gaugePowerKw) * 0.55
+            gaugePowerKw += (Double(newPower) - gaugePowerKw) * 0.38
         }
     }
 
@@ -1273,9 +1273,10 @@ struct NaviModeView: View {
         let driveFraction: Double
         let regenFraction: Double
         if let power {
-            driveFraction = power > 0 ? min(power / 200.0, 1) : 0
-            // 계기판과 같은 65kW 기준·같은 호 비율(0.46).
-            regenFraction = min(max(-power, 0) / 65.0, 1)
+            // 계기판과 같은 비선형(sqrt) 스케일·같은 호 비율(0.46): 15kW≈32%, 50kW≈58%, 150kW+ 100%.
+            driveFraction = power > 0 ? min((power / 150.0).squareRoot(), 1) : 0
+            // 회생제동: 10kW≈43%, 25kW≈67%, 55kW+ 100%.
+            regenFraction = power < 0 ? min((-power / 55.0).squareRoot(), 1) : 0
         } else {
             driveFraction = min(speed / 200.0, 1)
             regenFraction = 0
@@ -1299,13 +1300,13 @@ struct NaviModeView: View {
                 .trim(from: 0, to: driveFraction * sweep)
                 .stroke(DriveTheme.blue, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.22), value: driveFraction)
+                .animation(.easeOut(duration: 0.25), value: driveFraction)
             Circle()
                 .trim(from: 0, to: regenFraction * sweep)
                 .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .scaleEffect(x: -1, y: 1)
-                .animation(.linear(duration: 0.22), value: regenFraction)
+                .animation(.easeOut(duration: 0.25), value: regenFraction)
             VStack(spacing: 0) {
                 Text("\(Int(speed))")
                     .font(.system(size: 40, weight: .heavy))

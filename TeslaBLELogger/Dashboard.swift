@@ -497,7 +497,8 @@ struct DashboardView: View {
         .onChange(of: model.lastSample?.powerKw) { newPower in
             guard let newPower else { gaugePowerKw = 0; return }
             // 0.2초(5Hz) 폴링 사이를 평활화해 회생제동 0↔1kW 경계에서도 튀지 않게 한다.
-            gaugePowerKw += (Double(newPower) - gaugePowerKw) * 0.55
+            // 2026-12-19: 0.55 → 0.38. 정속 주행에서 1~2kW 잔떨림을 줄인다(비선형 스케일과 함께).
+            gaugePowerKw += (Double(newPower) - gaugePowerKw) * 0.38
         }
     }
 
@@ -1271,9 +1272,11 @@ struct DashboardView: View {
         let driveFraction: Double
         let regenFraction: Double
         if let power {
-            driveFraction = power > 0 ? min(power / 200.0, 1) : 0
-            // Model Y 회생제동 범위(15~60kW)가 큰 원의 비율에 맞게 시원하게 차오르도록 65kW 기준.
-            regenFraction = min(max(-power, 0) / 65.0, 1)
+            // 비선형(sqrt) 스케일: 선형(power/200)은 일상 주행(10~30kW)에서 12시 방향에 점처럼
+            // 찔끔만 차올라 움직임이 거의 안 보였다. 15kW≈32%, 50kW≈58%, 150kW+ 100%.
+            driveFraction = power > 0 ? min((power / 150.0).squareRoot(), 1) : 0
+            // 회생제동: 10kW≈43%, 25kW≈67%, 55kW+ 100%.
+            regenFraction = power < 0 ? min((-power / 55.0).squareRoot(), 1) : 0
         } else {
             driveFraction = min(max(speed / 200.0, 0), 1)
             regenFraction = 0
@@ -1305,14 +1308,14 @@ struct DashboardView: View {
                 .stroke(over ? DriveTheme.red : DriveTheme.blue,
                         style: StrokeStyle(lineWidth: 13, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.linear(duration: 0.22), value: driveFraction)
+                .animation(.easeOut(duration: 0.25), value: driveFraction)
             // 회생제동: 12시에서 반시계방향 (좌우를 뒤집어 같은 기준점에서 반대로 차오른다)
             Circle()
                 .trim(from: 0, to: regenFraction * gaugeSweep)
                 .stroke(DriveTheme.green, style: StrokeStyle(lineWidth: 13, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .scaleEffect(x: -1, y: 1)
-                .animation(.linear(duration: 0.22), value: regenFraction)
+                .animation(.easeOut(duration: 0.25), value: regenFraction)
             VStack(spacing: 2) {
                 HStack(spacing: 20) {
                     ForEach(["P", "R", "N", "D"], id: \.self) { gear in
