@@ -64,6 +64,9 @@ final class LiveActivityManager: ObservableObject {
     private var carDestinationSeenAt: Date?
     /// 차 목적지가 비어 보이기 시작한 시각(한두 샘플만 비는 경우를 넘기려고).
     private var carDestinationMissingSince: Date?
+    /// 목적지를 보낸 시각. 보낸 직후에는 차가 아직 이전 목적지를 들고 있을 수 있어,
+    /// 잠금화면 목적지 이름을 차 값으로 바로 덮어쓰지 않는다.
+    private var sentAt: Date?
     private var lastLoggedBlock = ""
 
     /// 잠금화면에 목적지(또는 안내 문구)가 떠 있는지. 불필요한 갱신·정리를 건너뛰는 데 쓴다.
@@ -89,6 +92,7 @@ final class LiveActivityManager: ObservableObject {
         // 새 목적지를 보냈으니 차 목적지 관측도 새로 시작한다.
         carDestinationSeenAt = nil
         carDestinationMissingSince = nil
+        sentAt = Date()
         var state = lastState ?? DriveLogActivityAttributes.ContentState(
             speedKmh: 0, gear: "-", batteryPercent: 0, rangeKm: 0,
             destination: destinationName, minutesToArrival: 0, kmToArrival: 0,
@@ -99,8 +103,13 @@ final class LiveActivityManager: ObservableObject {
     }
 
     func update(sample: VehicleSample, speedLimit: Int?, guide: RouteGuide?, camera: CameraAlert?) {
-        if let guide, !guide.destinationName.isEmpty { destinationName = guide.destinationName }
-        if let route = sample.routeDestination, !route.isEmpty, destinationName.isEmpty {
+        // 차가 목적지를 들고 있으면 잠금화면 목적지는 차 기준으로 맞춘다.
+        // (앱이 보낸 이름과 달라도, 지금 실제로 안내 중인 목적지가 맞다)
+        if let guide, !guide.destinationName.isEmpty {
+            destinationName = guide.destinationName
+        } else if let route = sample.routeDestination,
+                  !route.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  sentAt.map({ Date().timeIntervalSince($0) >= Self.destinationAdoptGrace }) ?? true {
             destinationName = route
         }
         // 차가 목적지를 들고 있다가(한 번이라도 확인) 유예 뒤에 사라졌으면(도착·안내 종료)
@@ -222,6 +231,9 @@ final class LiveActivityManager: ObservableObject {
 
     /// 차 목적지가 사라졌다고 보기까지 기다리는 시간(목적지를 보낸 직후 반영 지연 고려).
     private static let carDestinationGrace: TimeInterval = 30
+    /// 목적지를 보낸 직후 이 시간 동안은 잠금화면 목적지 이름을 앱이 보낸 이름으로 둔다
+    /// (차가 아직 이전 목적지를 들고 있어도 방금 보낸 목적지가 보이게).
+    private static let destinationAdoptGrace: TimeInterval = 30
     /// 차 목적지가 비어 보여도 이 시간까지는 기다린다(한두 샘플 공백으로 끄지 않기).
     private static let carDestinationMissingGrace: TimeInterval = 10
 
@@ -1418,18 +1430,13 @@ struct DashboardView: View {
     private func clearMismatchedGuidance(_ destination: SendRecord) {
         guidanceParkedAt = 0
         carDestinationMissingSince = nil
-        let hasDisplay: Bool
-        #if canImport(ActivityKit)
-        hasDisplay = routeGuide.guide != nil || routePanelExpanded || liveActivity.hasDestination
-        #else
-        hasDisplay = routeGuide.guide != nil || routePanelExpanded
-        #endif
-        // 이미 정리돼 화면·잠금화면에 보여 줄 안내가 없으면 매 샘플 되풀이하지 않는다.
-        guard hasDisplay else { return }
+        // 화면에 떠 있는 앱 안내만 정리한다. 잠금화면은 차가 들고 있는 목적지를 그대로
+        // 보여 주므로(update가 차 기준으로 맞춘다) 여기서 되풀이해 지우지 않는다.
+        guard routeGuide.guide != nil || routePanelExpanded else { return }
         routePanelExpanded = false
         if routeGuide.guide != nil { routeGuide.clear() }
         #if canImport(ActivityKit)
-        // 앱 안내가 틀렸으므로 잠금화면 목적지·안내 문구도 같이 지운다.
+        // 방금까지 앱 안내로 떠 있던 잠금화면 목적지·안내 문구도 같이 지운다.
         liveActivity.clearDestination(reason: "안내 목적지 불일치")
         #endif
     }

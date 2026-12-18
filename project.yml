@@ -74,7 +74,7 @@ targets:
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.7.55"
-        CURRENT_PROJECT_VERSION: "84"
+        CURRENT_PROJECT_VERSION: "85"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   DriveLogWidget:
     type: app-extension
@@ -97,7 +97,7 @@ targets:
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.7.55"
-        CURRENT_PROJECT_VERSION: "84"
+        CURRENT_PROJECT_VERSION: "85"
 schemes:
   TeslaBLELogger:
     build:
