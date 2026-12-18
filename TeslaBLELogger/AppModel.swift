@@ -326,6 +326,9 @@ final class AppModel: ObservableObject {
                 }
                 if location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 100 {
                     KakaoSafetyService.shared.startIfNeeded(nativeKey: self.kakaoNativeKey)
+                    // 단속 음성 필터(경로선 이탈 판정)가 KNSDK 현위치(KATEC)와 짝지어 쓸 폰 GPS 좌표.
+                    ActiveRouteSafetyFilter.shared.updatePosition(
+                        lat: location.coordinate.latitude, lon: location.coordinate.longitude)
                     SpeedLimitService.shared.update(lat: location.coordinate.latitude,
                                                     lon: location.coordinate.longitude)
                     SpeedCameraService.shared.update(

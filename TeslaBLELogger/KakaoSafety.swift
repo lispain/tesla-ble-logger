@@ -3,6 +3,99 @@ import Foundation
 import UIKit
 #endif
 
+// MARK: - 실제 주행 경로 기준 단속 카메라 필터
+//
+// 카카오 안전운행 모드는 목적지 없이 돌아서 실제 주행 경로를 모른 채 주변/예측 경로의
+// 단속 카메라까지 화면과 음성으로 안내한다. 그래서 고속도로 본선 주행 중에도 진출 램프·
+// 옆길(빠지는 길) 카메라 멘트가 그대로 나왔다.
+// shouldPlayVoiceGuide는 카카오 SDK 백그라운드 스레드에서 동기로 불리므로 @MainActor 상태를
+// 직접 읽을 수 없다. NSLock으로 보호되는 스냅샷을 두고 양쪽이 같은 값을 본다.
+//  - route: RouteGuideService(카카오 길찾기 REST)의 실제 안내 경로선(routePoints)
+//  - lastKatec: KNSDK가 알려 준 현위치 KATEC 좌표
+//  - currentLatLon: 그 현위치에 대응하는 폰 GPS의 WGS84 좌표
+//  - roadIsHighway / roadLimitKmh: 지금 달리는 도로가 고속도로·자동차전용도로인지
+//  - hasActiveAlert: 화면·PiP에 표시 중인 단속 배지(alert)가 있는지
+final class ActiveRouteSafetyFilter {
+    static let shared = ActiveRouteSafetyFilter()
+
+    struct Snapshot {
+        var route: RoutePolyline
+        var lastKatec: (x: Double, y: Double)?
+        var currentLatLon: (lat: Double, lon: Double)?
+        var roadIsHighway: Bool
+        var roadLimitKmh: Int?
+        var hasActiveAlert: Bool
+    }
+
+    /// 경로선에서 이 거리(m)를 넘으면 실제 경로가 아닌 빠지는 길·옆길 카메라로 본다.
+    static let offRouteThresholdM = 75.0
+    /// 현위치에서 이 거리(m) 이상 먼 카메라는 정밀 대조 대상에서 뺀다.
+    static let preciseRangeM = 3_000.0
+
+    private let lock = NSLock()
+    private var route = RoutePolyline()
+    private var lastKatec: (x: Double, y: Double)?
+    private var currentLatLon: (lat: Double, lon: Double)?
+    private var roadIsHighway = false
+    private var roadLimitKmh: Int?
+    private var hasActiveAlert = false
+
+    private init() {}
+
+    /// 안내 경로가 설정·갱신·해제(nil)될 때마다 동기화한다. 경로가 없으면 빈 경로선.
+    func setRoute(_ points: [RoutePoint]) {
+        let polyline = points.count >= 2 ? RoutePolyline(points: points) : RoutePolyline()
+        lock.lock(); defer { lock.unlock() }
+        route = polyline
+    }
+
+    func updateLastKatec(x: Double, y: Double) {
+        lock.lock(); defer { lock.unlock() }
+        lastKatec = (x, y)
+    }
+
+    func updatePosition(lat: Double, lon: Double) {
+        lock.lock(); defer { lock.unlock() }
+        currentLatLon = (lat, lon)
+    }
+
+    func updateRoad(isHighway: Bool, limitKmh: Int?) {
+        lock.lock(); defer { lock.unlock() }
+        roadIsHighway = isHighway
+        roadLimitKmh = limitKmh
+    }
+
+    func setHasActiveAlert(_ has: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        hasActiveAlert = has
+    }
+
+    func snapshot() -> Snapshot {
+        lock.lock(); defer { lock.unlock() }
+        return Snapshot(route: route, lastKatec: lastKatec, currentLatLon: currentLatLon,
+                        roadIsHighway: roadIsHighway, roadLimitKmh: roadLimitKmh,
+                        hasActiveAlert: hasActiveAlert)
+    }
+
+    /// KATEC 좌표(x, y)의 단속 카메라가 지금 안내 중인 경로선에서 75m 넘게 벗어났는지.
+    /// 경로선·KATEC 기준점·폰 GPS 위치 중 하나라도 없으면 판단하지 않는다(false).
+    /// 현위치에서 3km 이상 먼 카메라도 정밀 대조 대상이 아니라 false.
+    func isOffRoute(katecX: Double, katecY: Double) -> Bool {
+        let snap = snapshot()
+        guard snap.route.points.count >= 2,
+              let katec = snap.lastKatec,
+              let here = snap.currentLatLon else { return false }
+        let dx = katecX - katec.x
+        let dy = katecY - katec.y
+        guard dx * dx + dy * dy < Self.preciseRangeM * Self.preciseRangeM else { return false }
+        // KATEC은 미터 단위 평면 좌표라 현위치로부터의 오프셋을 위경도로 환산한다.
+        let safetyLat = here.lat + dy / 111_320.0
+        let safetyLon = here.lon + dx / (111_320.0 * cos(here.lat * .pi / 180.0))
+        let offset = snap.route.project(lat: safetyLat, lon: safetyLon).offsetM
+        return offset > Self.offRouteThresholdM
+    }
+}
+
 // MARK: - 카카오내비 KNSDK 안전운행 안내
 //
 // 카카오내비 길찾기 SDK(KNSDK-UI, SPM https://github.com/kakaomob/KNSDK-UI.git)의
@@ -83,6 +176,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         lastSectionLimitKmh = nil
         guideSafeties = []
         aroundSafeties = []
+        ActiveRouteSafetyFilter.shared.setHasActiveAlert(false)
     }
 
     private func startSafetyGuide() {
@@ -113,9 +207,12 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         let pos = aLocationGuide.gpsMatched.pos
         let roadType = aLocationGuide.location?.roadType
             ?? aLocationGuide.locationForPrimaryRoute?.roadType
+        // 배경 스레드 음성 필터가 쓰는 현위치 KATEC 기준점을 받는 즉시 맞춘다.
+        ActiveRouteSafetyFilter.shared.updateLastKatec(x: pos.x, y: pos.y)
         Task { @MainActor in
             self.lastKatec = (pos.x, pos.y)
             if let roadType { self.currentRoadType = roadType }
+            self.refreshRoadSnapshot()
         }
     }
 
@@ -157,12 +254,16 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 통화 중에는 내비 음성 안내를 내지 않는다(통화가 끝나면 바로 다시 들린다).
         guard !CallState.isOnCall else { return false }
         // 재생 여부를 먼저 판단한다(단속 스위치 통합·항목별 설정 규칙 그대로).
+        // 배경 스레드에서 불리므로 NSLock 스냅샷(경로선·도로 종별·표시 중 단속)을 읽는다.
+        let roadSnapshot = ActiveRouteSafetyFilter.shared.snapshot()
         let allowed: Bool
         if aVoiceGuide.voiceCode == .alert {
             // 단속 카메라·과속 경고는 '과속 단속 경고'(cameraAlerts)에 통합됐다.
             // 음성 안내 멘트나 상세 항목이 꺼져 있어도, 통합 스위치가 켜져 있으면
             // 단속 음성은 재생하고 꺼져 있으면 재생하지 않는다.
-            allowed = DriveSettings.cameraAlerts
+            // 화면에 띄울 단속 배지(alert)가 없으면 경고음도 울리지 않는다
+            // (빠지는 길·옆길·저속 램프 카메라로 걸러져 배지가 비었는데 소리만 나는 것 방지).
+            allowed = DriveSettings.cameraAlerts && roadSnapshot.hasActiveAlert
         } else if aVoiceGuide.voiceCode == .safety || aVoiceGuide.voiceCode == .alram {
             if let safety = aVoiceGuide.guideObj as? KNSafety {
                 // 화면 단속 배지에서도 뺀 카메라(끼어들기·진로변경 구간단속 등)는 멘트도 내지 않는다.
@@ -171,6 +272,16 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                 // 사고다발·과속방지턱·졸음쉼터 등 주의 지점과 버스전용차로·갓길·지정차로·안전벨트·
                 // 단순 신호위반·어린이보호구역 코드는 조용히 넘긴다(속도단속 외 멘트 최소화).
                 guard Self.isSpeedEnforcementCode(safety.code) else { return false }
+                // 실제 주행 경로선에서 75m 넘게 벗어난 카메라(진출 램프·옆길)는 멘트를 내지 않는다.
+                if Self.isOffRouteSafety(safety) { return false }
+                // 고속도로 본선 주행 중 저속(60km/h 이하) 카메라·어린이보호구역 멘트 차단:
+                // 목적지 없는 안전운행 모드는 진출 램프·하부도로 카메라까지 안내한다.
+                if roadSnapshot.roadIsHighway, let camera = safety as? KNSafety_Camera {
+                    let cameraLimit = Int(camera.speedLimit)
+                    if (cameraLimit > 0 && cameraLimit <= 60) || safety.code == .childrenProtectionZone {
+                        return false
+                    }
+                }
                 if safety is KNSafety_Camera || safety is KNSafety_Section {
                     allowed = DriveSettings.cameraAlerts
                 } else {
@@ -281,6 +392,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         let roadLimit = SpeedLimitService.shared.limitKmh
         let roadIsHighway = (currentRoadType?.rawValue ?? -1) == 0
             || (roadLimit ?? 0) >= CameraAlertDistance.highwaySpeedLimitKmh
+        // 배경 스레드의 음성 필터가 같은 도로 종별을 보도록 스냅샷에 남긴다.
+        ActiveRouteSafetyFilter.shared.updateRoad(isHighway: roadIsHighway, limitKmh: roadLimit)
 
         // 구간 진행 중(KNSafety_Section 또는 구간 코드)이면 구간 상태를 켠다.
         let hasSectionProgress = entries.contains { entry in
@@ -299,6 +412,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             // (KNSafety_Section은 KNSafety_Camera가 아닌 빌드가 있어 KNSafety_Section도 직접 후보에 넣는다)
             guard (safety is KNSafety_Camera) || isSectionInstance,
                   Self.isDrivingCameraCode(safety.code) else { return nil }
+            // 실제 주행 경로선에서 75m 넘게 벗어난 카메라(진출 램프·옆길)는 뺀다.
+            // 구간단속(시점·종점·구간)은 대표 좌표가 달라 isOffRouteSafety가 제외한다.
+            if Self.isOffRouteSafety(safety) { return nil }
             // 지나간 카메라는 띄우지 않는다. 다만 구간 진행 객체(KNSafety_Section)는 초입 카메라를 지난 뒤
             // 들어오는 안내라 passed 여부와 상관없이 통과시킨다.
             if !isSectionInstance && safety.passed { return nil }
@@ -317,10 +433,12 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
             // 옆 도로 저속 이면도로 카메라 오인식 방지:
             // 고속도로·자동차전용도로(또는 본선 제한속도 70km/h 이상)인데 주변 목록에만 있고
-            // 제한속도가 50km/h 이하(어린이보호구역 코드 포함)면 본선 카메라가 아니라고 보고 뺀다.
+            // 제한속도가 60km/h 이하(진출 램프 포함, 어린이보호구역 코드 포함)면 본선 카메라가 아니라고 보고 뺀다.
+            // 제한속도를 모르는(0/nil) 카메라는 거르지 않는다(nil을 0으로 치환하면 <=60에 걸려 버린다).
             if entry.inAround && !entry.inGuide {
                 let mainRoad = roadIsHighway || (roadLimit ?? 0) >= 70
-                let slowSide = (limit ?? 0) <= 50 || safety.code == .childrenProtectionZone
+                let slowSide = (limit.map { $0 <= 60 } ?? false)
+                    || safety.code == .childrenProtectionZone
                 if mainRoad && slowSide { return nil }
             }
 
@@ -362,6 +480,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             }
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
+            ActiveRouteSafetyFilter.shared.setHasActiveAlert(false)
             logDiag("카카오 단속 없음: 경로상 \(guideSafeties.count)개·주변 \(aroundSafeties.count)개, 후보 경로 \(guideCandidates.count)·주변 \(aroundCandidates.count)개, 현위치 \(lastKatec == nil ? "없음" : "있음")")
             return
         }
@@ -385,8 +504,27 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             sectionRemainM: picked.sectionRemain,
             isBackward: isBackward
         )
+        ActiveRouteSafetyFilter.shared.setHasActiveAlert(true)
         // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.
         // (카카오 키가 없어 OSM으로 대체될 때만 AlertSound가 동작한다)
+    }
+
+    /// 현재 도로 종별·제한속도를 단속 필터 스냅샷에 반영한다.
+    private func refreshRoadSnapshot() {
+        let roadLimit = SpeedLimitService.shared.limitKmh
+        let roadIsHighway = (currentRoadType?.rawValue ?? -1) == 0
+            || (roadLimit ?? 0) >= CameraAlertDistance.highwaySpeedLimitKmh
+        ActiveRouteSafetyFilter.shared.updateRoad(isHighway: roadIsHighway, limitKmh: roadLimit)
+    }
+
+    /// 실제 주행 경로선(routePoints)에서 75m 넘게 벗어난 단속 카메라인지.
+    /// 목적지 없는 안전운행 모드가 진출 램프·옆길 카메라를 본선 단속으로 안내하지 않게 한다.
+    /// 구간단속(시점·종점·구간 객체)은 진행 중 대표 좌표가 실제 위치와 달라 제외한다.
+    nonisolated static func isOffRouteSafety(_ safety: KNSafety) -> Bool {
+        if safety is KNSafety_Section { return false }
+        if isSectionCode(safety.code) { return false }
+        let pos = safety.location.pos
+        return ActiveRouteSafetyFilter.shared.isOffRoute(katecX: pos.x, katecY: pos.y)
     }
 
     /// 같은 진단이 반복되면 30초에 한 번만 남긴다.

@@ -411,7 +411,14 @@ final class RouteGuideService: ObservableObject {
     /// PiP 타이머처럼 대시보드 뷰 밖에서도 경로 안내(TBT·도착 정보)를 읽을 수 있게 공유한다.
     static let shared = RouteGuideService()
 
-    @Published var guide: RouteGuide?
+    @Published var guide: RouteGuide? {
+        // 목적지 없는 안전운행 모드의 단속 안내(KakaoSafetyService)가 실제 경로선 밖의
+        // 진출 램프·옆길 카메라를 거를 수 있게, 안내 경로가 설정·갱신·해제(nil)될 때마다
+        // 같은 경로선(routePoints)을 스레드 안전 스냅샷에 동기화한다.
+        didSet {
+            ActiveRouteSafetyFilter.shared.setRoute(guide?.routePoints ?? [])
+        }
+    }
     var onLog: ((String) -> Void)? {
         didSet { restService.onLog = onLog }
     }
