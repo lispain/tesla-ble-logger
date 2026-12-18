@@ -347,7 +347,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         if let here = ActiveRouteSafetyFilter.shared.snapshot().currentLatLon {
             return sdk.convertWGS84ToKATEC(withLongitude: here.lon, latitude: here.lat)
         }
-        let recent = sdk.sharedGpsManager.recentGpsData
+        let recent = sdk.sharedGpsManager().recentGpsData
         if recent.valid {
             return IntPoint(x: Int32(recent.pos.x.rounded()), y: Int32(recent.pos.y.rounded()))
         }
