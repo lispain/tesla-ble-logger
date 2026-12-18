@@ -57,13 +57,66 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(value, forKey: key)
     }
 
-    // 진행 중 경로 상태. 경유지 1km 전 자동 전환에 쓴다.
+    // 진행 중 경로 상태. 경유지 2km 전 자동 전환에 쓴다.
+    // 앱이 재시작돼도 자동 전환이 이어지도록 UserDefaults에 저장한다.
+    // (기존에는 메모리 값이라 앱을 다시 열면 경로가 사라져 자동 전환이 안 됐다.)
+    static let autoSwitchMeters: Double = 2000
     private var routeStops: [StopDraft] = []
     private var routeIndex = 0
     private var routePurpose: TripPurpose = .business
     private var routeAutoSwitch = true
     private var routeGroupId = UUID()
+    /// 현재 정차지 전송이 성공했는지. 실패하면 자동 재시도하고,
+    /// 성공 전에는 다음 목적지로 넘어가지 않는다.
+    private var routeCurrentSent = false
+    private var lastRouteSendAttemptAt: Date?
+    private var lastAutoSwitchDiagLogAt: Date?
     var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
+
+    private struct PersistedRoute: Codable {
+        var stops: [StopDraft]
+        var index: Int
+        var purpose: TripPurpose
+        var autoSwitch: Bool
+        var groupId: UUID
+        var currentSent: Bool
+        var savedAt: Date
+    }
+    private static let routeStateKey = "activeRouteState"
+
+    private func saveRouteState() {
+        guard !routeStops.isEmpty else {
+            UserDefaults.standard.removeObject(forKey: Self.routeStateKey)
+            return
+        }
+        let state = PersistedRoute(stops: routeStops, index: routeIndex,
+                                   purpose: routePurpose, autoSwitch: routeAutoSwitch,
+                                   groupId: routeGroupId, currentSent: routeCurrentSent,
+                                   savedAt: Date())
+        if let data = try? JSONEncoder().encode(state) {
+            UserDefaults.standard.set(data, forKey: Self.routeStateKey)
+        }
+    }
+
+    private func restoreRouteState() {
+        guard let data = UserDefaults.standard.data(forKey: Self.routeStateKey),
+              let state = try? JSONDecoder().decode(PersistedRoute.self, from: data),
+              !state.stops.isEmpty, state.index < state.stops.count,
+              Date().timeIntervalSince(state.savedAt) < 24 * 3600 else { return }
+        routeStops = state.stops
+        routeIndex = state.index
+        routePurpose = state.purpose
+        routeAutoSwitch = state.autoSwitch
+        routeGroupId = state.groupId
+        routeCurrentSent = state.currentSent
+        updateActiveRouteText()
+        startLocationForDestination()
+        startLiveTicker()
+        appendLog("진단: 저장된 경유 경로 복원 · \(routeIndex + 1)/\(routeStops.count) · 자동전환=\(routeAutoSwitch) · 현재전송됨=\(routeCurrentSent)")
+        if let location = locationManager.lastLocation {
+            checkAutoSwitch(location: location, source: "복원")
+        }
+    }
 
     /// 이름·주소가 모두 비었거나 좌표가 0,0인 목적지는 보내지 않는다.
     /// 그대로 보내면 차가 주소를 다시 검색해 A·B·C·D 후보 목록을 띄운다.
@@ -171,6 +224,11 @@ final class AppModel: ObservableObject {
             }
             self.isRecordingTrip = self.recorder.isRecording
             self.refreshActiveTrip()
+            // 폰 위치 콜백이 백그라운드에서 멈춰도 BLE 샘플 위치로 자동 전환을 판정한다.
+            if let lat = sample.latitude, let lon = sample.longitude {
+                self.checkAutoSwitch(
+                    location: CLLocation(latitude: lat, longitude: lon), source: "BLE샘플")
+            }
             // PiP 왼쪽 기어 배지·하단 정보 바(배터리/이번 구간)에 쓸 공유 상태.
             DriveLiveState.shared.updateGear(sample.gear)
             DriveLiveState.shared.updateBattery(sample.batteryPercent)
@@ -235,12 +293,13 @@ final class AppModel: ObservableObject {
                         speedKmh: DriveLiveState.shared.displaySpeedKmh,
                         roadLimitKmh: SpeedLimitService.shared.limitKmh)
                 }
-                self.checkAutoSwitch(location: location)
+                self.checkAutoSwitch(location: location, source: "폰GPS")
             }
         }
         vehicleName = UserDefaults.standard.string(forKey: "vehicleName") ?? vehicleName
         batteryCapacityText = UserDefaults.standard.string(forKey: "batteryCapacity") ?? ""
         recorder.vehicleName = vehicleName
+        restoreRouteState()
         // 기록 자동 시작은 autoStartLogging()이 맡는다(설정 토글·방금 중지한 경우를 반영).
     }
 
@@ -319,6 +378,7 @@ final class AppModel: ObservableObject {
         // 기록을 멈췄으면 자동 PiP도 내린다.
         PiPManager.shared.updateDriving(false)
         isLogging = false
+        if hasActiveRoute || (!routeStops.isEmpty && !routeCurrentSent) { startLiveTicker() }
         UserDefaults.standard.set(false, forKey: "wasLogging")
         autoStartSuppressedUntil = Date().addingTimeInterval(Self.autoStartSuppression)
     }
@@ -330,7 +390,15 @@ final class AppModel: ObservableObject {
         liveTickerTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard let self, self.isLogging else { continue }
+                guard let self, self.isLogging || self.hasActiveRoute
+                        || (!self.routeStops.isEmpty && !self.routeCurrentSent) else { continue }
+                // 위치 콜백이 끊겨도 1초마다 마지막 폰 위치로 자동 전환을 다시 판정한다.
+                if let location = self.lastPhoneLocation,
+                   Date().timeIntervalSince(location.timestamp) < 30 {
+                    self.checkAutoSwitch(location: location, source: "타이머")
+                }
+                self.retryUnsentRouteStopIfNeeded()
+                guard self.isLogging else { continue }
                 self.isRecordingTrip = self.recorder.isRecording
                 self.refreshActiveTrip()
                 if self.isRecordingTrip {
@@ -425,7 +493,7 @@ final class AppModel: ObservableObject {
     }
 
     /// 경유지 + 최종 목적지 전송. 첫 정차지를 지금 보내고,
-    /// 나머지는 자동(1km 전) 또는 수동 버튼으로 이어 보낸다.
+    /// 나머지는 자동(2km 전) 또는 수동 버튼으로 이어 보낸다.
     func sendRoute(waypoints: [StopDraft], final: StopDraft,
                    purpose: TripPurpose, autoSwitch: Bool) {
         routeStops = waypoints + [final]
@@ -433,7 +501,12 @@ final class AppModel: ObservableObject {
         routePurpose = purpose
         routeAutoSwitch = autoSwitch
         routeGroupId = UUID()
+        routeCurrentSent = false
+        lastRouteSendAttemptAt = nil
+        saveRouteState()
         startLocationForDestination()
+        startLiveTicker()
+        appendLog("진단: 경유 경로 시작 · 정차지 \(routeStops.count)개 · 자동전환=\(autoSwitch) (2km 전)")
         sendCurrentStop()
     }
 
@@ -442,12 +515,16 @@ final class AppModel: ObservableObject {
         // 엉뚱한 목적지가 나가므로, 보내는 중이면 무시한다.
         guard hasActiveRoute, !isSendingDestination else { return }
         routeIndex += 1
+        routeCurrentSent = false
+        saveRouteState()
         sendCurrentStop()
     }
 
     func cancelRoute() {
         routeStops = []
         routeIndex = 0
+        routeCurrentSent = false
+        saveRouteState()
         activeRouteText = ""
         destinationStatus = "경로를 취소했어요"
     }
@@ -457,21 +534,28 @@ final class AppModel: ObservableObject {
         let stop = routeStops[routeIndex]
         let index = routeIndex
         let total = routeStops.count
-        guard vin.count == 17 else { destinationStatus = "VIN은 17자리여야 합니다"; return }
+        guard vin.count == 17 else {
+            lastRouteSendAttemptAt = Date()
+            destinationStatus = "VIN은 17자리여야 합니다"; return
+        }
         guard isSendable(stop.place) else {
             // 이름·주소·좌표가 빈 목적지를 보내면 차가 주소 검색을 다시 해
             // A·B·C·D 후보 목록을 띄우므로 여기서 막는다.
+            lastRouteSendAttemptAt = Date()
             destinationStatus = "\(stop.place.name) 주소·좌표가 비어 있어 전송하지 않았어요"
             service.onLog?("목적지 전송 건너뜀: 주소·좌표 비어 있음 · \(stop.place.name) · \(stop.place.address)")
             return
         }
         service.saveVIN(vin)
+        lastRouteSendAttemptAt = Date()
         isSendingDestination = true
         destinationStatus = "\(stop.place.name) 전송 중..."
         updateActiveRouteText()
         Task {
             do {
                 try await service.sendDestination(vin: vin, place: stop.place)
+                routeCurrentSent = true
+                saveRouteState()
                 recordSend(stop: stop, index: index, total: total)
                 #if canImport(ActivityKit)
                 LiveActivityManager.shared.start(destination: stop.place.name,
@@ -480,17 +564,23 @@ final class AppModel: ObservableObject {
                 PiPManager.shared.prepareIfEnabled()
                 if index < total - 1 {
                     destinationStatus = routeAutoSwitch
-                        ? "\(stop.place.name) 전송 완료. 1km 전에 다음 목적지를 자동 전송해요"
+                        ? "\(stop.place.name) 전송 완료. 2km 전에 다음 목적지를 자동 전송해요"
                         : "\(stop.place.name) 전송 완료. 다음은 버튼으로 전송하세요"
                 } else {
                     destinationStatus = "\(stop.place.name) 전송 완료"
                     routeStops = []
                     routeIndex = 0
+                    routeCurrentSent = false
+                    saveRouteState()
                     activeRouteText = ""
                 }
             } catch {
-                destinationStatus = "전송 실패: \(error.localizedDescription)"
-                service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription)")
+                // 실패해도 경로를 버리지 않는다. 타이머가 20초 간격으로 현재 정차지를
+                // 다시 보내므로, 자동 전환 전송이 한 번 실패해도 다음 목적지가 나간다.
+                routeCurrentSent = false
+                saveRouteState()
+                destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
+                service.onLog?("목적지 BLE 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
             }
             isSendingDestination = false
             updateActiveRouteText()
@@ -507,21 +597,40 @@ final class AppModel: ObservableObject {
                 latitude: current.place.latitude, longitude: current.place.longitude))
             text += String(format: " · 경유지까지 %.1fkm", meters / 1000)
         }
-        text += routeAutoSwitch ? " · 1km 전 자동 전환" : " · 수동 전환"
+        text += routeAutoSwitch ? " · 2km 전 자동 전환" : " · 수동 전환"
         activeRouteText = text
     }
 
-    /// 폰 위치가 현재 경유지 1km 이내면 다음 목적지를 자동 전송한다.
-    private func checkAutoSwitch(location: CLLocation) {
-        guard hasActiveRoute, routeAutoSwitch, !isSendingDestination else { return }
+    /// 현재 경유지 2km 이내면 다음 목적지를 자동 전송한다.
+    /// 폰 GPS 콜백·BLE 샘플·1초 타이머 세 경로에서 모두 호출돼,
+    /// 어느 한쪽이 멈춰도(BLE 공백, 백그라운드 위치 정지) 판정이 이어진다.
+    private func checkAutoSwitch(location: CLLocation, source: String) {
+        guard hasActiveRoute else { return }
         let current = routeStops[routeIndex]
         let meters = location.distance(from: CLLocation(
             latitude: current.place.latitude, longitude: current.place.longitude))
         updateActiveRouteText()
-        if meters <= 1000 {
-            service.onLog?("경유지 1km 이내 (\(Int(meters))m), 다음 목적지 자동 전송")
+        // 3km 안쪽부터는 판정 상태를 30초 간격으로 남겨, 안 됐을 때 원인을 볼 수 있게 한다.
+        if meters <= 3000,
+           lastAutoSwitchDiagLogAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+            lastAutoSwitchDiagLogAt = Date()
+            appendLog("진단: 경유 자동전환 판정 · 경유지까지 \(Int(meters))m · 출처=\(source) · 자동=\(routeAutoSwitch) · 전송중=\(isSendingDestination) · 현재전송됨=\(routeCurrentSent) · 정확도=\(Int(location.horizontalAccuracy))m")
+        }
+        guard routeAutoSwitch, routeCurrentSent, !isSendingDestination else { return }
+        // 정확도가 너무 낮으면 엉뚱한 위치로 조기 전환할 수 있어 건너뛴다.
+        if location.horizontalAccuracy > 200 { return }
+        if meters <= Self.autoSwitchMeters {
+            service.onLog?("경유지 2km 이내 (\(Int(meters))m · \(source)), 다음 목적지 자동 전송")
             sendNextStop()
         }
+    }
+
+    /// 현재 정차지 전송이 실패한 상태면 20초 간격으로 다시 보낸다.
+    private func retryUnsentRouteStopIfNeeded() {
+        guard !routeStops.isEmpty, !routeCurrentSent, !isSendingDestination else { return }
+        if let last = lastRouteSendAttemptAt, Date().timeIntervalSince(last) < 20 { return }
+        appendLog("진단: 미전송 정차지 재시도 · \(routeIndex + 1)/\(routeStops.count) \(routeStops[routeIndex].place.name)")
+        sendCurrentStop()
     }
 
     private func recordSend(stop: StopDraft, index: Int, total: Int) {

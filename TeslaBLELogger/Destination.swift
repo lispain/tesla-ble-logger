@@ -816,7 +816,7 @@ struct DestinationView: View {
     private var sendSection: some View {
         VStack(spacing: 10) {
             if !waypoints.isEmpty {
-                DriveSegmented(options: [(true, "1km 전 자동 전환"), (false, "수동 전환")],
+                DriveSegmented(options: [(true, "2km 전 자동 전환"), (false, "수동 전환")],
                                tint: DriveTheme.blue,
                                selection: $autoSwitch)
             }
