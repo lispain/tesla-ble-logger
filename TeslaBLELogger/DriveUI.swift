@@ -47,6 +47,16 @@ enum DriveSettingsKey {
     static let autoConnectOnLaunch = "settings.autoConnectOnLaunch"
     /// 다른 앱 위에 속도·단속 아이콘을 PiP로 띄울지. 기본값 true.
     static let pipEnabled = "settings.pipEnabled"
+    /// 주행 화면 스타일. "classic"(원형 게이지, 기본) 또는 "minimal"(미니멀 UI).
+    static let driveUIStyle = "settings.driveUIStyle"
+    /// 임시: 미니멀 UI 단속 아이콘 지름(pt).
+    static let minimalCameraDiameter = "settings.minimalCameraDiameter"
+    /// 임시: 미니멀 UI 단속 아이콘 X 오프셋(pt, 오른쪽 절반 중앙 기준).
+    static let minimalCameraOffsetX = "settings.minimalCameraOffsetX"
+    /// 임시: 미니멀 UI 단속 아이콘 Y 오프셋(pt, 오른쪽 절반 중앙 기준).
+    static let minimalCameraOffsetY = "settings.minimalCameraOffsetY"
+    /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄워 위치·크기를 맞추는 미리보기.
+    static let minimalCameraPreview = "settings.minimalCameraPreview"
 
     /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
     static let highwayCameraAlertDistance = "settings.highwayCameraAlertDistance"
@@ -100,6 +110,11 @@ enum DriveSettings {
     static var pipEnabled: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.pipEnabled) as? Bool ?? true
     }
+    /// 주행 화면 스타일. 기본값은 기존 원형 게이지.
+    static var driveUIStyle: DriveUIStyle {
+        DriveUIStyle(rawValue: UserDefaults.standard.string(forKey: DriveSettingsKey.driveUIStyle) ?? "")
+            ?? .classic
+    }
     /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
     static var highwayCameraAlertDistance: Int {
         UserDefaults.standard.object(forKey: DriveSettingsKey.highwayCameraAlertDistance) as? Int
@@ -136,6 +151,23 @@ enum DriveSettings {
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {
         1 + Double(max(0, overSpeedPercent)) / 100
+    }
+}
+
+// MARK: - 주행 화면 스타일
+
+/// 주행 탭 계기판 스타일. 설정 > 주행 화면 스타일에서 고른다.
+enum DriveUIStyle: String, CaseIterable {
+    /// 기존 원형 속도계(파워·회생 게이지).
+    case classic
+    /// 신규 미니멀(리니어) UI — 가운데 속도, 가로 파워 바, 3칸 정보 카드.
+    case minimal
+
+    var label: String {
+        switch self {
+        case .classic: return "원형 게이지"
+        case .minimal: return "미니멀"
+        }
     }
 }
 

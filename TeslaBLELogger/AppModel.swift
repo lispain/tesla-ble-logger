@@ -15,6 +15,8 @@ final class AppModel: ObservableObject {
     /// '이번 구간'·'주행 시간'이 채워지도록 샘플마다 갱신한다.
     @Published var activeTripDistanceKm: Double = 0
     @Published var activeTripDurationSeconds: Double = 0
+    /// 진행 중인 구간의 실시간 평균 전비(Wh/km). 거리가 짧거나 power가 없으면 nil.
+    @Published var activeTripAverageWhPerKm: Double?
     @Published var lastSample: VehicleSample?
     @Published var legs: [TripLeg] = []
     @Published var pairAsOwner = false
@@ -292,10 +294,12 @@ final class AppModel: ObservableObject {
         guard recorder.isRecording else {
             if activeTripDistanceKm != 0 { activeTripDistanceKm = 0 }
             if activeTripDurationSeconds != 0 { activeTripDurationSeconds = 0 }
+            if activeTripAverageWhPerKm != nil { activeTripAverageWhPerKm = nil }
             return
         }
         activeTripDistanceKm = recorder.currentTripDistanceKm
         activeTripDurationSeconds = recorder.currentTripDurationSeconds
+        activeTripAverageWhPerKm = recorder.currentTripAverageWhPerKm
     }
 
     func searchPlaces(keyword: String) async -> [DestinationPlace] {

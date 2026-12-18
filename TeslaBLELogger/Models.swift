@@ -37,6 +37,14 @@ struct VehicleSample {
     var routeEnergyAtArrival: Double?
     var latitude: Double?
     var longitude: Double?
+    /// TPMS 4바퀴 공기압 (psi). proto는 bar 단위라 ×14.5037738 후 반올림한 정수.
+    var tirePressureFLPsi: Int? = nil
+    var tirePressureFRPsi: Int? = nil
+    var tirePressureRLPsi: Int? = nil
+    var tirePressureRRPsi: Int? = nil
+    /// 실내·실외 온도 (°C). climateState에서 저빈도로 읽는다.
+    var insideTempC: Double? = nil
+    var outsideTempC: Double? = nil
 }
 
 struct TripLeg: Identifiable, Codable {

@@ -415,6 +415,18 @@ struct DashboardView: View {
     @AppStorage("guidanceEndedGroupId") private var guidanceEndedGroupId = ""
     /// 계기판 화면 ↔ 내비 모드. 주행 탭을 열면 마지막에 보던 화면으로 시작한다.
     @AppStorage("naviMode") private var naviMode = false
+    /// 주행 화면 스타일: 원형 게이지(classic) ↔ 미니멀(minimal).
+    @AppStorage(DriveSettingsKey.driveUIStyle) private var driveUIStyleRaw = DriveUIStyle.classic.rawValue
+    /// 임시: 미니멀 UI 단속 아이콘 크기·위치 튜닝 값(설정 화면에서 조절).
+    @AppStorage(DriveSettingsKey.minimalCameraDiameter) private var minimalCameraDiameter = 94.0
+    @AppStorage(DriveSettingsKey.minimalCameraOffsetX) private var minimalCameraOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
+    /// 임시: 단속구간이 아닐 때도 미니멀 UI 단속 아이콘을 띄우는 미리보기 토글.
+    @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
+
+    private var isMinimalStyle: Bool {
+        driveUIStyleRaw == DriveUIStyle.minimal.rawValue
+    }
 
     var body: some View {
         ZStack {
@@ -544,15 +556,19 @@ struct DashboardView: View {
                     // 경로 상세는 아래 [속도계·배터리·하단 카드]를 밀어내지 않고
                     // 그 위로 겹쳐 펼친다. 아래 UI는 제자리에 고정된다.
                     ZStack(alignment: .top) {
-                        VStack(spacing: 10) {
-                            gauge(sample: model.lastSample)
-                            if let sample = model.lastSample {
-                                batteryRow(sample)
-                                tripSummaryCard(sample)
-                            } else {
-                                emptyCard
+                        if isMinimalStyle {
+                            minimalDashboard(sample: model.lastSample)
+                        } else {
+                            VStack(spacing: 10) {
+                                gauge(sample: model.lastSample)
+                                if let sample = model.lastSample {
+                                    batteryRow(sample)
+                                    tripSummaryCard(sample)
+                                } else {
+                                    emptyCard
+                                }
+                                footer
                             }
-                            footer
                         }
                         if routePanelExpanded, let guide = routeGuide.guide {
                             routeDetailPanel(guide, listMaxHeight: routeDetailListHeight(geo.size.height))
@@ -1235,6 +1251,342 @@ struct DashboardView: View {
 
     /// 속도 아래에 붙던 작은 파워 배지는 2026-12-18 요청으로 없앴다.
     /// (속도계 안은 속도·기어만 남기고, 가속·회생 정도는 원형 호로만 보여 준다)
+
+    // MARK: 미니멀 UI (2026-12-18 요청)
+    //
+    // 상단 상태줄·TBT 카드는 기존과 같고, 그 아래를 리니어(미니멀) 레이아웃으로 바꾼다.
+    // 1) 기어(PRND) & 배터리 줄  2) 중앙 속도 — 단속 시 왼쪽 절반 중앙으로 부드럽게 이동하고
+    //    오른쪽 절반 중앙에 단속 아이콘 등장  3) 가로 파워/회생 바  4) TPMS·온도·누적거리
+    //    3칸 카드  5) 이번 구간·주행 시간·평균 전비 3칸 카드.
+    // 카드는 아래 카드와 같은 컨셉(둥근 다크 카드 · CornerRadius 22 · 얇은 테두리 · 세로 구분선).
+
+    private let minimalCardRadius: CGFloat = 22
+
+    private func minimalDashboard(sample: VehicleSample?) -> some View {
+        VStack(spacing: 12) {
+            if let sample {
+                minimalGearBatteryRow(sample)
+                minimalSpeedArea(sample)
+                minimalPowerBar(sample)
+                minimalInfoCard(sample)
+                minimalTripSummaryCard(sample)
+                footer
+            } else {
+                emptyCard
+                footer
+            }
+        }
+    }
+
+    /// 미니멀 UI에서 지금 띄울 단속 아이콘. 평소에는 activeCamera, 미리보기 토글이 켜져
+    /// 있고 실제 단속이 없으면 표지판 하나를 샘플로 띄워 위치·크기를 맞춘다.
+    private var minimalCameraAlert: CameraAlert? {
+        if let camera = activeCamera { return camera }
+        guard isMinimalStyle, minimalCameraPreview else { return nil }
+        return CameraAlert(distanceM: 320, limitKmh: 60, name: "단속 미리보기", isOverSpeed: false)
+    }
+
+    private func minimalGearBatteryRow(_ sample: VehicleSample) -> some View {
+        let percent = sample.batteryPercent ?? 0
+        let low = percent <= 20
+        let batteryColor = low ? DriveTheme.orange : DriveTheme.green
+        return HStack(alignment: .center, spacing: 10) {
+            HStack(spacing: 16) {
+                ForEach(["P", "R", "N", "D"], id: \.self) { gear in
+                    Text(gear)
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundStyle(gearLabel(sample) == gear ? DriveTheme.green : Color.white.opacity(0.28))
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) {
+                minimalBatteryGlyph(percent: percent, color: batteryColor)
+                Text(minimalBatteryText(sample))
+                    .font(.system(size: 21, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Color.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
+    }
+
+    private func minimalBatteryGlyph(percent: Int, color: Color) -> some View {
+        let clamped = min(max(percent, 0), 100)
+        return HStack(spacing: 2) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .stroke(Color.white.opacity(0.6), lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(color)
+                    .frame(width: max(2, 30.0 * CGFloat(clamped) / 100.0), height: 13)
+                    .offset(x: 3.5)
+            }
+            .frame(width: 38, height: 19)
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(Color.white.opacity(0.6))
+                .frame(width: 2.5, height: 8)
+        }
+    }
+
+    private func minimalBatteryText(_ sample: VehicleSample) -> String {
+        var parts: [String] = [sample.batteryPercent.map { "\($0)%" } ?? "-"]
+        if let range = sample.rangeKm {
+            parts.append(String(format: "%.0f km", range))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 중앙 속도 + 단속 아이콘. 단속구간 진입(또는 미리보기 켜기) 시 스프링 애니메이션으로
+    /// 속도가 왼쪽 절반 중앙, 단속 아이콘이 오른쪽 절반 중앙으로 부드럽게 자리 잡는다.
+    private func minimalSpeedArea(_ sample: VehicleSample) -> some View {
+        let camera = minimalCameraAlert
+        let showCamera = camera != nil
+        let over = isOverLimit(sample)
+        let speed = displayedSpeed(sample)
+        let tuneX = CGFloat(minimalCameraOffsetX)
+        let tuneY = CGFloat(minimalCameraOffsetY)
+        let diameter = CGFloat(minimalCameraDiameter)
+        return GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                VStack(spacing: 0) {
+                    Text("\(Int(speed))")
+                        .font(.system(size: 112, weight: .heavy))
+                        .foregroundStyle(over ? DriveTheme.red : Color.white)
+                        .monospacedDigit()
+                        .minimumScaleFactor(0.45)
+                        .lineLimit(1)
+                    Text("km/h")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                }
+                .frame(width: 190)
+                .position(x: showCamera ? w * 0.25 : w * 0.5, y: h / 2)
+
+                if let camera {
+                    CameraAlertIcon(
+                        limitKmh: camera.limitKmh ?? limitSignKmh,
+                        distanceM: camera.isSection
+                            ? Double(camera.sectionRemainM ?? Int(camera.distanceM))
+                            : camera.distanceM,
+                        isSection: camera.isSection,
+                        isBackward: camera.isBackward,
+                        sectionAvgSpeedKmh: camera.sectionAvgSpeedKmh,
+                        diameter: diameter)
+                        .position(x: w * 0.75 + tuneX, y: h / 2 + tuneY)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
+            }
+            .frame(width: w, height: h)
+            .animation(.spring(response: 0.45, dampingFraction: 0.86), value: showCamera)
+        }
+        .frame(height: 168)
+    }
+
+    /// 가운데 0kW 기준으로 왼쪽은 회생(초록), 오른쪽은 가속(파랑, 과속·단속 경고 시 빨강)으로 차오르는 가로 바.
+    private func minimalPowerBar(_ sample: VehicleSample) -> some View {
+        let speed = displayedSpeed(sample)
+        let over = sample.map(isOverLimit) ?? false
+        let power = sample.powerKw
+        let driveFraction: Double
+        let regenFraction: Double
+        if let power {
+            driveFraction = power > 0 ? min(Double(power) / 200.0, 1) : 0
+            regenFraction = power < 0 ? min(Double(-power) / 80.0, 1) : 0
+        } else {
+            driveFraction = min(max(speed / 200.0, 0), 1)
+            regenFraction = 0
+        }
+        let driveColor = over ? DriveTheme.red : DriveTheme.blue
+        return VStack(spacing: 6) {
+            GeometryReader { geo in
+                let w = geo.size.width
+                let half = w / 2
+                ZStack {
+                    Capsule()
+                        .fill(Color.white.opacity(0.14))
+                        .frame(width: w, height: 5)
+                    HStack(spacing: 0) {
+                        ZStack(alignment: .trailing) {
+                            Color.clear
+                            Capsule()
+                                .fill(DriveTheme.green)
+                                .frame(width: max(0, half * CGFloat(regenFraction)), height: 6)
+                        }
+                        ZStack(alignment: .leading) {
+                            Color.clear
+                            Capsule()
+                                .fill(driveColor)
+                                .frame(width: max(0, half * CGFloat(driveFraction)), height: 6)
+                        }
+                    }
+                    .frame(width: w, height: 6)
+                    .animation(.easeOut(duration: 0.28), value: regenFraction)
+                    .animation(.easeOut(duration: 0.28), value: driveFraction)
+                    RoundedRectangle(cornerRadius: 1.2, style: .continuous)
+                        .fill(Color.white)
+                        .frame(width: 2.5, height: 16)
+                }
+                .frame(width: w, height: geo.size.height)
+            }
+            .frame(height: 18)
+            HStack {
+                Text("회생")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(DriveTheme.green)
+                Spacer(minLength: 0)
+                Text("가속")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(driveColor)
+            }
+        }
+    }
+
+    /// 미니멀 UI 공통 카드 배경: 둥근 다크 카드(CornerRadius 22) + 얇은 테두리.
+    private func minimalCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity)
+            .background(DriveTheme.card)
+            .clipShape(RoundedRectangle(cornerRadius: minimalCardRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: minimalCardRadius, style: .continuous)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 1)
+            )
+    }
+
+    private func minimalCardDivider(_ height: CGFloat) -> some View {
+        Rectangle()
+            .fill(DriveTheme.stroke)
+            .frame(width: 1, height: height)
+    }
+
+    /// 3칸 정보 카드: 왼쪽 TPMS 4바퀴(psi, 명칭 없이) · 가운데 실외/실내 온도 · 오른쪽 누적거리(정수 km).
+    private func minimalInfoCard(_ sample: VehicleSample) -> some View {
+        minimalCard {
+            HStack(spacing: 0) {
+                minimalTireCell(sample)
+                    .frame(maxWidth: .infinity)
+                minimalCardDivider(46)
+                minimalTemperatureCell(sample)
+                    .frame(maxWidth: .infinity)
+                minimalCardDivider(46)
+                minimalOdometerCell(sample)
+                    .frame(maxWidth: .infinity)
+            }
+            .padding(.vertical, 14)
+        }
+    }
+
+    /// 앞좌/앞우 · 뒤좌/뒤우 2×2 공기압(psi) + 작은 psi 단위. 값이 없으면 "-".
+    private func minimalTireCell(_ sample: VehicleSample) -> some View {
+        let valueFont = Font.system(size: 20, weight: .semibold).monospacedDigit()
+        return VStack(spacing: 5) {
+            HStack(spacing: 16) {
+                Text(sample.tirePressureFLPsi.map { "\($0)" } ?? "-")
+                Text(sample.tirePressureFRPsi.map { "\($0)" } ?? "-")
+            }
+            .font(valueFont)
+            HStack(spacing: 16) {
+                Text(sample.tirePressureRLPsi.map { "\($0)" } ?? "-")
+                Text(sample.tirePressureRRPsi.map { "\($0)" } ?? "-")
+            }
+            .font(valueFont)
+            Text("psi")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(DriveTheme.textSecondary)
+        }
+        .foregroundStyle(DriveTheme.textPrimary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("공기압 앞좌 \(sample.tirePressureFLPsi.map { "\($0)" } ?? "-") 앞우 \(sample.tirePressureFRPsi.map { "\($0)" } ?? "-") 뒤좌 \(sample.tirePressureRLPsi.map { "\($0)" } ?? "-") 뒤우 \(sample.tirePressureRRPsi.map { "\($0)" } ?? "-") psi")
+    }
+
+    private func minimalTemperatureCell(_ sample: VehicleSample) -> some View {
+        VStack(spacing: 6) {
+            minimalTemperatureLine(label: "실외", value: sample.outsideTempC)
+            minimalTemperatureLine(label: "실내", value: sample.insideTempC)
+        }
+    }
+
+    private func minimalTemperatureLine(label: String, value: Double?) -> some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DriveTheme.textSecondary)
+            Text(value.map { String(format: "%.0f°C", $0) } ?? "-")
+                .font(.system(size: 19, weight: .semibold).monospacedDigit())
+                .foregroundStyle(DriveTheme.textPrimary)
+        }
+    }
+
+    private func minimalOdometerCell(_ sample: VehicleSample) -> some View {
+        VStack(spacing: 6) {
+            Text("누적거리")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DriveTheme.textSecondary)
+            Text(minimalOdometerText(sample))
+                .font(.system(size: 19, weight: .bold).monospacedDigit())
+                .foregroundStyle(DriveTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    /// 누적거리: 소수점 없이 정수 km (예: 167,070 km).
+    private func minimalOdometerText(_ sample: VehicleSample) -> String {
+        guard let km = sample.odometerKm else { return "-" }
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumFractionDigits = 0
+        formatter.maximumFractionDigits = 0
+        formatter.locale = Locale(identifier: "ko_KR")
+        let number = formatter.string(from: NSNumber(value: km.rounded())) ?? String(format: "%.0f", km)
+        return "\(number) km"
+    }
+
+    /// 하단 3칸 카드: 이번 구간 · 주행 시간 · 평균 전비(이번 주행 실시간 Wh/km).
+    private func minimalTripSummaryCard(_ sample: VehicleSample) -> some View {
+        minimalCard {
+            HStack(spacing: 0) {
+                minimalSummaryItem(value: lastTripDistance, label: "이번 구간")
+                minimalCardDivider(42)
+                minimalSummaryItem(value: lastTripDuration, label: "주행 시간")
+                minimalCardDivider(42)
+                minimalSummaryItem(value: averageConsumptionText, label: "평균 전비")
+            }
+            .padding(.vertical, 16)
+        }
+    }
+
+    private func minimalSummaryItem(value: String, label: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(.system(size: 20, weight: .bold).monospacedDigit())
+                .foregroundStyle(DriveTheme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+            Text(label)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(DriveTheme.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 이번 주행 평균 전비(Wh/km). 주행 중에는 TripRecorder가 실시간 적분한 값,
+    /// 거리가 0.05km 미만이거나 power 데이터가 없으면 "- Wh/km".
+    /// 주행이 끝난 뒤에는 마지막 구간에 배터리 용량 기반 에너지 추정값이 있으면 그 값으로 보여 준다.
+    private var averageConsumptionText: String {
+        if model.isRecordingTrip, let wh = model.activeTripAverageWhPerKm {
+            return String(format: "%.0f Wh/km", wh)
+        }
+        if !model.isRecordingTrip, let leg = lastLeg, let kwh = leg.energyKwh, leg.distanceKm >= 0.05 {
+            return String(format: "%.0f Wh/km", kwh * 1000 / leg.distanceKm)
+        }
+        return "- Wh/km"
+    }
 
     // MARK: 배터리 · 주행가능
 

@@ -17,6 +17,10 @@ final class TripRecorder {
     private var parkedSince: Date?
     private var lastSample: VehicleSample?
     private var gpsDistanceKm: Double = 0
+    /// 이번 구간에서 실시간 적분한 에너지(Wh). powerKw(kW) × dt를 Wh로 바꿔 누적한다.
+    private var energyWh: Double = 0
+    /// 이번 구간에서 powerKw 샘플을 한 번이라도 받았는지. 없으면 평균 전비를 계산하지 않는다.
+    private var hasPowerData = false
     private var lastLocation: CLLocation?
     private var rapidAccel = 0
     private var rapidDecel = 0
@@ -152,6 +156,16 @@ final class TripRecorder {
         return max(0, (lastSample?.date ?? start.date).timeIntervalSince(start.date))
     }
 
+    /// 진행 중인 구간의 실시간 평균 전비(Wh/km).
+    /// 거리가 0.05km 미만이거나 power 데이터를 아직 받지 못했으면 nil(화면은 "- Wh/km").
+    /// 양방향 적분(회생 제동은 빼기)이라 내리막에서 회생이 크면 0 밑으로 내려가지 않게 0으로 막는다.
+    var currentTripAverageWhPerKm: Double? {
+        guard isRecording, hasPowerData else { return nil }
+        let km = currentTripDistanceKm
+        guard km >= 0.05 else { return nil }
+        return max(0, energyWh / km)
+    }
+
     func deleteLegs(at offsets: IndexSet, sortedDescending: [TripLeg]) {
         let ids = Set(offsets.map { sortedDescending[$0].id })
         legs.removeAll { ids.contains($0.id) }
@@ -164,6 +178,8 @@ final class TripRecorder {
         isRecording = true
         parkedSince = nil
         gpsDistanceKm = 0
+        energyWh = 0
+        hasPowerData = false
         rapidAccel = 0
         rapidDecel = 0
         speeding = 0
@@ -189,6 +205,20 @@ final class TripRecorder {
                 }
             }
             lastLocation = location
+        }
+
+        // 평균 전비용 에너지 적분: 예전 샘플과의 시간 간격 동안 powerKw(kW)를 그대로 적분한다.
+        // 1kW·1s = 1kJ = 1/3.6 Wh. 주행 중 샘플이 0.2초 간격이므로 충분히 촘촘하다.
+        if let power = sample.powerKw {
+            hasPowerData = true
+            if let previous = lastSample {
+                let dt = sample.date.timeIntervalSince(previous.date)
+                if dt > 0.02, dt < 10 {
+                    // 구간 시작과 끝 파워의 평균(사다리꼴 적분). 1kW·1s = 1/3.6 Wh.
+                    let prevPower = previous.powerKw ?? power
+                    energyWh += Double(prevPower + power) / 2 * dt / 3.6
+                }
+            }
         }
 
         guard let speed = sample.speedKmh else { return }

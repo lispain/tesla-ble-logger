@@ -48,6 +48,13 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
+    /// 주행 화면 스타일(원형 게이지 ↔ 미니멀).
+    @AppStorage(DriveSettingsKey.driveUIStyle) private var driveUIStyleRaw = DriveUIStyle.classic.rawValue
+    /// 임시: 미니멀 UI 단속 아이콘 크기·위치 튜닝.
+    @AppStorage(DriveSettingsKey.minimalCameraDiameter) private var minimalCameraDiameter = 94.0
+    @AppStorage(DriveSettingsKey.minimalCameraOffsetX) private var minimalCameraOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraOffsetY) private var minimalCameraOffsetY = 0.0
+    @AppStorage(DriveSettingsKey.minimalCameraPreview) private var minimalCameraPreview = false
     @ObservedObject private var pip = PiPManager.shared
     #if canImport(ActivityKit)
     @ObservedObject private var liveActivity = LiveActivityManager.shared
@@ -66,6 +73,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     DriveScreenHeader(title: "설정", subtitle: "연결과 안내 방식을 정해요")
                     vehicleSection
+                    driveStyleSection
                     navigationSection
                     restChargerSection
                     floatingSection
@@ -167,6 +175,74 @@ struct SettingsView: View {
                 .foregroundStyle(DriveTheme.textTertiary)
         }
         .padding(.top, 4)
+    }
+
+    // MARK: 주행 화면 스타일 (원형 게이지 ↔ 미니멀 UI)
+
+    private var driveStyleSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            DriveSectionTitle(text: "주행 화면 스타일")
+            DriveCard(spacing: 12) {
+                DriveSegmented(
+                    options: [
+                        (value: DriveUIStyle.classic.rawValue, label: DriveUIStyle.classic.label),
+                        (value: DriveUIStyle.minimal.rawValue, label: DriveUIStyle.minimal.label)
+                    ],
+                    selection: $driveUIStyleRaw)
+                Text(driveUIStyleRaw == DriveUIStyle.minimal.rawValue
+                     ? "미니멀 UI: 가운데 속도 · 가로 파워/회생 바 · TPMS·온도·누적거리 · 이번 구간·주행 시간·평균 전비"
+                     : "원형 게이지: 원형 속도계(파워·회생 호) · 배터리·주행가능 · 이번 구간·주행 시간·누적거리")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+            }
+            if driveUIStyleRaw == DriveUIStyle.minimal.rawValue {
+                minimalCameraTuningCard
+            }
+        }
+    }
+
+    /// 임시 튜닝 카드: 미니멀 UI 단속 아이콘의 지름·X·Y 오프셋을 슬라이더로 맞추고
+    /// 단속 미리보기 토글로 실제 단속이 없을 때도 위치를 확인할 수 있게 한다.
+    private var minimalCameraTuningCard: some View {
+        DriveCard(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("임시: 미니멀 UI 단속 아이콘 튜닝")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Text("단속 아이콘 크기(지름)와 위치(오른쪽 절반 중앙 기준 X·Y 오프셋)를 맞춰요. 주행 화면에 바로 반영됩니다.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+            }
+            DriveToggleRow(title: "단속 미리보기",
+                           subtitle: "단속구간이 아닐 때도 아이콘과 왼쪽 절반 이동을 미리 보여 줘요",
+                           isOn: $minimalCameraPreview)
+            DriveHairline()
+            minimalTuningSlider(title: "크기 (지름)", value: $minimalCameraDiameter, range: 40...180)
+            minimalTuningSlider(title: "X 오프셋 (오른쪽 +)", value: $minimalCameraOffsetX, range: -160...160)
+            minimalTuningSlider(title: "Y 오프셋 (아래 +)", value: $minimalCameraOffsetY, range: -100...100)
+            DriveTextButton(title: "기본값으로 되돌리기", tint: DriveTheme.orange) {
+                minimalCameraDiameter = 94
+                minimalCameraOffsetX = 0
+                minimalCameraOffsetY = 0
+            }
+        }
+    }
+
+    private func minimalTuningSlider(title: String, value: Binding<Double>,
+                                     range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                Text(String(format: "%.0f pt", value.wrappedValue))
+                    .font(.system(size: 14, weight: .bold).monospacedDigit())
+                    .foregroundStyle(DriveTheme.blue)
+            }
+            Slider(value: value, in: range, step: 1)
+                .tint(DriveTheme.blue)
+        }
     }
 
     // MARK: 네비 · 단속 안내

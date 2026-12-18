@@ -124,6 +124,8 @@ final class TeslaBLEService {
         connection = nil
         isDrivingPoll = false
         hasCachedChargeState = false
+        hasCachedClimateState = false
+        hasCachedTirePressure = false
         status = .idle
     }
 
@@ -198,7 +200,11 @@ final class TeslaBLEService {
                 // 새 세션은 전체 카테고리를 한 번씩 읽으며 시작한다(캐시 초기화).
                 isDrivingPoll = false
                 hasCachedChargeState = false
+                hasCachedClimateState = false
+                hasCachedTirePressure = false
                 lastChargeFetchAt = .distantPast
+                lastClimateFetchAt = .distantPast
+                lastTirePressureFetchAt = .distantPast
                 lastLocationFetchAt = .distantPast
 
                 var failures = 0
@@ -247,6 +253,8 @@ final class TeslaBLEService {
                 connection = nil
                 isDrivingPoll = false
                 hasCachedChargeState = false
+                hasCachedClimateState = false
+                hasCachedTirePressure = false
                 if shouldStayConnected && !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: Self.reconnectDelayNanoseconds)
                 }
@@ -259,6 +267,8 @@ final class TeslaBLEService {
         connection = nil
         isDrivingPoll = false
         hasCachedChargeState = false
+        hasCachedClimateState = false
+        hasCachedTirePressure = false
     }
 
     /// 목적지 전송은 실차 검증된 field 90 `location:위도|경도|encodeURIComponent(이름)`
@@ -331,6 +341,16 @@ final class TeslaBLEService {
     private var lastLocationFetchAt: Date = .distantPast
     /// 주행 중 충전·위치를 새로 읽는 간격(초).
     private let slowCategoryInterval: TimeInterval = 15
+    /// 실내외 온도(climateState)·TPMS(tirePressureState)는 0.2초 주행 폴링을 해치지 않도록
+    /// 25초 간격의 저빈도로만 읽고, 그 사이 턴에서는 마지막 값을 캐시로 합쳐 쓴다.
+    /// 연결 직후 첫 턴에는 바로 읽는다. 두 요청이 같은 턴에 몰리지 않게 한 턴에 하나만 읽는다.
+    private var cachedClimateState = CarServer_ClimateState()
+    private var hasCachedClimateState = false
+    private var lastClimateFetchAt: Date = .distantPast
+    private var cachedTirePressureState = CarServer_TirePressureState()
+    private var hasCachedTirePressure = false
+    private var lastTirePressureFetchAt: Date = .distantPast
+    private let slowExtraCategoryInterval: TimeInterval = 25
 
     private func fetchDataWithFallbacks(_ vehicle: TeslaVehicle, attempt: Int) async throws -> CarServer_VehicleData {
         vehicle.flags = TeslaVehicle.defaultFlags
@@ -348,6 +368,15 @@ final class TeslaBLEService {
             || now.timeIntervalSince(lastChargeFetchAt) >= slowCategoryInterval
         let refreshLocation = !isDrivingPoll
             || now.timeIntervalSince(lastLocationFetchAt) >= slowCategoryInterval
+        // 온도·TPMS는 25초 간격 저빈도. 마지막 시도 시각 기준이라 실패해도 매 턴 되풀이하지 않는다.
+        // 둘 다 시점이 되면 한 턴에는 climate만 읽고 다음 턴에 tirePressure를 읽어,
+        // 0.2초 주행 폴링 턴에 요청이겹치지 않게 한다. 연결 직후(.distantPast)는 바로 읽는다.
+        let climateDue = lastClimateFetchAt == .distantPast
+            || now.timeIntervalSince(lastClimateFetchAt) >= slowExtraCategoryInterval
+        let tireDue = lastTirePressureFetchAt == .distantPast
+            || now.timeIntervalSince(lastTirePressureFetchAt) >= slowExtraCategoryInterval
+        let refreshClimate = climateDue
+        let refreshTirePressure = tireDue && !climateDue
 
         // 주행(속도·기어·누적거리)을 먼저 읽어 주행 기록이 끊기지 않게 한다.
         do {
@@ -392,6 +421,52 @@ final class TeslaBLEService {
                 log("데이터 요청 실패: 위치만, \(error.localizedDescription)")
             }
         }
+        // 실내외 온도(저빈도 25초) — 실패해도 나머지 값을 살린다.
+        if refreshClimate {
+            lastClimateFetchAt = now
+            do {
+                let data = try await Self.vehicleData(vehicle, charge: false, drive: false, location: false, climate: true)
+                if data.hasClimateState {
+                    merged.climateState = data.climateState
+                    cachedClimateState = data.climateState
+                    hasCachedClimateState = true
+                } else if hasCachedClimateState {
+                    merged.climateState = cachedClimateState
+                }
+                succeeded.append("온도")
+            } catch {
+                if hasCachedClimateState { merged.climateState = cachedClimateState }
+                failed.append("온도")
+                lastError = error
+                log("데이터 요청 실패: 온도만, \(error.localizedDescription)")
+            }
+        } else if hasCachedClimateState {
+            merged.climateState = cachedClimateState
+            succeeded.append("온도(유지)")
+        }
+        // TPMS 4바퀴(저빈도 25초) — 실패해도 나머지 값을 살린다.
+        if refreshTirePressure {
+            lastTirePressureFetchAt = now
+            do {
+                let data = try await Self.vehicleData(vehicle, charge: false, drive: false, location: false, tirePressure: true)
+                if data.hasTirePressureState {
+                    merged.tirePressureState = data.tirePressureState
+                    cachedTirePressureState = data.tirePressureState
+                    hasCachedTirePressure = true
+                } else if hasCachedTirePressure {
+                    merged.tirePressureState = cachedTirePressureState
+                }
+                succeeded.append("TPMS")
+            } catch {
+                if hasCachedTirePressure { merged.tirePressureState = cachedTirePressureState }
+                failed.append("TPMS")
+                lastError = error
+                log("데이터 요청 실패: TPMS만, \(error.localizedDescription)")
+            }
+        } else if hasCachedTirePressure {
+            merged.tirePressureState = cachedTirePressureState
+            succeeded.append("TPMS(유지)")
+        }
 
         guard !succeeded.isEmpty else {
             throw lastError ?? NSError(domain: "TeslaBLELogger", code: 2,
@@ -407,6 +482,8 @@ final class TeslaBLEService {
             + " 배터리=\(sample.batteryPercent == nil ? "없음" : "있음")"
             + " 누적거리=\(sample.odometerKm == nil ? "없음" : "있음")"
             + " 위치=\(sample.latitude == nil ? "없음" : "있음")"
+            + " 온도=\(sample.outsideTempC == nil && sample.insideTempC == nil ? "없음" : "있음")"
+            + " TPMS=\(sample.tirePressureFLPsi == nil ? "없음" : "있음")"
         if composition != lastDataCompositionLog {
             lastDataCompositionLog = composition
             log("데이터 요청(카테고리 분리): \(composition)")
@@ -415,12 +492,15 @@ final class TeslaBLEService {
     }
 
     /// 카테고리 하나만 요청한다. 여러 개를 한 번에 실으면 응답 MTU 초과(fault 25).
-    private static func vehicleData(_ vehicle: TeslaVehicle, charge: Bool, drive: Bool, location: Bool) async throws -> CarServer_VehicleData {
+    private static func vehicleData(_ vehicle: TeslaVehicle, charge: Bool, drive: Bool, location: Bool,
+                                    climate: Bool = false, tirePressure: Bool = false) async throws -> CarServer_VehicleData {
         var action = CarServer_VehicleAction()
         var getData = CarServer_GetVehicleData()
         if charge { getData.getChargeState = CarServer_GetChargeState() }
         if drive { getData.getDriveState = CarServer_GetDriveState() }
         if location { getData.getLocationState = CarServer_GetLocationState() }
+        if climate { getData.getClimateState = CarServer_GetClimateState() }
+        if tirePressure { getData.getTirePressureState = CarServer_GetTirePressureState() }
         action.getVehicleData = getData
         let response = try await vehicle.sendVehicleAction(action)
         guard case .vehicleData(let data) = response.responseMsg else {
@@ -472,6 +552,40 @@ final class TeslaBLEService {
         if charge.optionalBatteryRange != nil, charge.batteryRange > 0 {
             rangeKm = Double(charge.batteryRange) * 1.609344
         }
+
+        // 실내·실외 온도 (°C). proto oneof라 optional이 nil이면 값이 오지 않은 것이다.
+        var insideTempC: Double?
+        var outsideTempC: Double?
+        if data.hasClimateState {
+            let climate = data.climateState
+            if climate.optionalInsideTempCelsius != nil {
+                insideTempC = Double(climate.insideTempCelsius)
+            }
+            if climate.optionalOutsideTempCelsius != nil {
+                outsideTempC = Double(climate.outsideTempCelsius)
+            }
+        }
+        // TPMS 4바퀴. proto 주석대로 bar 단위라 ×14.5037738 하여 psi 정수로 반올림한다.
+        let barToPsi = 14.5037738
+        var tireFL: Int?
+        var tireFR: Int?
+        var tireRL: Int?
+        var tireRR: Int?
+        if data.hasTirePressureState {
+            let tire = data.tirePressureState
+            if tire.optionalTpmsPressureFl != nil, tire.tpmsPressureFl > 0 {
+                tireFL = Int((Double(tire.tpmsPressureFl) * barToPsi).rounded())
+            }
+            if tire.optionalTpmsPressureFr != nil, tire.tpmsPressureFr > 0 {
+                tireFR = Int((Double(tire.tpmsPressureFr) * barToPsi).rounded())
+            }
+            if tire.optionalTpmsPressureRl != nil, tire.tpmsPressureRl > 0 {
+                tireRL = Int((Double(tire.tpmsPressureRl) * barToPsi).rounded())
+            }
+            if tire.optionalTpmsPressureRr != nil, tire.tpmsPressureRr > 0 {
+                tireRR = Int((Double(tire.tpmsPressureRr) * barToPsi).rounded())
+            }
+        }
         return VehicleSample(
             date: Date(),
             gear: gear(from: data),
@@ -485,7 +599,13 @@ final class TeslaBLEService {
             routeKmToArrival: drive.optionalActiveRouteMilesToArrival != nil ? Double(drive.activeRouteMilesToArrival) * 1.609344 : nil,
             routeEnergyAtArrival: drive.optionalActiveRouteEnergyAtArrival != nil ? Double(drive.activeRouteEnergyAtArrival) : nil,
             latitude: latitude,
-            longitude: longitude
+            longitude: longitude,
+            tirePressureFLPsi: tireFL,
+            tirePressureFRPsi: tireFR,
+            tirePressureRLPsi: tireRL,
+            tirePressureRRPsi: tireRR,
+            insideTempC: insideTempC,
+            outsideTempC: outsideTempC
         )
     }
 }
