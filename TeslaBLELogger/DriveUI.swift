@@ -51,6 +51,11 @@ enum DriveSettingsKey {
     /// 다른 앱 위에 속도·단속 아이콘을 PiP로 띄울지. 기본값 true.
     static let pipEnabled = "settings.pipEnabled"
 
+    /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
+    static let highwayCameraAlertDistance = "settings.highwayCameraAlertDistance"
+    /// 국도·시내 단속 안내 거리(m). 기본값 600m.
+    static let localCameraAlertDistance = "settings.localCameraAlertDistance"
+
     // 카카오내비 설정처럼 음성 안내를 항목별로 켜고 끈다(마스터는 voiceGuide).
     /// 과속·신호·구간·후면 단속 카메라 안내. 기본값 true.
     static let voiceCamera = "settings.voiceCamera"
@@ -98,6 +103,16 @@ enum DriveSettings {
     static var pipEnabled: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.pipEnabled) as? Bool ?? true
     }
+    /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
+    static var highwayCameraAlertDistance: Int {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.highwayCameraAlertDistance) as? Int
+            ?? CameraAlertDistance.highwayDefault
+    }
+    /// 국도·시내 단속 안내 거리(m). 기본값 600m.
+    static var localCameraAlertDistance: Int {
+        UserDefaults.standard.object(forKey: DriveSettingsKey.localCameraAlertDistance) as? Int
+            ?? CameraAlertDistance.localDefault
+    }
     /// 음성 안내 세부 항목. 마스터(`voiceGuide`)가 켜져 있을 때만 의미가 있다.
     static var voiceCamera: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.voiceCamera) as? Bool ?? true
@@ -124,6 +139,38 @@ enum DriveSettings {
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {
         1 + Double(max(0, overSpeedPercent)) / 100
+    }
+}
+
+// MARK: - 단속 안내 거리 기준 (2026-12-18 요청)
+//
+// 고속도로·자동차전용도로(카메라 제한속도 90km/h 이상 포함)는 길게, 국도·시내는 짧게
+// 앞에서 단속 카메라를 띄운다. 거리는 설정 탭에서 고른다.
+
+enum CameraAlertDistance {
+    static let highwayChoices = [800, 1000, 1200, 1500]
+    static let localChoices = [400, 600, 800, 1000]
+    static let highwayDefault = 1200
+    static let localDefault = 600
+    /// 고속도로 기준으로 볼 제한속도(km/h).
+    static let highwaySpeedLimitKmh = 90
+
+    /// 카메라 제한속도가 90km/h 이상이거나, 현재 도로가 고속도로·자동차전용도로이면 고속도로 기준.
+    static func isHighway(limitKmh: Int?, roadIsHighway: Bool = false) -> Bool {
+        roadIsHighway || (limitKmh ?? 0) >= highwaySpeedLimitKmh
+    }
+
+    /// 고속도로/국도·시내 설정에 따른 최대 안내 거리(m).
+    static func maxDistance(isHighway: Bool) -> Double {
+        Double(isHighway ? DriveSettings.highwayCameraAlertDistance : DriveSettings.localCameraAlertDistance)
+    }
+
+    /// "1,200m" 같은 선택지 표시.
+    static func label(_ meters: Int) -> String {
+        if meters >= 1000 {
+            return "\(meters / 1000),\(String(format: "%03d", meters % 1000))m"
+        }
+        return "\(meters)m"
     }
 }
 

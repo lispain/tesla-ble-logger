@@ -28,6 +28,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     private(set) var isRunning = false
     private var initializedKey = ""
     private var lastKatec: (x: Double, y: Double)?
+    /// 지금 달리고 있는 도로 종별(경로 안내가 있을 때만 KNSDK가 알려 준다).
+    private var currentRoadType: KNRoadType?
 
     /// 네이티브 앱 키가 있으면 SDK 초기화 후 안전운행 모드를 시작한다.
     /// 이미 실행 중이면 아무것도 하지 않는다(세션 재시작 시 사용량 추가 차감 방지).
@@ -91,7 +93,12 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdate aLocationGuide: KNGuide_Location) {
         let pos = aLocationGuide.gpsMatched.pos
-        Task { @MainActor in self.lastKatec = (pos.x, pos.y) }
+        let roadType = aLocationGuide.location?.roadType
+            ?? aLocationGuide.locationForPrimaryRoute?.roadType
+        Task { @MainActor in
+            self.lastKatec = (pos.x, pos.y)
+            if let roadType { self.currentRoadType = roadType }
+        }
     }
 
     // MARK: KNGuidance_SafetyGuideDelegate
@@ -163,38 +170,53 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 주정차·정보수집 카메라는 주행 중 알릴 내용이 아니라서 배지로도 띄우지 않는다.
         let cameras = safeties.compactMap { $0 as? KNSafety_Camera }
             .filter { !$0.passed && Self.isDrivingCameraCode($0.code) }
-        guard let camera = cameras.first else {
+        // 현재 도로가 고속도로·자동차전용도로인지. 경로상 도로 종별(KNRoadType_Highway == 0,
+        // 도시고속도로 포함)이거나, 지금 도로의 제한속도가 90km/h 이상이면 고속도로로 본다.
+        let roadIsHighway = (currentRoadType?.rawValue ?? -1) == 0
+            || (SpeedLimitService.shared.limitKmh ?? 0) >= CameraAlertDistance.highwaySpeedLimitKmh
+        var picked: (camera: KNSafety_Camera, distance: Double, sectionAvg: Int?,
+                     sectionRemain: Int?, isSection: Bool)?
+        for camera in cameras {
+            // KATEC 좌표는 미터 단위라 직선거리로 카메라까지 남은 거리를 근사한다.
+            var toCamera = 0.0
+            if let lastKatec {
+                let dx = camera.location.pos.x - lastKatec.x
+                let dy = camera.location.pos.y - lastKatec.y
+                toCamera = (dx * dx + dy * dy).squareRoot()
+            }
+            var sectionAvg: Int?
+            var sectionRemain: Int?
+            var isSection = false
+            if let section = camera as? KNSafety_Section {
+                isSection = true
+                sectionAvg = section.sectionAvrSpeed > 0 ? Int(section.sectionAvrSpeed) : nil
+                sectionRemain = section.remainDist > 0 ? Int(section.remainDist) : nil
+            }
+            let limit = camera.speedLimit > 0 ? Int(camera.speedLimit) : nil
+            let isHighway = CameraAlertDistance.isHighway(limitKmh: limit, roadIsHighway: roadIsHighway)
+            guard toCamera <= CameraAlertDistance.maxDistance(isHighway: isHighway) else { continue }
+            // 구간 단속은 화면에 구간 내 남은 거리(remainDist)를 보여 준다.
+            let distance = sectionRemain.map { Double($0) } ?? toCamera
+            picked = (camera, distance, sectionAvg, sectionRemain, isSection)
+            break
+        }
+        guard let picked else {
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
             return
         }
-        // KATEC 좌표는 미터 단위라 직선거리로 남은 거리를 근사한다.
-        var distance = 0.0
-        if let lastKatec {
-            let dx = camera.location.pos.x - lastKatec.x
-            let dy = camera.location.pos.y - lastKatec.y
-            distance = (dx * dx + dy * dy).squareRoot()
-        }
-        var sectionAvg: Int?
-        var sectionRemain: Int?
-        var isSection = false
-        if let section = camera as? KNSafety_Section {
-            isSection = true
-            sectionAvg = section.sectionAvrSpeed > 0 ? Int(section.sectionAvrSpeed) : nil
-            sectionRemain = section.remainDist > 0 ? Int(section.remainDist) : nil
-            if sectionRemain != nil { distance = Double(sectionRemain!) }
-        }
+        let camera = picked.camera
         // 후면 단속: 뒤에서 찍는 카메라. 구간 단속으로 인식된 카메라(isSection)는
         // 구간 아이콘이 우선이라 후면 표시를 켜지 않는다.
-        let isBackward = !isSection && Self.isBackwardCode(camera.code)
+        let isBackward = !picked.isSection && Self.isBackwardCode(camera.code)
         alert = CameraAlert(
-            distanceM: distance,
+            distanceM: picked.distance,
             limitKmh: camera.speedLimit > 0 ? Int(camera.speedLimit) : nil,
-            name: Self.name(for: camera.code, isSection: isSection),
+            name: Self.name(for: camera.code, isSection: picked.isSection),
             isOverSpeed: camera.onViolation,
-            isSection: isSection,
-            sectionAvgSpeedKmh: sectionAvg,
-            sectionRemainM: sectionRemain,
+            isSection: picked.isSection,
+            sectionAvgSpeedKmh: picked.sectionAvg,
+            sectionRemainM: picked.sectionRemain,
             isBackward: isBackward
         )
         // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.

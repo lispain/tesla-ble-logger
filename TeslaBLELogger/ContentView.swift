@@ -41,6 +41,10 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.voiceFacility) private var voiceFacility = false
     @AppStorage(DriveSettingsKey.alertSound) private var alertSound = true
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
+    @AppStorage(DriveSettingsKey.highwayCameraAlertDistance)
+    private var highwayCameraAlertDistance = CameraAlertDistance.highwayDefault
+    @AppStorage(DriveSettingsKey.localCameraAlertDistance)
+    private var localCameraAlertDistance = CameraAlertDistance.localDefault
     @AppStorage(DriveSettingsKey.googleDriveAutoBackup) private var googleDriveAutoBackup = true
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
@@ -194,8 +198,18 @@ struct SettingsView: View {
                 destinationVariantRow
                 DriveHairline()
                 DriveToggleRow(title: "과속 단속 경고",
-                               subtitle: "카메라 800m 전부터 안내",
+                               subtitle: "고속도로 \(CameraAlertDistance.label(highwayCameraAlertDistance)) · 국도·시내 \(CameraAlertDistance.label(localCameraAlertDistance)) 전부터 안내",
                                isOn: $cameraAlerts)
+                DriveHairline()
+                cameraDistanceRow(title: "고속도로 단속 안내 거리",
+                                  subtitle: "제한속도 90km/h 이상 · 고속도로·자동차전용도로",
+                                  choices: CameraAlertDistance.highwayChoices,
+                                  selection: $highwayCameraAlertDistance)
+                DriveHairline()
+                cameraDistanceRow(title: "국도·시내 단속 안내 거리",
+                                  subtitle: "일반도로 · 시내 구간",
+                                  choices: CameraAlertDistance.localChoices,
+                                  selection: $localCameraAlertDistance)
                 DriveHairline()
                 DriveToggleRow(title: "음성 안내 멘트",
                                subtitle: voiceGuide
@@ -206,8 +220,10 @@ struct SettingsView: View {
                     voiceGuideItems
                 }
                 DriveHairline()
+                // 카카오 SDK의 단속 음성·경고 멘트는 위 '음성 안내 멘트' 항목(단속 카메라·과속 경고)이 제어하고,
+                // 이 스위치는 단속 시 속도계 원 안쪽 빨간 경고와 앱 자체 경고음(카카오 미연결 시)을 켜고 끈다.
                 DriveToggleRow(title: "단속 경고음",
-                               subtitle: "카카오 경고음 · 제한속도 초과 시 반복",
+                               subtitle: "단속 시 게이지 원 안쪽 빨간 경고 · 앱 자체 경고음",
                                isOn: $alertSound)
                 DriveHairline()
                 HStack(spacing: 12) {
@@ -232,6 +248,41 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    /// 단속 안내 거리 선택 줄. 고속도로(800·1,000·1,200·1,500m) / 국도·시내(400·600·800·1,000m).
+    private func cameraDistanceRow(title: String, subtitle: String, choices: [Int],
+                                   selection: Binding<Int>) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textSecondary)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Menu {
+                ForEach(choices, id: \.self) { value in
+                    Button {
+                        selection.wrappedValue = value
+                    } label: {
+                        if selection.wrappedValue == value {
+                            Label(CameraAlertDistance.label(value), systemImage: "checkmark")
+                        } else {
+                            Text(CameraAlertDistance.label(value))
+                        }
+                    }
+                }
+            } label: {
+                Text(CameraAlertDistance.label(selection.wrappedValue))
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(DriveTheme.blue)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// 카카오내비처럼 음성 안내를 항목별로 켜고 끈다. 마스터(음성 안내 멘트)가 켜져 있을 때만 보인다.

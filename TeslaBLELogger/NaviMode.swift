@@ -1,20 +1,438 @@
 import SwiftUI
 import MapKit
 import UIKit
+#if canImport(KNSDK)
+import KNSDK
+#endif
 
 // MARK: - 내비 모드 (2026-12-18 사용자 승인 시안 navi_mode_example.png)
 //
 // 계기판 화면 ↔ 내비 모드를 버튼 하나로 오간다.
-// - 지도: MapKit(MKMapView)을 쓴다. KNSDK 지도 뷰는 앱 키 인증·수명주기 래핑이
-//   불확실하고 `#if canImport(KNSDK)` 밖에서도 빌드가 깨지지 않아야 해서, 경로선은
-//   카카오 길찾기 REST로 받은 좌표(RouteGuide.routePoints)를 그대로 그린다.
-//   지도는 다크, 진행 방향(heading) 기준 위쪽 고정, 현위치 추적.
+// - 지도: 카카오내비 SDK(KNSDK)의 지도 뷰(KNMapView)를 쓴다. KNSDK를 못 불러오는
+//   빌드에서만 MKMapView로 대체한다. 경로선은 카카오 길찾기 REST로 받은 좌표
+//   (RouteGuide.routePoints)를 KATEC 좌표로 바꿔 KNMapPolyline으로 그린다.
+//   지도는 다크(driveNight), 진행 방향(heading) 기준 위쪽 고정, 현위치 추적.
 // - HUD: 좌상단 다음 회전 카드 + 그다음 안내 1줄, 우상단 단속/제한속도 아이콘,
 //   좌하단 휴게소·충전 칩, 우하단 현위치 재정렬 버튼.
 // - 하단 콤팩트 바: 속도 + 가속/회생 호, 목적지·남은 시간·거리·도착 시각,
 //   배터리·이번 구간, 계기판 보기·안내 종료 버튼.
 
-// MARK: - 지도에 찍는 표시
+// MARK: - 지도에 찍는 아이콘 (KNMapView·MKMapView 공용)
+
+/// 현위치(파란 원 + 흰 화살표)와 목적지·단속 카메라 마커 이미지를 그린다.
+/// 지도가 진행 방향으로 돌아가므로 현위치 화살표는 화면 기준 위쪽을 가리킨다.
+enum NaviMapIcons {
+    static let vehicleSize: CGFloat = 40
+
+    static func vehicle() -> UIImage {
+        let diameter = vehicleSize
+        let size = CGSize(width: diameter, height: diameter)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { _ in
+            let circle = UIBezierPath(ovalIn: CGRect(x: 3, y: 3, width: diameter - 6, height: diameter - 6))
+            UIColor(red: 0.180, green: 0.427, blue: 0.980, alpha: 1).setFill()
+            circle.fill()
+            UIColor.white.setStroke()
+            circle.lineWidth = 3
+            circle.stroke()
+            let arrow = UIBezierPath()
+            arrow.move(to: CGPoint(x: diameter / 2, y: diameter * 0.26))
+            arrow.addLine(to: CGPoint(x: diameter * 0.70, y: diameter * 0.66))
+            arrow.addLine(to: CGPoint(x: diameter / 2, y: diameter * 0.56))
+            arrow.addLine(to: CGPoint(x: diameter * 0.30, y: diameter * 0.66))
+            arrow.close()
+            UIColor.white.setFill()
+            arrow.fill()
+        }
+    }
+
+    static func place(isCamera: Bool) -> UIImage {
+        let size: CGFloat = isCamera ? 34 : 26
+        let canvas = CGSize(width: size, height: size)
+        let renderer = UIGraphicsImageRenderer(size: canvas)
+        return renderer.image { _ in
+            let red = UIColor(red: 0.949, green: 0.282, blue: 0.302, alpha: 1)
+            let green = UIColor(red: 0.133, green: 0.780, blue: 0.427, alpha: 1)
+            let rect = CGRect(x: 2, y: 2, width: size - 4, height: size - 4)
+            let circle = UIBezierPath(ovalIn: rect)
+            (isCamera ? UIColor.white : green).setFill()
+            circle.fill()
+            (isCamera ? red : UIColor.white).setStroke()
+            circle.lineWidth = isCamera ? 4 : 3
+            circle.stroke()
+            if isCamera,
+               let symbol = UIImage(systemName: "video.fill")?
+                .withTintColor(.black, renderingMode: .alwaysOriginal) {
+                let inner = size * 0.42
+                symbol.draw(in: CGRect(x: (size - inner) / 2, y: (size - inner) / 2,
+                                       width: inner, height: inner))
+            }
+        }
+    }
+}
+
+#if canImport(KNSDK)
+
+// MARK: - 카카오내비 지도 (KNMapView)
+
+/// KNMapView를 담는 그릇. 카카오 SDK 초기화가 끝나 지도 뷰를 만들 수 있게 되면 안에 붙인다.
+final class NaviMapContainerView: UIView {
+    weak var mapView: UIView?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        mapView?.frame = bounds
+    }
+}
+
+/// 카카오 길찾기 경로선 + 현위치 + 목적지 + 앞쪽 단속 카메라를 그리는 카카오내비 다크 지도.
+struct NaviMapView: UIViewRepresentable {
+    var route: [RoutePoint]
+    var destination: CLLocationCoordinate2D?
+    var destinationName: String
+    var location: CLLocationCoordinate2D?
+    /// 앞쪽 단속 카메라까지 남은 거리(m). 경로선 위에 마커를 찍는다.
+    var cameraAheadM: Double?
+    /// 현위치를 계속 따라갈지. 사용자가 지도를 움직이면 false가 된다.
+    var follow: Bool
+    var onUserMove: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> NaviMapContainerView {
+        let container = NaviMapContainerView()
+        container.backgroundColor = .clear
+        context.coordinator.parent = self
+        context.coordinator.attachIfNeeded(to: container)
+        return container
+    }
+
+    func updateUIView(_ container: NaviMapContainerView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.attachIfNeeded(to: container)
+        context.coordinator.apply()
+    }
+
+    static func dismantleUIView(_ container: NaviMapContainerView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: NaviMapView
+        private weak var map: KNMapView?
+        private weak var container: NaviMapContainerView?
+
+        private var retryCount = 0
+        private var retryScheduled = false
+        private var didRequestInit = false
+        private var didAddGestures = false
+        private var reportedUserMove = false
+
+        private var routeKey = ""
+        private var routeCasing: KNMapPolyline?
+        private var routeLine: KNMapPolyline?
+        private var line = RoutePolyline()
+
+        private var vehicleMarker: KNMapMarker?
+        private var destinationMarker: KNMapMarker?
+        private var cameraMarker: KNMapMarker?
+
+        private var heading: Double = 0
+        private var lastCenter: CLLocationCoordinate2D?
+        private var lastCameraCenter: CLLocationCoordinate2D?
+        private var lastProject: CLLocationCoordinate2D?
+        private var alongM: Double = 0
+        private var lastFollow = false
+        private var hasCamera = false
+        /// 따라가기를 처음 시작할 때 한 번만 줌을 맞춘다(이후엔 사용자가 바꾼 줌을 유지).
+        private var didSetInitialZoom = false
+
+        init(parent: NaviMapView = NaviMapView(route: [], destination: nil, destinationName: "",
+                                               location: nil, cameraAheadM: nil, follow: true,
+                                               onUserMove: {})) {
+            self.parent = parent
+            super.init()
+        }
+
+        // MARK: 지도 뷰 준비
+
+        /// KNMapView는 KNSDK 초기화 뒤에만 만들 수 있다. 아직이면 잠깐 뒤 다시 시도한다.
+        func attachIfNeeded(to container: NaviMapContainerView) {
+            guard map == nil else { return }
+            self.container = container
+            // 앱이 아직 카카오 SDK를 초기화하지 않았으면 저장된 네이티브 앱 키로 초기화를 시작한다.
+            if !didRequestInit,
+               let data = KeychainStore.load(account: "kakao-native-key"),
+               let key = String(data: data, encoding: .utf8), !key.isEmpty {
+                didRequestInit = true
+                Task { @MainActor in KakaoSafetyService.shared.startIfNeeded(nativeKey: key) }
+            }
+            let fallbackSize = CGSize(width: 360, height: 420)
+            let size = container.bounds.isEmpty ? fallbackSize : container.bounds.size
+            guard let sdk = KNSDK.sharedInstance(),
+                  let mapView = sdk.makeMapView(withFrame: CGRect(origin: .zero, size: size)) else {
+                scheduleRetry(for: container)
+                return
+            }
+            mapView.frame = container.bounds.isEmpty ? CGRect(origin: .zero, size: fallbackSize) : container.bounds
+            mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            mapView.mapTheme = KNMapTheme.driveNight()
+            mapView.isVisibleTraffic = false
+            mapView.isVisibleBuilding = true
+            mapView.useTiltGesture = false
+            mapView.useZoomGesture = true
+            mapView.useBearingGesture = true
+            mapView.usePanningGesture = true
+            mapView.setZoomRange(minimum: 0.1, maximum: 30.0)
+            // SDK GPS 위치 표시는 숨기고, 앱이 받은 위치로 직접 차량 마커를 찍는다.
+            mapView.userLocation.isVisible = false
+            container.addSubview(mapView)
+            container.mapView = mapView
+            self.map = mapView
+            addUserGestureRecognizers(to: mapView)
+            apply()
+        }
+
+        private func scheduleRetry(for container: NaviMapContainerView) {
+            guard !retryScheduled, retryCount < 60 else { return }
+            retryScheduled = true
+            retryCount += 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak container] in
+                guard let self else { return }
+                self.retryScheduled = false
+                guard let container, container.window != nil else { return }
+                self.attachIfNeeded(to: container)
+            }
+        }
+
+        func detach() {
+            for marker in [vehicleMarker, destinationMarker, cameraMarker].compactMap({ $0 }) {
+                map?.removeMarker(marker)
+            }
+            vehicleMarker = nil
+            destinationMarker = nil
+            cameraMarker = nil
+            if let casing = routeCasing { map?.removePolyline(casing) }
+            if let line = routeLine { map?.removePolyline(line) }
+            routeCasing = nil
+            routeLine = nil
+            map = nil
+        }
+
+        /// 지도 위에서 손가락으로 움직이면 현위치 추적을 끈다(재정렬 버튼으로 돌아온다).
+        private func addUserGestureRecognizers(to mapView: KNMapView) {
+            guard !didAddGestures else { return }
+            didAddGestures = true
+            let recognizers: [UIGestureRecognizer] = [
+                UIPanGestureRecognizer(target: self, action: #selector(handleUserGesture(_:))),
+                UIRotationGestureRecognizer(target: self, action: #selector(handleUserGesture(_:))),
+            ]
+            for recognizer in recognizers {
+                recognizer.delegate = self
+                recognizer.cancelsTouchesInView = false
+                mapView.addGestureRecognizer(recognizer)
+            }
+        }
+
+        @objc private func handleUserGesture(_ recognizer: UIGestureRecognizer) {
+            guard recognizer.state == .began || recognizer.state == .changed else { return }
+            guard parent.follow, !reportedUserMove else { return }
+            reportedUserMove = true
+            parent.onUserMove()
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        // MARK: 좌표 변환 (WGS84 → KATEC)
+
+        private func toFloatPoint(lat: Double, lon: Double) -> FloatPoint? {
+            guard let point = KNSDK.sharedInstance()?
+                .convertWGS84ToKATEC(withLongitude: lon, latitude: lat) else { return nil }
+            return FloatPoint(x: Float(point.x), y: Float(point.y))
+        }
+
+        private func toFloatPoint(_ coordinate: CLLocationCoordinate2D) -> FloatPoint? {
+            toFloatPoint(lat: coordinate.latitude, lon: coordinate.longitude)
+        }
+
+        // MARK: 갱신
+
+        func apply() {
+            guard let map else { return }
+            if !parent.follow { reportedUserMove = false }
+            updateRoute(on: map)
+            updateVehicle(on: map)
+            updateDestination(on: map)
+            updateCamera(on: map)
+            updateCameraFollow(on: map)
+        }
+
+        private func updateRoute(on map: KNMapView) {
+            let key = Self.routeKey(parent.route)
+            guard key != routeKey else { return }
+            routeKey = key
+            if let casing = routeCasing { map.removePolyline(casing) }
+            if let line = routeLine { map.removePolyline(line) }
+            routeCasing = nil
+            routeLine = nil
+            line = RoutePolyline()
+            guard parent.route.count > 1 else { return }
+            // KNMapPolyline 두께는 최대 5. 케이싱(진한 남색) 위에 본선(파랑)을 얹는다.
+            let casing = KNMapPolyline.polyline()
+            casing.lineColor = UIColor(red: 0.02, green: 0.10, blue: 0.28, alpha: 0.95)
+            casing.lineWidth = 5
+            casing.priority = 10
+            let main = KNMapPolyline.polyline()
+            main.lineColor = UIColor(red: 0.180, green: 0.427, blue: 0.980, alpha: 1)
+            main.lineWidth = 3
+            main.priority = 20
+            var added = 0
+            for point in parent.route {
+                guard let katec = toFloatPoint(lat: point.lat, lon: point.lon) else { continue }
+                casing.addPoint(katec)
+                main.addPoint(katec)
+                added += 1
+            }
+            guard added > 1 else { return }
+            routeCasing = casing
+            routeLine = main
+            map.addPolyline(casing)
+            map.addPolyline(main)
+            line = RoutePolyline(points: parent.route)
+        }
+
+        private func updateVehicle(on map: KNMapView) {
+            guard let coordinate = parent.location,
+                  let katec = toFloatPoint(coordinate) else { return }
+            let moved = lastCenter.map {
+                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
+                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
+            } ?? .greatestFiniteMagnitude
+            if moved > 8 {
+                if let lastCenter {
+                    let to = GeoMath.bearing(lat1: lastCenter.latitude, lon1: lastCenter.longitude,
+                                             lat2: coordinate.latitude, lon2: coordinate.longitude)
+                    // 8m 넘게 움직였을 때만 방위를 새로 잡는다(GPS 흔들림으로 화면이 돌지 않게).
+                    // 진행 방향에서 12도 이상 틀어졌을 때만 바꿔, 곡선에서 천천히 따라 돈다.
+                    if heading == 0 || GeoMath.angleDiff(to, heading) >= 12 { heading = to }
+                }
+                lastCenter = coordinate
+            }
+            if let marker = vehicleMarker {
+                marker.coordinate = katec
+            } else {
+                let marker = KNMapMarker.marker(coordinate: katec)
+                marker.icon = NaviMapIcons.vehicle()
+                // 마커 이미지 원점이 하단 중앙이라 반지름만큼 내려 원 중심을 좌표에 맞춘다.
+                marker.pixelOffset = IntPoint(x: 0, y: Int32(NaviMapIcons.vehicleSize * 0.5))
+                marker.priority = 50
+                marker.isVisibleCalloutBubble = false
+                vehicleMarker = marker
+                map.addMarker(marker)
+            }
+        }
+
+        private func updateDestination(on map: KNMapView) {
+            guard let coordinate = parent.destination, let katec = toFloatPoint(coordinate) else {
+                if let marker = destinationMarker {
+                    map.removeMarker(marker)
+                    destinationMarker = nil
+                }
+                return
+            }
+            if let marker = destinationMarker {
+                marker.coordinate = katec
+            } else {
+                let marker = KNMapMarker.marker(coordinate: katec)
+                let icon = NaviMapIcons.place(isCamera: false)
+                marker.icon = icon
+                marker.pixelOffset = IntPoint(x: 0, y: Int32(icon.size.height * 0.5))
+                marker.priority = 30
+                marker.isVisibleCalloutBubble = false
+                destinationMarker = marker
+                map.addMarker(marker)
+            }
+        }
+
+        private func updateCamera(on map: KNMapView) {
+            guard let ahead = parent.cameraAheadM, let location = parent.location,
+                  !line.isEmpty else {
+                if let marker = cameraMarker {
+                    map.removeMarker(marker)
+                    cameraMarker = nil
+                }
+                hasCamera = false
+                return
+            }
+            let moved = lastProject.map {
+                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
+                                  lat2: location.latitude, lon2: location.longitude)
+            } ?? .greatestFiniteMagnitude
+            if moved > 15 || !hasCamera {
+                alongM = line.project(lat: location.latitude, lon: location.longitude).alongM
+                lastProject = location
+            }
+            let point = line.point(at: alongM + ahead)
+            guard let katec = toFloatPoint(lat: point.lat, lon: point.lon) else { return }
+            if let marker = cameraMarker {
+                marker.coordinate = katec
+            } else {
+                let marker = KNMapMarker.marker(coordinate: katec)
+                let icon = NaviMapIcons.place(isCamera: true)
+                marker.icon = icon
+                marker.pixelOffset = IntPoint(x: 0, y: Int32(icon.size.height * 0.5))
+                marker.priority = 40
+                marker.isVisibleCalloutBubble = false
+                cameraMarker = marker
+                map.addMarker(marker)
+            }
+            hasCamera = true
+        }
+
+        private func updateCameraFollow(on map: KNMapView) {
+            guard let coordinate = parent.location, let katec = toFloatPoint(coordinate) else { return }
+            let recentered = parent.follow && !lastFollow
+            lastFollow = parent.follow
+            guard parent.follow else { return }
+            let moved = lastCameraCenter.map {
+                GeoMath.distanceM(lat1: $0.latitude, lon1: $0.longitude,
+                                  lat2: coordinate.latitude, lon2: coordinate.longitude)
+            } ?? .greatestFiniteMagnitude
+            let headingChanged = GeoMath.angleDiff(Double(map.bearing), heading) > 2
+            guard recentered || !didSetInitialZoom || moved > 2 || headingChanged else { return }
+            lastCameraCenter = coordinate
+            if !didSetInitialZoom {
+                didSetInitialZoom = true
+                let update = KNMapCameraUpdate.cameraUpdate()
+                    .target(to: katec)
+                    .zoom(to: 1.0)
+                    .bearing(to: Float(heading))
+                map.moveCamera(update, withUserLocation: false)
+            } else {
+                let update = KNMapCameraUpdate.cameraUpdate()
+                    .target(to: katec)
+                    .bearing(to: Float(heading))
+                if recentered {
+                    map.moveCamera(update, withUserLocation: false)
+                } else {
+                    map.animateCamera(update, duration: 350, withUserLocation: false)
+                }
+            }
+        }
+
+        static func routeKey(_ points: [RoutePoint]) -> String {
+            guard let first = points.first, let last = points.last else { return "0" }
+            return "\(points.count)|\(first.lat),\(first.lon)|\(last.lat),\(last.lon)"
+        }
+    }
+}
+
+#else
+
+// MARK: - 애플 지도 대체 (KNSDK를 못 불러오는 빌드용)
 
 /// 현위치(진행 방향 화살표가 그려진 파란 원).
 final class NaviVehicleAnnotation: NSObject, MKAnnotation {
@@ -39,11 +457,9 @@ final class NaviPlaceAnnotation: NSObject, MKAnnotation {
     }
 }
 
-// MARK: - 지도 표시 뷰
-
 /// 현위치 파란 원. 지도가 진행 방향으로 돌아가므로 화살표는 화면 기준 위쪽을 가리킨다.
 final class NaviVehicleMarkerView: MKAnnotationView {
-    static let diameter: CGFloat = 40
+    static let diameter: CGFloat = NaviMapIcons.vehicleSize
     /// 지도 카메라 방향 대비 화살표를 돌릴 각도(도). 따라가는 중에는 0.
     var markerHeading: Double = 0 {
         didSet {
@@ -59,34 +475,13 @@ final class NaviVehicleMarkerView: MKAnnotationView {
         backgroundColor = .clear
         canShowCallout = false
         isUserInteractionEnabled = false
-        let view = UIImageView(image: Self.drawImage())
+        let view = UIImageView(image: NaviMapIcons.vehicle())
         view.frame = bounds
         addSubview(view)
         imageView = view
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private static func drawImage() -> UIImage {
-        let size = CGSize(width: diameter, height: diameter)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { _ in
-            let circle = UIBezierPath(ovalIn: CGRect(x: 3, y: 3, width: diameter - 6, height: diameter - 6))
-            UIColor(red: 0.180, green: 0.427, blue: 0.980, alpha: 1).setFill()
-            circle.fill()
-            UIColor.white.setStroke()
-            circle.lineWidth = 3
-            circle.stroke()
-            let arrow = UIBezierPath()
-            arrow.move(to: CGPoint(x: diameter / 2, y: diameter * 0.26))
-            arrow.addLine(to: CGPoint(x: diameter * 0.70, y: diameter * 0.66))
-            arrow.addLine(to: CGPoint(x: diameter / 2, y: diameter * 0.56))
-            arrow.addLine(to: CGPoint(x: diameter * 0.30, y: diameter * 0.66))
-            arrow.close()
-            UIColor.white.setFill()
-            arrow.fill()
-        }
-    }
 }
 
 /// 목적지(초록 원) · 단속 카메라(빨간 원) 마커.
@@ -94,41 +489,16 @@ final class NaviPlaceMarkerView: MKAnnotationView {
     override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
         let isCamera = (annotation as? NaviPlaceAnnotation)?.isCamera ?? false
-        let size: CGFloat = isCamera ? 34 : 26
-        frame = CGRect(x: 0, y: 0, width: size, height: size)
+        let image = NaviMapIcons.place(isCamera: isCamera)
+        frame = CGRect(x: 0, y: 0, width: image.size.width, height: image.size.height)
         backgroundColor = .clear
         canShowCallout = false
         isUserInteractionEnabled = false
-        image = Self.drawImage(isCamera: isCamera, size: size)
+        self.image = image
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    private static func drawImage(isCamera: Bool, size: CGFloat) -> UIImage {
-        let canvas = CGSize(width: size, height: size)
-        let renderer = UIGraphicsImageRenderer(size: canvas)
-        return renderer.image { _ in
-            let red = UIColor(red: 0.949, green: 0.282, blue: 0.302, alpha: 1)
-            let green = UIColor(red: 0.133, green: 0.780, blue: 0.427, alpha: 1)
-            let rect = CGRect(x: 2, y: 2, width: size - 4, height: size - 4)
-            let circle = UIBezierPath(ovalIn: rect)
-            (isCamera ? UIColor.white : green).setFill()
-            circle.fill()
-            (isCamera ? red : UIColor.white).setStroke()
-            circle.lineWidth = isCamera ? 4 : 3
-            circle.stroke()
-            if isCamera,
-               let symbol = UIImage(systemName: "video.fill")?
-                .withTintColor(.black, renderingMode: .alwaysOriginal) {
-                let inner = size * 0.42
-                symbol.draw(in: CGRect(x: (size - inner) / 2, y: (size - inner) / 2,
-                                       width: inner, height: inner))
-            }
-        }
-    }
 }
-
-// MARK: - 지도 래퍼
 
 /// 카카오 길찾기 경로선 + 현위치 + 목적지 + 앞쪽 단속 카메라를 그리는 다크 지도.
 struct NaviMapView: UIViewRepresentable {
@@ -402,6 +772,8 @@ struct NaviMapView: UIViewRepresentable {
         }
     }
 }
+
+#endif
 
 // MARK: - 내비 모드 화면
 

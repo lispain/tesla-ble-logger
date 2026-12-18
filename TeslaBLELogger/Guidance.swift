@@ -99,22 +99,29 @@ final class SpeedCameraService: ObservableObject {
 
     private func recompute(lat: Double, lon: Double, speedKmh: Double?, roadLimitKmh: Int?,
                            overSpeedFactor: Double) {
-        var best: (Camera, Double)?
+        // 고정 800m 대신 설정한 고속도로/국도·시내 거리를 쓴다.
+        // 카메라 제한속도(없으면 현재 도로 제한속도)가 90km/h 이상이면 고속도로 기준.
+        var best: (camera: Camera, distance: Double, limit: Int?)?
+        let maxPossible = max(CameraAlertDistance.maxDistance(isHighway: true),
+                              CameraAlertDistance.maxDistance(isHighway: false))
         for camera in cameras {
             let distance = GeoMath.distanceM(lat1: lat, lon1: lon, lat2: camera.lat, lon2: camera.lon)
-            guard distance < 1000 else { continue }
+            guard distance <= maxPossible else { continue }
             if let heading, distance > 60 {
                 let toCamera = GeoMath.bearing(lat1: lat, lon1: lon, lat2: camera.lat, lon2: camera.lon)
                 guard GeoMath.angleDiff(heading, toCamera) < 70 else { continue }
             }
-            if best == nil || distance < best!.1 { best = (camera, distance) }
+            let limit = camera.limitKmh ?? roadLimitKmh
+            let isHighway = CameraAlertDistance.isHighway(limitKmh: limit)
+            guard distance <= CameraAlertDistance.maxDistance(isHighway: isHighway) else { continue }
+            if best == nil || distance < best!.distance { best = (camera, distance, limit) }
         }
-        guard let (camera, distance) = best, distance < 800 else {
+        guard let best else {
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
             return
         }
-        let limit = camera.limitKmh ?? roadLimitKmh
+        let camera = best.camera, distance = best.distance, limit = best.limit
         let over = limit.map { (speedKmh ?? 0) > Double($0) * overSpeedFactor } ?? false
         alert = CameraAlert(distanceM: distance, limitKmh: limit, name: camera.name, isOverSpeed: over)
         AlertSound.shared.cameraApproach(name: camera.name, limitKmh: limit, distanceM: distance)
