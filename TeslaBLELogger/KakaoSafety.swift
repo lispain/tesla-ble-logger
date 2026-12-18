@@ -145,21 +145,37 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                               replaceSndData aNewData: AutoreleasingUnsafeMutablePointer<NSData?>?) -> Bool {
         // 통화 중에는 내비 음성 안내를 내지 않는다(통화가 끝나면 바로 다시 들린다).
         guard !CallState.isOnCall else { return false }
-        // 단속 카메라·과속 경고는 '과속 단속 경고'(cameraAlerts)에 통합됐다.
-        // 음성 안내 멘트나 상세 항목이 꺼져 있어도, 통합 스위치가 켜져 있으면
-        // 단속 음성은 재생하고 꺼져 있으면 재생하지 않는다.
+        // 재생 여부를 먼저 판단한다(단속 스위치 통합·항목별 설정 규칙 그대로).
+        let allowed: Bool
         if aVoiceGuide.voiceCode == .alert {
-            return DriveSettings.cameraAlerts
-        }
-        if aVoiceGuide.voiceCode == .safety || aVoiceGuide.voiceCode == .alram {
+            // 단속 카메라·과속 경고는 '과속 단속 경고'(cameraAlerts)에 통합됐다.
+            // 음성 안내 멘트나 상세 항목이 꺼져 있어도, 통합 스위치가 켜져 있으면
+            // 단속 음성은 재생하고 꺼져 있으면 재생하지 않는다.
+            allowed = DriveSettings.cameraAlerts
+        } else if aVoiceGuide.voiceCode == .safety || aVoiceGuide.voiceCode == .alram {
             if let safety = aVoiceGuide.guideObj as? KNSafety {
                 if safety is KNSafety_Camera, !Self.isFacilityCode(safety.code) {
-                    return DriveSettings.cameraAlerts
+                    allowed = DriveSettings.cameraAlerts
+                } else {
+                    allowed = Self.detailedVoiceAllowed(aVoiceGuide)
                 }
             } else {
-                return DriveSettings.cameraAlerts
+                allowed = DriveSettings.cameraAlerts
             }
+        } else {
+            allowed = Self.detailedVoiceAllowed(aVoiceGuide)
         }
+        guard allowed else { return false }
+        // 재생을 허용하기 전에 볼륨을 적용한다. 경고(.alert)는 경고음 볼륨,
+        // 그 밖의 안내 멘트(.safety·.alram·.turn·.route 등)는 안내 멘트 볼륨이다.
+        let volume = aVoiceGuide.voiceCode == .alert ? DriveSettings.alertVolume : DriveSettings.voiceVolume
+        aVoiceGuide.setVolume(Float(volume))
+        return true
+    }
+
+    /// 음성 안내 멘트 마스터(voiceGuide)와 항목별 스위치에 따른 재생 여부.
+    /// 예전에 델리게이트 안에 있던 판단을 그대로 옮긴 것이다.
+    nonisolated private static func detailedVoiceAllowed(_ aVoiceGuide: KNGuide_Voice) -> Bool {
         // 그 밖의 안내는 설정에서 음성 안내 멘트를 끄면 재생하지 않는다.
         guard DriveSettings.voiceGuide else { return false }
         switch aVoiceGuide.voiceCode {

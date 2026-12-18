@@ -39,6 +39,8 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.voiceTurn) private var voiceTurn = true
     @AppStorage(DriveSettingsKey.voiceRoute) private var voiceRoute = true
     @AppStorage(DriveSettingsKey.voiceFacility) private var voiceFacility = false
+    @AppStorage(DriveSettingsKey.voiceVolume) private var voiceVolume = 1.0
+    @AppStorage(DriveSettingsKey.alertVolume) private var alertVolume = 1.0
     @AppStorage(DriveSettingsKey.overSpeedPercent) private var overSpeedPercent = 10
     @AppStorage(DriveSettingsKey.highwayCameraAlertDistance)
     private var highwayCameraAlertDistance = CameraAlertDistance.highwayDefault
@@ -265,6 +267,9 @@ struct SettingsView: View {
                     Text("단속 시 화면 빨간 경고와 앱 자체 경고음이 함께 동작해요.")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textTertiary)
+                    volumeSliderRow(title: "경고음 볼륨",
+                                    subtitle: "단속·과속 경고음 크기",
+                                    value: alertVolumeBinding)
                 }
                 DriveHairline()
                 cameraDistanceRow(title: "고속도로 단속 안내 거리",
@@ -283,6 +288,9 @@ struct SettingsView: View {
                                 : "꺼져 있으면 카카오 음성 안내를 모두 재생하지 않아요",
                                isOn: $voiceGuide)
                 if voiceGuide {
+                    volumeSliderRow(title: "안내 멘트 볼륨",
+                                    subtitle: "내비 음성 안내 크기",
+                                    value: voiceVolumeBinding)
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) { showVoiceGuideItems.toggle() }
                     } label: {
@@ -318,6 +326,49 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    /// 볼륨 슬라이더 한 줄(0~100%, 5% 간격). 오른쪽에 현재 퍼센트를 표시한다.
+    private func volumeSliderRow(title: String, subtitle: String,
+                                 value: Binding<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(DriveTheme.textPrimary)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                }
+                Spacer(minLength: 8)
+                Text("\(Int((value.wrappedValue * 100).rounded()))%")
+                    .font(.system(size: 15, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(DriveTheme.blue)
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                Slider(value: value, in: 0...1, step: 0.05)
+                    .tint(DriveTheme.blue)
+                Image(systemName: "speaker.wave.3.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var voiceVolumeBinding: Binding<Double> {
+        Binding(get: { min(1, max(0, voiceVolume)) },
+                set: { voiceVolume = min(1, max(0, $0)) })
+    }
+
+    private var alertVolumeBinding: Binding<Double> {
+        Binding(get: { min(1, max(0, alertVolume)) },
+                set: { alertVolume = min(1, max(0, $0)) })
     }
 
     /// 단속 안내 거리 선택 줄. 고속도로(800·1,000·1,200·1,500m) / 국도·시내(400·600·800·1,000m).

@@ -149,6 +149,8 @@ final class AlertSound {
         guard DriveSettings.cameraAlerts else { return }
         guard prepareEngine(), let buffer = makeBuffer(frequency: frequency, count: count,
                                                        duration: duration, gap: gap) else { return }
+        // 설정 > 경고음 볼륨(0.0~1.0)을 반영한다.
+        player.volume = Float(DriveSettings.alertVolume)
         player.scheduleBuffer(buffer, at: nil, options: [])
         if !player.isPlaying { player.play() }
     }
@@ -200,7 +202,8 @@ final class AlertSound {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = AVSpeechSynthesisVoice(language: "ko-KR")
         utterance.rate = 0.52
-        utterance.volume = 1.0
+        // 설정 > 안내 멘트 볼륨(0.0~1.0)을 반영한다.
+        utterance.volume = Float(DriveSettings.voiceVolume)
         synthesizer.speak(utterance)
     }
 }

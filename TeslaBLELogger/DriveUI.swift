@@ -75,6 +75,11 @@ enum DriveSettingsKey {
     static let voiceRoute = "settings.voiceRoute"
     /// 높이제한·중량제한·터널·휴게소 등 기타 시설·주의 안내. 기본값 false.
     static let voiceFacility = "settings.voiceFacility"
+
+    /// 내비 안내 멘트 볼륨(0.0~1.0). 기본값 1.0.
+    static let voiceVolume = "settings.voiceVolume"
+    /// 경고음(단속·과속 경고) 볼륨(0.0~1.0). 기본값 1.0.
+    static let alertVolume = "settings.alertVolume"
 }
 
 enum DriveSettings {
@@ -153,6 +158,19 @@ enum DriveSettings {
     /// 높이제한·중량제한·터널·휴게소 같은 시설·주의 안내는 기본으로 끈다.
     static var voiceFacility: Bool {
         UserDefaults.standard.object(forKey: DriveSettingsKey.voiceFacility) as? Bool ?? false
+    }
+    /// 내비 안내 멘트 볼륨. 0.0~1.0으로 클램핑해 반환하고, 값이 없으면 1.0.
+    static var voiceVolume: Double {
+        clampedVolume(DriveSettingsKey.voiceVolume)
+    }
+    /// 경고음 볼륨. 0.0~1.0으로 클램핑해 반환하고, 값이 없으면 1.0.
+    static var alertVolume: Double {
+        clampedVolume(DriveSettingsKey.alertVolume)
+    }
+    /// 저장된 볼륨 값을 0.0...1.0으로 클램핑해 읽는다. 저장 값이 없으면 기본 1.0.
+    private static func clampedVolume(_ key: String) -> Double {
+        guard let number = UserDefaults.standard.object(forKey: key) as? NSNumber else { return 1.0 }
+        return min(1.0, max(0.0, number.doubleValue))
     }
     /// 제한속도에 곱하는 초과 허용 배율. 예) 10% → 1.10
     static var overSpeedFactor: Double {
