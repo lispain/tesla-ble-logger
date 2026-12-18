@@ -13,6 +13,11 @@ targets:
   TeslaBLELogger:
     type: application
     platform: iOS
+    preBuildScripts:
+      # 임시 검증용(차계부 xlsx 셀 한도 수정 확인) — 검증 뒤 제거한다.
+      - name: Verify logbook xlsx
+        script: bash "$SRCROOT/tools/xlsx_check/run.sh"
+        basedOnDependencyAnalysis: false
     sources:
       - path: TeslaBLELogger
         excludes:
