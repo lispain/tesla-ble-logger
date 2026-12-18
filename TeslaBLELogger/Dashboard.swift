@@ -1264,19 +1264,17 @@ struct DashboardView: View {
 
     private let minimalCardRadius: CGFloat = 22
 
+    /// 차량 미연결(sample == nil) 상태에서도 설정의 단속 미리보기·크기·위치·이동 속도를
+    /// 차 없이 확인할 수 있도록 5단 레이아웃을 항상 렌더링한다. 각 영역은 옵셔널 샘플을
+    /// 받아 값이 없을 때 자리표시자(--, 0, 0.0 km, 00:00 등)를 보여 준다.
     private func minimalDashboard(sample: VehicleSample?) -> some View {
         VStack(spacing: 12) {
-            if let sample {
-                minimalGearBatteryRow(sample)
-                minimalSpeedArea(sample)
-                minimalPowerBar(sample)
-                minimalInfoCard(sample)
-                minimalTripSummaryCard(sample)
-                footer
-            } else {
-                emptyCard
-                footer
-            }
+            minimalGearBatteryRow(sample)
+            minimalSpeedArea(sample)
+            minimalPowerBar(sample)
+            minimalInfoCard(sample)
+            minimalTripSummaryCard(sample)
+            footer
         }
     }
 
@@ -1288,10 +1286,13 @@ struct DashboardView: View {
         return CameraAlert(distanceM: 320, limitKmh: 60, name: "단속 미리보기", isOverSpeed: false)
     }
 
-    private func minimalGearBatteryRow(_ sample: VehicleSample) -> some View {
-        let percent = sample.batteryPercent ?? 0
+    private func minimalGearBatteryRow(_ sample: VehicleSample?) -> some View {
+        let connected = sample != nil
+        let percent = sample?.batteryPercent ?? 0
         let low = percent <= 20
-        let batteryColor = low ? DriveTheme.orange : DriveTheme.green
+        // 미연결이면 기어는 모두 비활성 회색, 배터리 아이콘·글자도 회색 자리표시자로 둔다.
+        let batteryColor = connected ? (low ? DriveTheme.orange : DriveTheme.green) : Color.white.opacity(0.28)
+        let batteryTextColor = connected ? Color.white : Color.white.opacity(0.45)
         return HStack(alignment: .center, spacing: 10) {
             HStack(spacing: 16) {
                 ForEach(["P", "R", "N", "D"], id: \.self) { gear in
@@ -1305,7 +1306,7 @@ struct DashboardView: View {
                 minimalBatteryGlyph(percent: percent, color: batteryColor)
                 Text(minimalBatteryText(sample))
                     .font(.system(size: 21, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(batteryTextColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
@@ -1332,7 +1333,8 @@ struct DashboardView: View {
         }
     }
 
-    private func minimalBatteryText(_ sample: VehicleSample) -> String {
+    private func minimalBatteryText(_ sample: VehicleSample?) -> String {
+        guard let sample else { return "--% · -- km" }
         var parts: [String] = [sample.batteryPercent.map { "\($0)%" } ?? "-"]
         if let range = sample.rangeKm {
             parts.append(String(format: "%.0f km", range))
@@ -1343,11 +1345,12 @@ struct DashboardView: View {
     /// 중앙 속도 + 단속 아이콘. 단속구간 진입(또는 미리보기 켜기) 시 GeometryReader 안에서
     /// 속도 블록의 X 중심을 width*0.50 ↔ width*0.25로 직접 배치하고 easeInOut으로 연속
     /// 보간 이동한다. 단속 아이콘도 같은 시간으로 오른쪽 절반 중앙(width*0.75)에 opacity+scale로 나타난다.
-    private func minimalSpeedArea(_ sample: VehicleSample) -> some View {
+    private func minimalSpeedArea(_ sample: VehicleSample?) -> some View {
         let camera = minimalCameraAlert
         let hasCamera = camera != nil
-        let over = isOverLimit(sample)
-        let speed = displayedSpeed(sample)
+        let over = sample.map(isOverLimit) ?? false
+        // 미연결이면 0 km/h. 단속 미리보기·아이콘 이동은 샘플 없이도 그대로 동작한다.
+        let speed: Double = sample == nil ? 0 : displayedSpeed(sample)
         let tuneX = CGFloat(minimalCameraOffsetX)
         let tuneY = CGFloat(minimalCameraOffsetY)
         let diameter = CGFloat(minimalCameraDiameter)
@@ -1392,10 +1395,11 @@ struct DashboardView: View {
     }
 
     /// 가운데 0kW 기준으로 왼쪽은 회생(초록), 오른쪽은 가속(파랑, 과속·단속 경고 시 빨강)으로 차오르는 가로 바.
-    private func minimalPowerBar(_ sample: VehicleSample) -> some View {
-        let speed = displayedSpeed(sample)
-        let over = isOverLimit(sample)
-        let power = sample.powerKw
+    private func minimalPowerBar(_ sample: VehicleSample?) -> some View {
+        // 미연결이면 0 kW 중앙 상태(좌우 어느 쪽도 차오르지 않고 가운데 기준선만).
+        let speed: Double = sample == nil ? 0 : displayedSpeed(sample)
+        let over = sample.map(isOverLimit) ?? false
+        let power = sample?.powerKw
         let driveFraction: Double
         let regenFraction: Double
         if let power {
@@ -1469,7 +1473,7 @@ struct DashboardView: View {
     }
 
     /// 3칸 정보 카드: 왼쪽 TPMS 4바퀴(psi, 명칭 없이) · 가운데 실외/실내 온도 · 오른쪽 누적거리(정수 km).
-    private func minimalInfoCard(_ sample: VehicleSample) -> some View {
+    private func minimalInfoCard(_ sample: VehicleSample?) -> some View {
         minimalCard {
             HStack(spacing: 0) {
                 minimalTireCell(sample)
@@ -1486,42 +1490,50 @@ struct DashboardView: View {
     }
 
     /// 앞좌/앞우 · 뒤좌/뒤우 2×2 공기압 숫자만 표시(단위 psi 글자 없음, 2026-12-18 요청). 값이 없으면 "-".
-    private func minimalTireCell(_ sample: VehicleSample) -> some View {
+    private func minimalTireCell(_ sample: VehicleSample?) -> some View {
         let valueFont = Font.system(size: 21, weight: .semibold).monospacedDigit()
+        let placeholder = sample == nil ? "--" : "-"
+        let fl = sample?.tirePressureFLPsi.map { "\($0)" } ?? placeholder
+        let fr = sample?.tirePressureFRPsi.map { "\($0)" } ?? placeholder
+        let rl = sample?.tirePressureRLPsi.map { "\($0)" } ?? placeholder
+        let rr = sample?.tirePressureRRPsi.map { "\($0)" } ?? placeholder
         return VStack(spacing: 6) {
             HStack(spacing: 16) {
-                Text(sample.tirePressureFLPsi.map { "\($0)" } ?? "-")
+                Text(fl)
                     .frame(width: 34)
-                Text(sample.tirePressureFRPsi.map { "\($0)" } ?? "-")
+                Text(fr)
                     .frame(width: 34)
             }
             .font(valueFont)
             HStack(spacing: 16) {
-                Text(sample.tirePressureRLPsi.map { "\($0)" } ?? "-")
+                Text(rl)
                     .frame(width: 34)
-                Text(sample.tirePressureRRPsi.map { "\($0)" } ?? "-")
+                Text(rr)
                     .frame(width: 34)
             }
             .font(valueFont)
         }
         .foregroundStyle(DriveTheme.textPrimary)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("공기압 앞좌 \(sample.tirePressureFLPsi.map { "\($0)" } ?? "-") 앞우 \(sample.tirePressureFRPsi.map { "\($0)" } ?? "-") 뒤좌 \(sample.tirePressureRLPsi.map { "\($0)" } ?? "-") 뒤우 \(sample.tirePressureRRPsi.map { "\($0)" } ?? "-") psi")
+        .accessibilityLabel("공기압 앞좌 \(fl) 앞우 \(fr) 뒤좌 \(rl) 뒤우 \(rr) psi")
     }
 
-    private func minimalTemperatureCell(_ sample: VehicleSample) -> some View {
-        VStack(spacing: 6) {
-            minimalTemperatureLine(label: "실외", value: sample.outsideTempC)
-            minimalTemperatureLine(label: "실내", value: sample.insideTempC)
+    private func minimalTemperatureCell(_ sample: VehicleSample?) -> some View {
+        let placeholder = sample == nil ? "--°C" : "-"
+        return VStack(spacing: 6) {
+            minimalTemperatureLine(label: "실외",
+                                   text: sample?.outsideTempC.map { String(format: "%.0f°C", $0) } ?? placeholder)
+            minimalTemperatureLine(label: "실내",
+                                   text: sample?.insideTempC.map { String(format: "%.0f°C", $0) } ?? placeholder)
         }
     }
 
-    private func minimalTemperatureLine(label: String, value: Double?) -> some View {
+    private func minimalTemperatureLine(label: String, text: String) -> some View {
         HStack(spacing: 5) {
             Text(label)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(DriveTheme.textSecondary)
-            Text(value.map { String(format: "%.0f°C", $0) } ?? "-")
+            Text(text)
                 .font(.system(size: 19, weight: .semibold).monospacedDigit())
                 .foregroundStyle(DriveTheme.textPrimary)
         }
@@ -1529,7 +1541,7 @@ struct DashboardView: View {
 
     /// 누적거리: 아래 카드와 같은 순서로 위에 큰 숫자(소수점 없는 정수 km, 예: 167,070 km),
     /// 아래에 작은 회색 라벨 '누적거리'.
-    private func minimalOdometerCell(_ sample: VehicleSample) -> some View {
+    private func minimalOdometerCell(_ sample: VehicleSample?) -> some View {
         VStack(spacing: 4) {
             Text(minimalOdometerText(sample))
                 .font(.system(size: 20, weight: .bold).monospacedDigit())
@@ -1544,7 +1556,8 @@ struct DashboardView: View {
     }
 
     /// 누적거리: 소수점 없이 정수 km (예: 167,070 km).
-    private func minimalOdometerText(_ sample: VehicleSample) -> String {
+    private func minimalOdometerText(_ sample: VehicleSample?) -> String {
+        guard let sample else { return "-- km" }
         guard let km = sample.odometerKm else { return "-" }
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
@@ -1556,14 +1569,18 @@ struct DashboardView: View {
     }
 
     /// 하단 3칸 카드: 이번 구간 · 주행 시간 · 평균 전비(이번 주행 실시간 Wh/km).
-    private func minimalTripSummaryCard(_ sample: VehicleSample) -> some View {
-        minimalCard {
+    private func minimalTripSummaryCard(_ sample: VehicleSample?) -> some View {
+        // 미연결이면 0.0 km · 00:00 · - Wh/km 자리표시자로 둔다.
+        let distance = sample == nil ? "0.0 km" : lastTripDistance
+        let duration = sample == nil ? "00:00" : lastTripDuration
+        let consumption = sample == nil ? "- Wh/km" : averageConsumptionText
+        return minimalCard {
             HStack(spacing: 0) {
-                minimalSummaryItem(value: lastTripDistance, label: "이번 구간")
+                minimalSummaryItem(value: distance, label: "이번 구간")
                 minimalCardDivider(42)
-                minimalSummaryItem(value: lastTripDuration, label: "주행 시간")
+                minimalSummaryItem(value: duration, label: "주행 시간")
                 minimalCardDivider(42)
-                minimalSummaryItem(value: averageConsumptionText, label: "평균 전비")
+                minimalSummaryItem(value: consumption, label: "평균 전비")
             }
             .padding(.vertical, 16)
         }
