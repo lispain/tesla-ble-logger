@@ -610,8 +610,12 @@ final class TeslaBLEService {
         } else if drive.optionalSpeed != nil {
             speedKmh = Double(drive.speed) * 1.609344
         }
+        // 차량 화면은 사용 가능 잔량(usableBatteryLevel)을 표시한다. 한파 등에 batteryLevel과
+        // usableBatteryLevel이 2% 안팎 다를 수 있어, 오면 사용 가능 잔량을 우선한다(앱 28% vs 차량 26% 불일치).
         var battery: Int?
-        if charge.optionalBatteryLevel != nil {
+        if charge.optionalUsableBatteryLevel != nil {
+            battery = Int(charge.usableBatteryLevel)
+        } else if charge.optionalBatteryLevel != nil {
             battery = Int(charge.batteryLevel)
         }
         var latitude: Double?
