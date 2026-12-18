@@ -129,25 +129,37 @@ def check(path: Path, expected_sheet: str):
 
 def main():
     out = Path("out")
+    # 1) 이미 그 달 시트가 있는 경우: 기존 수동 입력을 보존한다.
     ws = check(out / "차계부_2026-12.xlsx", "26' 12월")
     title = ws["A1"].value
     if not title or "차" not in title:
         fail(f"A1 제목 {title!r}")
-    if ws["C4"].value != "발산역":
-        fail(f"C4 {ws['C4'].value!r}")
-    if ws["D4"].value != "LG평택":
-        fail(f"D4 {ws['D4'].value!r}")
-    if ws["I4"].value != "마곡 E-pit":
-        fail(f"I4 {ws['I4'].value!r}")
-    if ws["G4"].value != 42:
-        fail(f"G4 {ws['G4'].value!r}")
-    if ws["A34"].value in (None, ""):
-        fail(f"A34(31일) {ws['A34'].value!r}")
-    print(f"   A1={title!r} C4={ws['C4'].value!r} G4={ws['G4'].value!r} L4={ws['L4'].value!r}")
-    check(out / "차계부_2027-01.xlsx", "27' 1월")
+    if ws["C4"].value != "집:방화동":
+        fail(f"기존 입력이 보존되지 않음: C4={ws['C4'].value!r}")
+    print(f"   보존 확인: A1={title!r} C4={ws['C4'].value!r} L4={ws['L4'].value!r}")
+
+    # 2) 그 달 시트가 없어 복제한 경우: 값이 새로 채워진다.
+    ws2 = check(out / "차계부_2027-01.xlsx", "27' 1월")
+    if ws2["A1"].value != "2027'  1 월 차  량  운  행  일  지":
+        fail(f"A1 {ws2['A1'].value!r}")
+    if ws2["C4"].value != "발산역":
+        fail(f"C4 {ws2['C4'].value!r}")
+    if ws2["D4"].value != "LG평택":
+        fail(f"D4 {ws2['D4'].value!r}")
+    if ws2["I4"].value != "마곡 E-pit":
+        fail(f"I4 {ws2['I4'].value!r}")
+    if ws2["G4"].value != 42:
+        fail(f"G4 {ws2['G4'].value!r}")
+    if not ws2["A4"].value:
+        fail(f"A4(1일) {ws2['A4'].value!r}")
+    if not ws2["A34"].value:
+        fail(f"A34(31일) {ws2['A34'].value!r}")
+    print(f"   신규 확인: A1={ws2['A1'].value!r} C4={ws2['C4'].value!r} G4={ws2['G4'].value!r} L4={ws2['L4'].value!r}")
+
+    # 3) 드라이브에 있는 1개 시트 파일을 다시 받아 같은 달을 갱신하는 경로
     ws3 = check(out / "차계부_2026-12-갱신.xlsx", "26' 12월")
-    if ws3["C7"].value != "집":
-        fail(f"갱신 C7 {ws3['C7'].value!r}")
+    if ws3["C4"].value != "집:방화동":
+        fail(f"갱신 C4 {ws3['C4'].value!r}")
     print("ALL OK")
 
 
