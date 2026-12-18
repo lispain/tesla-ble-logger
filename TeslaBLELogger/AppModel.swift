@@ -234,6 +234,14 @@ final class AppModel: ObservableObject {
                 sample.latitude = phone.coordinate.latitude
                 sample.longitude = phone.coordinate.longitude
             }
+            // 표시 보장 2중 캐시: 서비스 캐시를 우회한 샘플(재연결 직후 등)이 와도
+            // 직전 기어·누적거리를 유지해 화면에서 사라지지 않게 한다.
+            if sample.gear == .unknown, let lastGear = self.lastSample?.gear {
+                sample.gear = lastGear
+            }
+            if sample.odometerKm == nil {
+                sample.odometerKm = self.lastSample?.odometerKm
+            }
             self.lastSample = sample
             // 화면 밖 표시(PiP)용 공유 상태와 단속·제한속도 서비스를 여기서 구동한다.
             // 대시보드 뷰가 떠 있지 않거나 앱이 백그라운드여도 갱신이 이어진다.

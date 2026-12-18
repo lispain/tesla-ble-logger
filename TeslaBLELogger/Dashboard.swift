@@ -193,7 +193,7 @@ final class LiveActivityManager: ObservableObject {
             destination: "", minutesToArrival: 0, kmToArrival: 0, speedLimitKmh: 0)
         state.speedKmh = Int(DriveLiveState.shared.displaySpeedKmh ?? sample.speedKmh
                              ?? Double(state.speedKmh))
-        state.gear = sample.gear.label
+        if sample.gear != .unknown { state.gear = sample.gear.label }
         if let battery = sample.batteryPercent { state.batteryPercent = battery }
         if let range = sample.rangeKm { state.rangeKm = Int(range) }
         if state.destination.isEmpty, let route = sample.routeDestination {

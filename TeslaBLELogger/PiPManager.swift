@@ -45,6 +45,8 @@ final class DriveLiveState: ObservableObject {
 
     /// PiP 왼쪽 기어 배지(P/R/N/D).
     func updateGear(_ gear: Gear) {
+        // unknown 샘플로 PiP 기어 배지를 '-'로 지우지 않는다.
+        guard gear != .unknown else { return }
         let label = gear.label
         if gearLabel != label { gearLabel = label }
     }

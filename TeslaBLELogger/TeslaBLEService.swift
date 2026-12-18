@@ -107,6 +107,12 @@ final class TeslaBLEService {
     }
 
     func startLogging(vin: String) {
+        // 기어·누적거리 캐시는 같은 차인 한 재연결·세션 재시작에도 유지한다.
+        // 차(VIN)가 바뀔 때만 지워 다른 차 값을 보여 주지 않는다.
+        if driveCacheVin != vin.uppercased() {
+            driveCacheVin = vin.uppercased()
+            resetKnownDriveCache()
+        }
         shouldStayConnected = true
         pollTask?.cancel()
         pollTask = Task { [weak self] in
@@ -126,7 +132,6 @@ final class TeslaBLEService {
         hasCachedChargeState = false
         hasCachedClimateState = false
         hasCachedTirePressure = false
-        resetKnownDriveCache()
         status = .idle
     }
 
@@ -136,7 +141,7 @@ final class TeslaBLEService {
     /// (차가 이미 깨워져 있으면 바로 성공하고, 아니면 빨리 wake로 넘어간다)
     private static let firstSessionAttemptTimeout: TimeInterval = 4
     /// 데이터 조회 실패 후 다음 시도까지 기다리는 시간(예전 5초 → 1초).
-    private static let dataRetryDelayNanoseconds: UInt64 = 1_000_000_000
+    private static let dataRetryDelayNanoseconds: UInt64 = 500_000_000
     /// 연결이 끊긴 뒤 재연결까지 기다리는 시간(예전 10초 → 2초).
     private static let reconnectDelayNanoseconds: UInt64 = 2_000_000_000
 
@@ -203,7 +208,6 @@ final class TeslaBLEService {
                 hasCachedChargeState = false
                 hasCachedClimateState = false
                 hasCachedTirePressure = false
-                resetKnownDriveCache()
                 lastChargeFetchAt = .distantPast
                 lastClimateFetchAt = .distantPast
                 lastTirePressureFetchAt = .distantPast
@@ -211,6 +215,7 @@ final class TeslaBLEService {
 
                 var failures = 0
                 while shouldStayConnected, !Task.isCancelled {
+                    let turnStartedAt = Date()
                     do {
                         let data = try await fetchDataWithFallbacks(vehicle, attempt: failures)
                         if failures > 0 { log("데이터 조회 성공 (재시도 \(failures)회 후)") }
@@ -220,11 +225,26 @@ final class TeslaBLEService {
                         // 직전에 확인한 값이 화면에서 사라지지 않게 캐시로 채운다.
                         let sample = sampleWithKnownDriveCache(from: data)
                         // 다음 턴부터는 이번에 읽은 기어 상태에 맞춰 요청 묶음과 간격을 고른다.
-                        isDrivingPoll = sample.gear.isDriving
+                        // N단·속도가 있는 unknown도 빠르게 읽어 기어 전환을 놓치지 않는다.
+                        isDrivingPoll = sample.gear.isDriving || sample.gear == .neutral
+                            || (sample.gear == .unknown && (sample.speedKmh ?? 0) > 1)
                         onSample?(sample)
-                        // 주행 중에는 0.2초로 속도·기어를 BLE가 응답하는 최대 속도로 갱신하고,
-                        // 주차 중에는 기존처럼 5초 간격으로 느슨하게 읽는다.
-                        try await Task.sleep(nanoseconds: isDrivingPoll ? 200_000_000 : 5_000_000_000)
+                        // 목표 주기: 주행 0.2초(5Hz), 주차 2초. 응답이 온 뒤 추가로 자는 게
+                        // 아니라 턴 시작부터 재서 남은 시간만 쉰다. BLE 응답 자체가 목표보다
+                        // 오래 걸리면 쉬지 않고 바로 다음 턴으로 가므로, 실제 주기는
+                        // max(목표, BLE 응답 시간)이 된다. 더 짧게 잡으면 요청만 쌓이고
+                        // vehicleBusy·실패가 늘어 오히려 갱신이 끊긴다.
+                        let turnElapsed = Date().timeIntervalSince(turnStartedAt)
+                        if isDrivingPoll, turnElapsed > 1,
+                           lastSlowTurnLogAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
+                            lastSlowTurnLogAt = Date()
+                            log("진단: BLE 폴링 턴이 느림 \(String(format: "%.1f", turnElapsed))초 (목표 0.2초)")
+                        }
+                        let targetInterval: TimeInterval = isDrivingPoll ? 0.2 : 2.0
+                        let remaining = targetInterval - turnElapsed
+                        if remaining > 0 {
+                            try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                        }
                     } catch {
                         failures += 1
                         // 주행 중 연속 실패는 초고속 폴링을 잠시 접고, 다음 턴에
@@ -259,7 +279,6 @@ final class TeslaBLEService {
                 hasCachedChargeState = false
                 hasCachedClimateState = false
                 hasCachedTirePressure = false
-                resetKnownDriveCache()
                 if shouldStayConnected && !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: Self.reconnectDelayNanoseconds)
                 }
@@ -274,14 +293,17 @@ final class TeslaBLEService {
         hasCachedChargeState = false
         hasCachedClimateState = false
         hasCachedTirePressure = false
-        resetKnownDriveCache()
     }
 
     /// 기어·누적거리 캐시. BLE 응답에 driveState 필드가 하나 빠지거나 주행 요청이
     /// 한 턴 실패해도 직전 유효 값을 유지해 화면의 기어·누적거리가 사라지지 않게 한다.
-    /// 세션이 새로 시작되거나 연결이 끊길 때 초기화한다.
+    /// 재연결·세션 재시작에도 유지하고, 차(VIN)가 바뀔 때만 초기화한다. 예전에는
+    /// 연결이 끊길 때마다 지워서, 재연결 직후 주행 응답이 빠진 첫 샘플이
+    /// 기어 '-'·누적거리 '-'로 화면을 덮었다.
     private var lastKnownGear: Gear = .unknown
     private var lastKnownOdometerKm: Double?
+    private var driveCacheVin: String?
+    private var lastSlowTurnLogAt: Date?
 
     private func resetKnownDriveCache() {
         lastKnownGear = .unknown
@@ -295,8 +317,12 @@ final class TeslaBLEService {
         } else {
             lastKnownGear = sample.gear
         }
-        if let odometerKm = sample.odometerKm {
-            lastKnownOdometerKm = odometerKm
+        // 누적거리는 0 이하이거나 직전 값보다 눈에 띄게 줄면 옛/깨진 응답으로 보고
+        // 캐시를 덮지 않는다. 그대로 받으면 캐시가 오염돼 이후 샘플까지 버려진다.
+        if let odometerKm = sample.odometerKm, odometerKm > 0,
+           odometerKm >= (lastKnownOdometerKm ?? 0) - 0.05 {
+            lastKnownOdometerKm = max(odometerKm, lastKnownOdometerKm ?? odometerKm)
+            sample.odometerKm = lastKnownOdometerKm
         } else {
             sample.odometerKm = lastKnownOdometerKm
         }
@@ -397,9 +423,9 @@ final class TeslaBLEService {
         // 덮어써 단속카메라·경로 안내가 15초마다 끊기므로, 실제로 받아온 턴에만 싣고
         // 나머지 턴은 비워 AppModel이 폰 GPS로 채우게 한다.
         let now = Date()
-        let refreshCharge = !isDrivingPoll || !hasCachedChargeState
+        var refreshCharge = !isDrivingPoll || !hasCachedChargeState
             || now.timeIntervalSince(lastChargeFetchAt) >= slowCategoryInterval
-        let refreshLocation = !isDrivingPoll
+        var refreshLocation = !isDrivingPoll
             || now.timeIntervalSince(lastLocationFetchAt) >= slowCategoryInterval
         // 온도·TPMS는 25초 간격 저빈도. 마지막 시도 시각 기준이라 실패해도 매 턴 되풀이하지 않는다.
         // 둘 다 시점이 되면 한 턴에는 climate만 읽고 다음 턴에 tirePressure를 읽어,
@@ -408,8 +434,23 @@ final class TeslaBLEService {
             || now.timeIntervalSince(lastClimateFetchAt) >= slowExtraCategoryInterval
         let tireDue = lastTirePressureFetchAt == .distantPast
             || now.timeIntervalSince(lastTirePressureFetchAt) >= slowExtraCategoryInterval
-        let refreshClimate = climateDue
-        let refreshTirePressure = tireDue && !climateDue
+        var refreshClimate = climateDue
+        var refreshTirePressure = tireDue && !climateDue
+
+        // 주행 중에는 느린 카테고리를 한 턴에 하나만 새로 읽는다. 충전+위치가 같은
+        // 턴에 겹치면 순차 요청 2번만큼 주행 샘플이 늦어진다. 미뤄진 카테고리는
+        // 다음 턴(0.2초 뒤)에 읽으므로 15·25초 간격은 사실상 그대로다.
+        if isDrivingPoll {
+            var slowDue = [refreshCharge, refreshLocation, refreshClimate, refreshTirePressure]
+            var pickedSlow = false
+            for index in slowDue.indices where slowDue[index] {
+                if pickedSlow { slowDue[index] = false } else { pickedSlow = true }
+            }
+            refreshCharge = slowDue[0]
+            refreshLocation = slowDue[1]
+            refreshClimate = slowDue[2]
+            refreshTirePressure = slowDue[3]
+        }
 
         // 주행(속도·기어·누적거리)을 먼저 읽어 주행 기록이 끊기지 않게 한다.
         do {
