@@ -922,9 +922,18 @@ final class HighwayRestService {
 
     nonisolated private static func parsePayload(_ data: Data)
         -> (rows: [[String: String]], totalCount: Int?, diagnostic: String) {
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let parsed = jsonPayload(json) {
-            return parsed
+        if let object = try? JSONSerialization.jsonObject(with: data) {
+            if let json = object as? [String: Any], let parsed = jsonPayload(json) {
+                return parsed
+            }
+            // 실제 응답은 문서 구조(response.body.items.item)와 다를 수 있다.
+            // statId를 가진 행 배열을 어디에 있든 찾아 쓴다.
+            if let rows = findChargerRows(object), !rows.isEmpty {
+                return (rows, findTotalCount(object), "정상 응답(구조 탐색) · 행 \(rows.count)")
+            }
+            let keys = (object as? [String: Any])?.keys.sorted().joined(separator: ",") ?? "배열"
+            return ([], findTotalCount(object),
+                    "JSON 파싱 결과 0행 · \(data.count)바이트 · 최상위 키 \(keys)")
         }
         let xml = xmlPayload(data)
         return (xml.rows, xml.totalCount,
@@ -949,15 +958,17 @@ final class HighwayRestService {
         if total == nil, let text = body?["totalCount"] as? String {
             total = Int(text)
         }
-        guard let items = body?["items"] as? [String: Any] else {
-            return ([], total, "items 없음 · resultCode=\(resultCode) · totalCount=\(total.map(String.init) ?? "-")")
-        }
         var raw: [Any] = []
-        if let list = items["item"] as? [Any] {
+        if let list = body?["items"] as? [Any] {
             raw = list
-        } else if let single = items["item"] as? [String: Any] {
-            raw = [single]
+        } else if let items = body?["items"] as? [String: Any] {
+            if let list = items["item"] as? [Any] {
+                raw = list
+            } else if let single = items["item"] as? [String: Any] {
+                raw = [single]
+            }
         }
+        guard !raw.isEmpty else { return nil }
         let rows = raw.compactMap { element -> [String: String]? in
             guard let dictionary = element as? [String: Any] else { return nil }
             var row: [String: String] = [:]
@@ -971,6 +982,47 @@ final class HighwayRestService {
             return row.isEmpty ? nil : row
         }
         return (rows, total, "정상 응답 · resultCode=\(resultCode.isEmpty ? "-" : resultCode) · totalCount=\(total.map(String.init) ?? "-")")
+    }
+
+    /// JSON 어디에 있든 statId를 가진 객체 배열을 행으로 바꾼다.
+    nonisolated private static func findChargerRows(_ object: Any) -> [[String: String]]? {
+        if let list = object as? [Any] {
+            let dicts = list.compactMap { $0 as? [String: Any] }
+            if dicts.count == list.count, !dicts.isEmpty,
+               dicts.contains(where: { $0["statId"] != nil }) {
+                return dicts.map { dictionary in
+                    var row: [String: String] = [:]
+                    for (key, value) in dictionary {
+                        if let string = value as? String { row[key] = string }
+                        else if let number = value as? NSNumber { row[key] = number.stringValue }
+                    }
+                    return row
+                }
+            }
+            for element in list {
+                if let rows = findChargerRows(element) { return rows }
+            }
+        } else if let dictionary = object as? [String: Any] {
+            for value in dictionary.values {
+                if let rows = findChargerRows(value) { return rows }
+            }
+        }
+        return nil
+    }
+
+    nonisolated private static func findTotalCount(_ object: Any) -> Int? {
+        if let dictionary = object as? [String: Any] {
+            if let number = dictionary["totalCount"] as? NSNumber { return number.intValue }
+            if let text = dictionary["totalCount"] as? String, let value = Int(text) { return value }
+            for value in dictionary.values {
+                if let found = findTotalCount(value) { return found }
+            }
+        } else if let list = object as? [Any] {
+            for element in list {
+                if let found = findTotalCount(element) { return found }
+            }
+        }
+        return nil
     }
 
     nonisolated private static func xmlPayload(_ data: Data) -> (rows: [[String: String]], totalCount: Int?) {
