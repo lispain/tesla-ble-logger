@@ -374,6 +374,34 @@ final class HighwayRestService {
             resolved.append(item)
         }
 
+        // 같은 휴게소의 반대 방면(예: 서울방향 주행 중 목포방향)이 같이 잡히면
+        // 경로 진행 방향 쪽만 남긴다. 안내 문구에 있는 방면이 정답이고,
+        // 없으면 진행 방향 오른쪽(우측통행)에 있는 쪽을 남긴다.
+        let guideDirections = Dictionary(grouping: guideRestPoints, by: { Self.baseName($0.name) })
+            .mapValues { Set($0.map { Self.restDirection($0.name) }.filter { !$0.isEmpty }) }
+        resolved = resolved.filter { candidate in
+            let direction = Self.restDirection(candidate.name)
+            guard !direction.isEmpty else { return true }
+            let base = Self.baseName(candidate.name)
+            let rivals = resolved.filter {
+                Self.baseName($0.name) == base
+                    && !Self.restDirection($0.name).isEmpty
+                    && Self.restDirection($0.name) != direction
+                    && abs($0.alongM - candidate.alongM) < 2000
+            }
+            guard !rivals.isEmpty else { return true }
+            if let guide = guideDirections[base], !guide.isEmpty {
+                return guide.contains(direction)
+            }
+            let mine = Self.signedOffsetM(polyline: polyline, lat: candidate.latitude, lon: candidate.longitude)
+            // 오른쪽이면 음수. 내가 오른쪽이고 상대가 왼쪽이면 나만 남는다.
+            return rivals.allSatisfy { rival in
+                let theirs = Self.signedOffsetM(polyline: polyline, lat: rival.latitude, lon: rival.longitude)
+                if (mine < 0) != (theirs < 0) { return mine < 0 }
+                return abs(mine) <= abs(theirs)
+            }
+        }
+
         var seeds: [RestAreaSeed] = []
         for candidate in resolved.prefix(30) {
             var seed = RestAreaSeed(id: "\(candidate.name)@\(Int(candidate.alongM))",
@@ -387,6 +415,33 @@ final class HighwayRestService {
         publish()
     }
 
+
+    /// 경로 진행 방향 기준 부호 있는 거리. 오른쪽이면 음수, 왼쪽이면 양수.
+    nonisolated private static func signedOffsetM(polyline: RoutePolyline, lat: Double, lon: Double) -> Double {
+        let metersPerDegLat = 111_320.0
+        let metersPerDegLon = 111_320.0 * cos(lat * .pi / 180)
+        var best = Double.greatestFiniteMagnitude
+        var bestSigned = 0.0
+        for index in 1..<max(1, polyline.points.count) {
+            let a = polyline.points[index - 1]
+            let b = polyline.points[index]
+            let ax = (a.lon - lon) * metersPerDegLon, ay = (a.lat - lat) * metersPerDegLat
+            let bx = (b.lon - lon) * metersPerDegLon, by = (b.lat - lat) * metersPerDegLat
+            let dx = bx - ax, dy = by - ay
+            let lengthSquared = dx * dx + dy * dy
+            var t = 0.0
+            if lengthSquared > 0 { t = max(0, min(1, -(ax * dx + ay * dy) / lengthSquared)) }
+            let px = ax + dx * t, py = ay + dy * t
+            let offset = (px * px + py * py).squareRoot()
+            if offset < best {
+                best = offset
+                // 진행 벡터 × (후보→투영점 반대) 부호로 좌우를 가른다.
+                let cross = dx * (-py) - dy * (-px)
+                bestSigned = cross >= 0 ? offset : -offset
+            }
+        }
+        return bestSigned
+    }
 
     nonisolated private static func isSameRestArea(_ lhs: RestAreaCandidate, _ rhs: RestAreaCandidate) -> Bool {
         let distance = GeoMath.distanceM(lat1: lhs.latitude, lon1: lhs.longitude,
