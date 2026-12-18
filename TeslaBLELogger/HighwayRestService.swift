@@ -5,7 +5,8 @@ import SwiftUI
 //
 // 경로(카카오 길찾기 좌표) 주변에서 휴게소를 찾고, 공공데이터포털의
 // 한국환경공단_전기자동차 충전소 정보(kind=C0, kindDetail=C001 = 고속도로 휴게소)에서
-// 휴게소별 NACS·DC콤보 기수와 사용 가능 기수를 붙인다.
+// 휴게소별 NACS·DC콤보 기수와 사용 가능 기수를 붙인다. 조회는 전국 일괄이 아니라
+// 경로상 휴게소가 속한 시도(zcode)만 지역별로 받아, 한 지역 실패가 전체를 막지 않게 한다.
 //
 // 키(data.go.kr)가 없거나 조회에 실패하면 기수 없이 커넥터 종류 아이콘만 남긴다.
 // 표시 순서는 항상 NACS → DC콤보.
@@ -117,7 +118,7 @@ private struct RestAreaCandidate: Sendable {
     var alongM: Double
 }
 
-private struct ChargerUnit: Codable {
+private struct ChargerUnit: Codable, Sendable {
     var chgerId: String
     var chgerType: Int
     var stat: Int
@@ -126,12 +127,15 @@ private struct ChargerUnit: Codable {
     var brand: String? = nil
 }
 
-private struct ChargerStation: Codable {
+private struct ChargerStation: Codable, Sendable {
     var statId: String
     var name: String
     var lat: Double
     var lon: Double
     var chargers: [ChargerUnit]
+    /// 시도 코드(zcode, 행정구역코드 앞 2자리). 지역별 조회·부분 실패 병합에 쓴다.
+    /// 예전 캐시에는 없어 nil로 읽힌다.
+    var zcode: String? = nil
 }
 
 private struct CachedStations: Codable {
@@ -181,9 +185,13 @@ private final class ItemXMLParser: NSObject, XMLParserDelegate {
     }
 }
 
-private struct StationFetchOutcome {
+private struct StationFetchOutcome: Sendable {
     var stations: [ChargerStation]?
     var diagnostic: String
+    /// 조회에 성공한 시도 코드. 전국 조회 성공이면 ["*"].
+    var succeededZcodes: [String] = []
+    /// 조회에 실패한 시도 코드. 이 지역은 옛 캐시를 유지한다.
+    var failedZcodes: [String] = []
 }
 
 // MARK: - 서비스
@@ -211,6 +219,13 @@ final class HighwayRestService {
     /// 키는 있는데 충전기 조회가 실패한 상태인지.
     private var stationsFetchFailed = false
     private var lastDataKey = ""
+    private var lastKakaoKey = ""
+    /// 휴게소 id → 시도 코드(zcode). 경로상 휴게소가 속한 지역만 조회하기 위한 것.
+    private var seedZcodes: [String: String] = [:]
+    /// 시도 경계 휴게소의 충전소가 옆 시도에 있을 때 함께 조회할 시도 코드.
+    private var extraZcodes: Set<String> = []
+    /// 지금 stations가 어느 시도까지 조회된 값인지. ["*"]면 전국 조회분이다.
+    private var stationsCoveredZcodes: Set<String> = []
     private var statusRetryTask: Task<Void, Never>?
     private var statusRetryCount = 0
 
@@ -220,11 +235,14 @@ final class HighwayRestService {
               kakaoKey: String, dataGoKrKey: String) {
         hasDataKey = !dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         lastDataKey = dataGoKrKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastKakaoKey = kakaoKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if routeKey == self.routeKey, rebuilding || !seeds.isEmpty {
             refreshStatusesIfNeeded(dataGoKrKey: dataGoKrKey)
             return
         }
         self.routeKey = routeKey
+        seedZcodes = [:]
+        extraZcodes = []
         generation += 1
         let generation = self.generation
         rebuilding = true
@@ -255,24 +273,13 @@ final class HighwayRestService {
         statusRefreshing = true
         let generation = self.generation
         Task {
-            let outcome = await Self.fetchStations(serviceKey: key)
+            await self.resolveSeedZcodes()
+            guard generation == self.generation else { self.statusRefreshing = false; return }
+            let outcome = await Self.fetchStations(serviceKey: key, zcodes: self.neededZcodes())
             self.statusRefreshing = false
             guard generation == self.generation else { return }
             self.onLog?("진단: 충전기 조회(갱신) · \(outcome.diagnostic)")
-            guard let fetched = outcome.stations, !fetched.isEmpty else {
-                self.stationsFetchFailed = self.stations.isEmpty
-                self.note = self.noteText()
-                self.publish()
-                self.scheduleStatusRetry()
-                return
-            }
-            self.stationsFetchFailed = false
-            self.statusRetryCount = 0
-            self.statusRetryTask?.cancel()
-            self.stations = fetched
-            self.stationsFetchedAt = Date()
-            self.saveStationCache()
-            self.applyChargers()
+            self.applyFetchOutcome(outcome)
         }
     }
 
@@ -281,6 +288,8 @@ final class HighwayRestService {
         statusRetryCount = 0
         generation += 1
         rebuilding = false
+        seedZcodes = [:]
+        extraZcodes = []
         routeKey = ""
         seeds = []
         note = ""
@@ -298,6 +307,8 @@ final class HighwayRestService {
         loadStationCacheIfNeeded()
         await searchRestAreas(polyline: polyline, guideRestPoints: guideRestPoints,
                               kakaoKey: kakaoKey, generation: generation)
+        guard generation == self.generation else { return }
+        await resolveSeedZcodes()
         guard generation == self.generation else { return }
         await fetchStationsIfNeeded(dataGoKrKey: dataGoKrKey, generation: generation)
         guard generation == self.generation else { return }
@@ -489,7 +500,10 @@ final class HighwayRestService {
         }
         // 첫 표시는 캐시로 즉시 보여 주되, 1분이 지난 캐시는 경로를 불러올 때
         // 백그라운드에서 최신 조회로 교체한다. 오래된 캐시가 그대로 남지 않게 한다.
-        let fresh = !stations.isEmpty && Date().timeIntervalSince(stationsFetchedAt) < 60
+        // 캐시가 신선해도 이 경로의 시도가 조회 범위에 없으면 새로 받아야 한다.
+        let needed = neededZcodes()
+        let covered = stationsCoveredZcodes.contains("*") || needed.allSatisfy { stationsCoveredZcodes.contains($0) }
+        let fresh = !stations.isEmpty && covered && Date().timeIntervalSince(stationsFetchedAt) < 60
         guard !fresh, !statusRefreshing else {
             note = noteText()
             publish()
@@ -497,23 +511,11 @@ final class HighwayRestService {
         }
         lastStatusAttempt = Date()
         statusRefreshing = true
-        let outcome = await Self.fetchStations(serviceKey: key)
+        let outcome = await Self.fetchStations(serviceKey: key, zcodes: needed)
         statusRefreshing = false
         guard generation == self.generation else { return }
         onLog?("진단: 충전기 조회(경로) · \(outcome.diagnostic)")
-        if let fetched = outcome.stations, !fetched.isEmpty {
-            stationsFetchFailed = false
-            statusRetryCount = 0
-            statusRetryTask?.cancel()
-            stations = fetched
-            stationsFetchedAt = Date()
-            saveStationCache()
-        } else if stations.isEmpty {
-            stationsFetchFailed = true
-            scheduleStatusRetry()
-        }
-        note = noteText()
-        publish()
+        applyFetchOutcome(outcome)
     }
 
     /// 조회 실패 시 펼침을 기다리지 않고 15초→30초→60초 간격으로 다시 시도한다.
@@ -530,6 +532,98 @@ final class HighwayRestService {
             guard !Task.isCancelled, let self, generation == self.generation else { return }
             self.refreshStatusesIfNeeded(dataGoKrKey: self.lastDataKey, force: true)
         }
+    }
+
+    /// 이 경로 휴게소들이 속한 시도 코드 목록. 하나도 못 구하면 빈 배열(=전국 조회 fallback).
+    private func neededZcodes() -> [String] {
+        Array(Set(seeds.compactMap { seedZcodes[$0.id] }).union(extraZcodes)).sorted()
+    }
+
+    /// 휴게소 좌표 → 시도 코드(zcode). 카카오 좌표→행정구역 변환을 쓰고,
+    /// 키가 없으면 캐시된 가까운 충전소의 zcode로 대신한다.
+    private func resolveSeedZcodes() async {
+        let missing = seeds.filter { seedZcodes[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        for seed in seeds {
+            // 캐시에 이 휴게소 근처 충전소가 있으면 그 시도도 조회 범위에 넣는다
+            // (휴게소는 이 시도, 충전소는 경계 너머 옆 시도인 경우 대비).
+            for station in stations {
+                guard let zcode = station.zcode,
+                      GeoMath.distanceM(lat1: seed.latitude, lon1: seed.longitude,
+                                        lat2: station.lat, lon2: station.lon) < 800 else { continue }
+                if seedZcodes[seed.id] == nil { seedZcodes[seed.id] = zcode }
+                extraZcodes.insert(zcode)
+            }
+        }
+        let unresolved = seeds.filter { seedZcodes[$0.id] == nil }
+        guard !unresolved.isEmpty, !lastKakaoKey.isEmpty else { return }
+        let apiKey = lastKakaoKey
+        let resolved = await withTaskGroup(of: (String, String?).self) { group -> [(String, String?)] in
+            for seed in unresolved {
+                group.addTask {
+                    (seed.id, await Self.regionZcode(lat: seed.latitude, lon: seed.longitude, apiKey: apiKey))
+                }
+            }
+            var collected: [(String, String?)] = []
+            for await item in group { collected.append(item) }
+            return collected
+        }
+        for (id, zcode) in resolved {
+            if let zcode { seedZcodes[id] = zcode }
+        }
+        onLog?("진단: 휴게소 지역 코드 · 휴게소 \(seeds.count)곳 · 시도 \(neededZcodes().joined(separator: ","))")
+    }
+
+    /// 카카오 좌표→행정구역 변환에서 시도 코드(행정구역코드 앞 2자리)만 뽑는다.
+    nonisolated private static func regionZcode(lat: Double, lon: Double, apiKey: String) async -> String? {
+        var components = URLComponents(string: "https://dapi.kakao.com/v2/local/geo/coord2regioncode.json")
+        components?.queryItems = [
+            URLQueryItem(name: "x", value: String(lon)),
+            URLQueryItem(name: "y", value: String(lat)),
+        ]
+        guard let url = components?.url else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("KakaoAK \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let documents = json["documents"] as? [[String: Any]] else { return nil }
+        // 법정동(B) 코드가 공공데이터 zcode와 같은 행정구역코드 체계다.
+        let document = documents.first { ($0["region_type"] as? String) == "B" } ?? documents.first
+        guard let code = document?["code"] as? String, code.count >= 2 else { return nil }
+        return String(code.prefix(2))
+    }
+
+    /// 지역별 조회 결과를 기존 stations와 합친다. 실패한 지역은 옛 값을 유지해
+    /// 한 지역 실패가 경로 전체 휴게소를 "?"로 만들지 않게 한다.
+    private func applyFetchOutcome(_ outcome: StationFetchOutcome) {
+        guard let fetched = outcome.stations else {
+            stationsFetchFailed = stations.isEmpty || !outcome.failedZcodes.isEmpty
+            note = noteText()
+            publish()
+            scheduleStatusRetry()
+            return
+        }
+        var merged: [String: ChargerStation] = [:]
+        for station in stations where station.zcode.map({ outcome.failedZcodes.contains($0) }) ?? false {
+            merged[station.statId] = station
+        }
+        for station in fetched { merged[station.statId] = station }
+        stations = Array(merged.values)
+        stationsFetchedAt = Date()
+        stationsCoveredZcodes = Set(outcome.succeededZcodes)
+            .union(stationsCoveredZcodes.intersection(Set(outcome.failedZcodes)))
+        saveStationCache()
+        if outcome.failedZcodes.isEmpty {
+            stationsFetchFailed = false
+            statusRetryCount = 0
+            statusRetryTask?.cancel()
+        } else {
+            stationsFetchFailed = true
+            scheduleStatusRetry()
+        }
+        applyChargers()
     }
 
     private func applyChargers() {
@@ -706,7 +800,49 @@ final class HighwayRestService {
 
     // MARK: 공공데이터 조회
 
-    nonisolated private static func fetchStations(serviceKey: String) async -> StationFetchOutcome {
+    /// 경로 휴게소가 속한 시도(zcode)만 조회한다. 지역마다 따로 받아 한 지역이
+    /// 실패해도 다른 지역 휴게소는 기수가 뜨게 한다. zcodes가 비면(지역 코드를
+    /// 못 구한 경우) 기존 전국 조회로 fallback한다.
+    nonisolated private static func fetchStations(serviceKey: String, zcodes: [String]) async -> StationFetchOutcome {
+        guard !zcodes.isEmpty else {
+            var outcome = await fetchStationsInRegion(serviceKey: serviceKey, zcode: nil)
+            if outcome.stations != nil { outcome.succeededZcodes = ["*"] }
+            outcome.diagnostic = "전국 조회(fallback) · " + outcome.diagnostic
+            return outcome
+        }
+        let outcomes = await withTaskGroup(of: (String, StationFetchOutcome).self) { group -> [(String, StationFetchOutcome)] in
+            for zcode in zcodes {
+                group.addTask { (zcode, await fetchStationsInRegion(serviceKey: serviceKey, zcode: zcode)) }
+            }
+            var collected: [(String, StationFetchOutcome)] = []
+            for await item in group { collected.append(item) }
+            return collected.sorted { $0.0 < $1.0 }
+        }
+        var stations: [ChargerStation] = []
+        var succeeded: [String] = []
+        var failed: [String] = []
+        var details: [String] = []
+        for (zcode, outcome) in outcomes {
+            if let fetched = outcome.stations, !fetched.isEmpty {
+                stations.append(contentsOf: fetched)
+                succeeded.append(zcode)
+            } else if outcome.stations != nil {
+                // 그 시도의 고속도로 휴게소 충전기가 0곳인 정상 응답도 성공으로 본다.
+                succeeded.append(zcode)
+            } else {
+                failed.append(zcode)
+            }
+            details.append("\(zcode): \(outcome.diagnostic)")
+        }
+        return StationFetchOutcome(
+            stations: stations.isEmpty && succeeded.isEmpty ? nil : stations,
+            diagnostic: "지역 조회 시도 \(zcodes.joined(separator: ",")) · 충전소 \(stations.count)곳"
+                + (failed.isEmpty ? "" : " · 실패 시도 \(failed.joined(separator: ","))")
+                + " · " + details.joined(separator: " / "),
+            succeededZcodes: succeeded, failedZcodes: failed)
+    }
+
+    nonisolated private static func fetchStationsInRegion(serviceKey: String, zcode: String?) async -> StationFetchOutcome {
         let trimmed = serviceKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return StationFetchOutcome(stations: nil, diagnostic: "키 없음")
@@ -727,8 +863,11 @@ final class HighwayRestService {
                 URLQueryItem(name: "kind", value: "C0"),
                 URLQueryItem(name: "kindDetail", value: "C001"),
             ]
+            if let zcode {
+                components?.queryItems?.append(URLQueryItem(name: "zcode", value: zcode))
+            }
             guard let url = components?.url else {
-                return StationFetchOutcome(stations: finish(rows), diagnostic: "URL 생성 실패 · 누적 행 \(rows.count)")
+                return StationFetchOutcome(stations: finish(rows, defaultZcode: zcode), diagnostic: "URL 생성 실패 · 누적 행 \(rows.count)")
             }
             var request = URLRequest(url: url)
             request.timeoutInterval = 20
@@ -738,11 +877,11 @@ final class HighwayRestService {
                 (data, response) = try await URLSession.shared.data(for: request)
             } catch {
                 // 네트워크 오류는 키 문제와 구분되게 남긴다 (키 자체는 기록하지 않는다).
-                return StationFetchOutcome(stations: finish(rows),
+                return StationFetchOutcome(stations: finish(rows, defaultZcode: zcode),
                                            diagnostic: "네트워크 오류 \((error as NSError).code) · 누적 행 \(rows.count)")
             }
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return StationFetchOutcome(stations: finish(rows),
+                return StationFetchOutcome(stations: finish(rows, defaultZcode: zcode),
                                            diagnostic: "HTTP \(http.statusCode) · 누적 행 \(rows.count)")
             }
             let payload = parsePayload(data)
@@ -769,14 +908,16 @@ final class HighwayRestService {
             if payload.rows.count < 9999 { break }
             page += 1
         }
-        let stations = finish(rows)
-        return StationFetchOutcome(stations: stations,
+        let stations = finish(rows, defaultZcode: zcode)
+        // 정상 응답인데 0행이면 그 지역에 휴게소 충전기가 없는 것으로 보고 성공 처리한다.
+        let resolved = stations ?? (lastDiagnostic.hasPrefix("정상 응답") ? [] : nil)
+        return StationFetchOutcome(stations: resolved,
                                    diagnostic: "\(lastDiagnostic) · 행 \(rows.count) · 충전소 \(stations?.count ?? 0)곳")
     }
 
-    nonisolated private static func finish(_ rows: [[String: String]]) -> [ChargerStation]? {
+    nonisolated private static func finish(_ rows: [[String: String]], defaultZcode: String?) -> [ChargerStation]? {
         guard !rows.isEmpty else { return nil }
-        return stations(from: rows)
+        return stations(from: rows, defaultZcode: defaultZcode)
     }
 
     nonisolated private static func parsePayload(_ data: Data)
@@ -841,7 +982,7 @@ final class HighwayRestService {
     }
 
     /// 충전기 행 → 충전소 단위 묶음.
-    nonisolated private static func stations(from rows: [[String: String]]) -> [ChargerStation] {
+    nonisolated private static func stations(from rows: [[String: String]], defaultZcode: String?) -> [ChargerStation] {
         var byId: [String: ChargerStation] = [:]
         for row in rows {
             if (row["delYn"] ?? "N").uppercased() == "Y" { continue }
@@ -854,8 +995,10 @@ final class HighwayRestService {
             let chgerId = row["chgerId"] ?? ""
             // 운영사: bnm(기관명) 우선, 없으면 busiNm(사업자명). busiId는 위 세 곳의 약어.
             let brand = brandName(bnm: row["bnm"], busiNm: row["busiNm"], busiId: row["busiId"])
+            let rowZcode = (row["zcode"] ?? "").trimmingCharacters(in: .whitespaces)
             var station = byId[statId] ?? ChargerStation(statId: statId, name: name,
-                                                         lat: lat, lon: lon, chargers: [])
+                                                         lat: lat, lon: lon, chargers: [],
+                                                         zcode: rowZcode.isEmpty ? defaultZcode : rowZcode)
             station.chargers.append(ChargerUnit(chgerId: chgerId, chgerType: type, stat: stat,
                                                 brand: brand))
             byId[statId] = station
@@ -888,6 +1031,7 @@ final class HighwayRestService {
         guard hasBrands else { return }
         stations = payload.stations
         stationsFetchedAt = payload.savedAt
+        stationsCoveredZcodes = Set(payload.stations.compactMap { $0.zcode })
     }
 }
 
