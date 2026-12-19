@@ -64,6 +64,32 @@ enum DriveSettingsKey {
     /// 기본값 2km, 범위 2~10km.
     static let waypointAutoSwitchKm = "settings.waypointAutoSwitchKm"
 
+    // 정션뷰(교차로 확대도) · 차선 안내 오버레이 (0.7.112)
+    /// 정션뷰(교차로 확대 이미지) 표시. 기본값 true.
+    static let junctionGuideEnabled = "settings.junctionGuideEnabled"
+    /// 정션뷰 세로 위치 프리셋("top"·"middle"·"bottom"). 기본값 "top".
+    static let junctionGuidePreset = "settings.junctionGuidePreset"
+    /// 정션뷰 좌우 오프셋(pt). -160~160, 기본값 0.
+    static let junctionGuideOffsetX = "settings.junctionGuideOffsetX"
+    /// 정션뷰 상하 오프셋(pt). -260~260, 기본값 0.
+    static let junctionGuideOffsetY = "settings.junctionGuideOffsetY"
+    /// 정션뷰 배율. 0.55~1.35, 기본값 1.0.
+    static let junctionGuideScale = "settings.junctionGuideScale"
+    /// 차선 안내 표시. 기본값 true.
+    static let laneGuideEnabled = "settings.laneGuideEnabled"
+    /// 차선 안내 세로 위치 프리셋("top"·"middle"·"bottom"). 기본값 "bottom".
+    static let laneGuidePreset = "settings.laneGuidePreset"
+    /// 차선 안내 좌우 오프셋(pt). -160~160, 기본값 0.
+    static let laneGuideOffsetX = "settings.laneGuideOffsetX"
+    /// 차선 안내 상하 오프셋(pt). -260~260, 기본값 0.
+    static let laneGuideOffsetY = "settings.laneGuideOffsetY"
+    /// 차선 안내 배율. 0.55~1.35, 기본값 1.0.
+    static let laneGuideScale = "settings.laneGuideScale"
+    /// 샘플 미리보기(실차 주행 전 비율·위치·크기 확인). 기본값 false.
+    static let guideSamplePreview = "settings.guideSamplePreview"
+    /// 샘플 정션뷰 비율("wide"·"portrait"·"square"). 기본값 "wide".
+    static let guideSampleAspect = "settings.guideSampleAspect"
+
     // 카카오내비 설정처럼 음성 안내를 항목별로 켜고 끈다(마스터는 voiceGuide).
     /// 과속·신호·구간·후면 단속 카메라 안내. 기본값 true.
     static let voiceCamera = "settings.voiceCamera"

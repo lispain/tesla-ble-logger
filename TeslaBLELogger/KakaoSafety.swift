@@ -140,6 +140,11 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     @Published var statusText = ""
     /// 카카오 단속 안내가 실제로 돌고 있는지. 주행 화면 맨 윗줄 표시에 쓴다.
     @Published var isGuiding = false
+    /// 정션뷰(교차로 확대 이미지). KNGuidance_RouteGuideDelegate의 imgDirection.directionImg를 그대로 발행한다.
+    /// 이미지가 없거나 안내가 끝나면 nil.
+    @Published var junctionImage: UIImage?
+    /// 차선 안내(좌→우 차로별 정보). KNGuide_Route.lane.laneInfos를 경량 모델로 옮겨 발행한다.
+    @Published var laneInfos: [RouteLaneInfo] = []
     private(set) var isRunning = false
     private var initializedKey = ""
     private var lastKatec: (x: Double, y: Double)?
@@ -258,6 +263,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         stopAlertTicker()
         alertCandidateKey = ""
         alertBaseSectionRemainM = nil
+        clearRouteGuideDisplay()
         guideSafeties = []
         aroundSafeties = []
         ActiveRouteSafetyFilter.shared.updateGuideSafetyKeys([])
@@ -331,6 +337,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             tripKeyActive = nil
             guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
             guidanceActive = true
+            clearRouteGuideDisplay()
             statusText = "카카오 단속 안내 중"
             onLog?("진단: 카카오 안내 목적지 없음 → 안전운행 모드")
             return
@@ -395,6 +402,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         tripGeneration += 1
         tripMakingKey = nil
         tripKeyActive = nil
+        clearRouteGuideDisplay()
         guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
         guidanceActive = true
         statusText = "카카오 단속 안내 중"
@@ -440,7 +448,31 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     /// KNTrip 경로 주행 모드에서 경로 안내 정보가 갱신될 때 호출된다.
     /// 경로 이탈 자동 재탐색(useAutoReroute 기본 켜짐)은 KNSDK가 내부적으로 처리한다.
     /// 화면 TBT·네비 모드는 기존 RouteGuideService가 맡고, 음성은 shouldPlayVoiceGuide 규칙을 따른다.
-    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateRouteGuide aRouteGuide: KNGuide_Route) {}
+    /// 여기서는 정션뷰(교차로 확대 이미지)와 차선 안내(laneInfos)만 발행한다.
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateRouteGuide aRouteGuide: KNGuide_Route) {
+        // aRouteGuide의 세부 항목 중 바뀐 것만 새 객체로 오고, 안 바뀐 항목은 이전과 같은 객체로 온다.
+        let image = aRouteGuide.imgDirection?.directionImg
+        let lanes: [RouteLaneInfo] = (aRouteGuide.lane?.laneInfos ?? []).map { info in
+            RouteLaneInfo(turnType: Int(info.turnType),
+                          highlightType: Int(info.highlightType),
+                          suggest: Int(info.suggest),
+                          pocketType: Int(info.pocketType),
+                          busType: Int(info.busType),
+                          facilityType: Int(info.facilityType),
+                          colorType: Int(info.colorType))
+        }
+        Task { @MainActor in
+            // UIImage는 내용 비교가 불가능해 참조 동일성으로만 중복 발행을 거른다.
+            if self.junctionImage !== image { self.junctionImage = image }
+            if self.laneInfos != lanes { self.laneInfos = lanes }
+        }
+    }
+
+    /// 정션뷰·차선 안내 표시를 비운다(안내 중지·안전운행 모드 복귀 시).
+    private func clearRouteGuideDisplay() {
+        if junctionImage != nil { junctionImage = nil }
+        if !laneInfos.isEmpty { laneInfos = [] }
+    }
 
     // MARK: KNGuidance_SafetyGuideDelegate
 
@@ -1048,6 +1080,8 @@ final class KakaoSafetyService: ObservableObject {
     @Published var alert: CameraAlert?
     @Published var statusText = ""
     @Published var isGuiding = false
+    @Published var junctionImage: UIImage?
+    @Published var laneInfos: [RouteLaneInfo] = []
     var onLog: ((String) -> Void)?
     func startIfNeeded(nativeKey: String) {}
     func stop() {}

@@ -600,39 +600,45 @@ struct DashboardView: View {
     /// [이번 구간·주행 시간·누적거리] 카드와 탭바까지 스크롤 없이 한 화면에 들어오게 한다.
     private var dashboardContent: some View {
         GeometryReader { geo in
-            ScrollView {
-                VStack(spacing: 10) {
-                    statusLine
-                    // 상단 단속 카메라 배너는 없앴다. 카메라 안내는 속도계 오른쪽 아래
-                    // 제한속도 표지판 밑의 거리 배지로만 보여 준다.
-                    destinationCard
-                    // 경로 상세는 아래 [속도계·배터리·하단 카드]를 밀어내지 않고
-                    // 그 위로 겹쳐 펼친다. 아래 UI는 제자리에 고정된다.
-                    ZStack(alignment: .top) {
-                        VStack(spacing: 10) {
-                            gauge(sample: model.lastSample)
-                            if let sample = model.lastSample {
-                                batteryRow(sample)
-                                tripSummaryCard(sample)
-                            } else {
-                                emptyCard
+            ZStack(alignment: .topLeading) {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        statusLine
+                        // 상단 단속 카메라 배너는 없앴다. 카메라 안내는 속도계 오른쪽 아래
+                        // 제한속도 표지판 밑의 거리 배지로만 보여 준다.
+                        destinationCard
+                        // 경로 상세는 아래 [속도계·배터리·하단 카드]를 밀어내지 않고
+                        // 그 위로 겹쳐 펼친다. 아래 UI는 제자리에 고정된다.
+                        ZStack(alignment: .top) {
+                            VStack(spacing: 10) {
+                                gauge(sample: model.lastSample)
+                                if let sample = model.lastSample {
+                                    batteryRow(sample)
+                                    tripSummaryCard(sample)
+                                } else {
+                                    emptyCard
+                                }
+                                footer
                             }
-                            footer
-                        }
-                        if routePanelExpanded, let guide = routeGuide.guide {
-                            routeDetailPanel(guide, listMaxHeight: routeDetailListHeight(geo.size.height))
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                                .zIndex(1)
+                            if routePanelExpanded, let guide = routeGuide.guide {
+                                routeDetailPanel(guide, listMaxHeight: routeDetailListHeight(geo.size.height))
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                    .zIndex(1)
+                            }
                         }
                     }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 4)
+                    .padding(.bottom, 16)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 4)
-                .padding(.bottom, 16)
+                // 경로 상세를 펼치면 바깥 ScrollView의 스크롤을 끈다. 바깥·안쪽이 모두
+                // 세로 ScrollView라 그대로 두면 제스처가 서로 막혀 패널 목록이 스크롤되지 않는다.
+                .scrollDisabled(routePanelExpanded)
+                // 정션뷰·차선 안내 오버레이(0.7.112): 설정한 위치·크기대로 계기판 위에 띄운다.
+                RouteGuideOverlayLayer(junctionImage: kakaoSafety.junctionImage,
+                                       laneInfos: kakaoSafety.laneInfos,
+                                       containerSize: geo.size)
             }
-            // 경로 상세를 펼치면 바깥 ScrollView의 스크롤을 끈다. 바깥·안쪽이 모두
-            // 세로 ScrollView라 그대로 두면 제스처가 서로 막혀 패널 목록이 스크롤되지 않는다.
-            .scrollDisabled(routePanelExpanded)
         }
     }
 

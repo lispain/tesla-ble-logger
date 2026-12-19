@@ -1,0 +1,582 @@
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
+
+// MARK: - 정션뷰(교차로 확대도) · 차선 안내 공통 모델
+//
+// 카카오내비 SDK(KNSDK)의 KNGuide_Route에서 받은 교차로 이미지(imgDirection)와
+// 차선 정보(lane.laneInfos)를 화면에 그리기 위한 경량 모델·오버레이 컴포넌트.
+// 계기판(DashboardView)과 내비 모드(NaviModeView)가 같은 오버레이 레이어를 쓴다.
+
+/// 차선 하나의 경량 정보. KNLane_LaneInfo(SInt8 7개 필드)를 Int로 옮긴 것이다.
+struct RouteLaneInfo: Equatable {
+    /// 방향 비트마스크: bit0 유턴, bit1 좌회전, bit2 좌측, bit3 직진, bit4 우측, bit5 우회전.
+    var turnType: Int = 0
+    /// 진행 차로 강조(0 = 강조 없음, 그 밖 = 강조).
+    var highlightType: Int = 0
+    /// 추천 차선(1 = 추천).
+    var suggest: Int = 0
+    /// 포켓 차로(0 = 일반, 그 밖 = 짧게 갈라지는 포켓 차로).
+    var pocketType: Int = 0
+    /// 버스전용차로(0 = 일반, 그 밖 = 버스전용).
+    var busType: Int = 0
+    /// 시설물 종별.
+    var facilityType: Int = 0
+    /// 유도선 색상(KNRGLaneColor: -1 없음, 0 분홍, 1 연한녹색, 2 녹색, 3 하늘색).
+    var colorType: Int = -1
+}
+
+/// 차선 안내 turnType 비트마스크.
+enum LaneTurnBit {
+    static let uTurn = 1 << 0       // 1  유턴
+    static let leftTurn = 1 << 1    // 2  좌회전
+    static let leftSide = 1 << 2    // 4  좌측
+    static let straight = 1 << 3    // 8  직진
+    static let rightSide = 1 << 4   // 16 우측
+    static let rightTurn = 1 << 5   // 32 우회전
+}
+
+/// 차선 화살표 종류.
+enum LaneArrowKind: Equatable {
+    case uTurn, leftTurn, leftSide, straight, rightSide, rightTurn
+
+    /// turnType 비트마스크에서 화살표 종류를 왼쪽→오른쪽 순서로 뽑는다.
+    static func kinds(for turnType: Int) -> [LaneArrowKind] {
+        var result: [LaneArrowKind] = []
+        if turnType & LaneTurnBit.uTurn != 0 { result.append(.uTurn) }
+        if turnType & LaneTurnBit.leftTurn != 0 { result.append(.leftTurn) }
+        if turnType & LaneTurnBit.leftSide != 0 { result.append(.leftSide) }
+        if turnType & LaneTurnBit.straight != 0 { result.append(.straight) }
+        if turnType & LaneTurnBit.rightSide != 0 { result.append(.rightSide) }
+        if turnType & LaneTurnBit.rightTurn != 0 { result.append(.rightTurn) }
+        return result
+    }
+}
+
+// MARK: - 위치 프리셋
+
+/// 정션뷰·차선 안내의 세로 위치 프리셋. 컨테이너 높이 대비 비율로 잡는다.
+enum RouteOverlayPreset {
+    static let options = ["top", "middle", "bottom"]
+
+    static func label(_ preset: String) -> String {
+        switch preset {
+        case "middle": return "중단"
+        case "bottom": return "하단"
+        default: return "상단"
+        }
+    }
+
+    static func fraction(_ preset: String) -> CGFloat {
+        switch preset {
+        case "middle": return 0.50
+        case "bottom": return 0.76
+        default: return 0.24
+        }
+    }
+}
+
+/// 샘플 미리보기 정션뷰 비율 선택.
+enum GuideSampleAspect {
+    static let options: [(value: String, label: String)] = [
+        ("wide", "가로형"), ("portrait", "세로형"), ("square", "정사각")
+    ]
+
+    static func normalized(_ aspect: String) -> String {
+        aspect == "portrait" || aspect == "square" ? aspect : "wide"
+    }
+}
+
+// MARK: - 차선 화살표 (직접 그리는 도형)
+
+/// 차선 안내 한 칸의 화살표. 유턴은 TBT와 같은 한국식 세로 유턴(KoreanUturnIcon)을 쓴다.
+struct LaneArrowIcon: View {
+    let kind: LaneArrowKind
+    let size: CGFloat
+    var color: Color = .white
+
+    var body: some View {
+        if kind == .uTurn {
+            KoreanUturnIcon(size: size, weight: .heavy)
+                .foregroundStyle(color)
+        } else {
+            ZStack {
+                LaneArrowStemShape(kind: kind)
+                    .stroke(color, style: StrokeStyle(lineWidth: max(1.2, size * 0.13),
+                                                     lineCap: .round, lineJoin: .round))
+                LaneArrowHeadShape(kind: kind)
+                    .fill(color)
+            }
+            .frame(width: size, height: size)
+        }
+    }
+}
+
+/// 100×100 기준 좌표를 화면 사각형 안 정사각형(가운데 정렬)으로 옮긴다.
+private func laneUnitPoint(_ x: CGFloat, _ y: CGFloat, in rect: CGRect) -> CGPoint {
+    let side = min(rect.width, rect.height)
+    let scale = side / 100
+    let originX = rect.midX - side / 2
+    let originY = rect.midY - side / 2
+    return CGPoint(x: originX + x * scale, y: originY + y * scale)
+}
+
+struct LaneArrowStemShape: Shape {
+    let kind: LaneArrowKind
+
+    func path(in rect: CGRect) -> Path {
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { laneUnitPoint(x, y, in: rect) }
+        var path = Path()
+        switch kind {
+        case .straight:
+            path.move(to: p(50, 90))
+            path.addLine(to: p(50, 36))
+        case .leftTurn:
+            path.move(to: p(66, 90))
+            path.addLine(to: p(66, 48))
+            path.addQuadCurve(to: p(44, 26), control: p(66, 26))
+            path.addLine(to: p(32, 26))
+        case .rightTurn:
+            path.move(to: p(34, 90))
+            path.addLine(to: p(34, 48))
+            path.addQuadCurve(to: p(56, 26), control: p(34, 26))
+            path.addLine(to: p(68, 26))
+        case .leftSide:
+            path.move(to: p(76, 88))
+            path.addLine(to: p(43, 44))
+        case .rightSide:
+            path.move(to: p(24, 88))
+            path.addLine(to: p(57, 44))
+        case .uTurn:
+            break
+        }
+        return path
+    }
+}
+
+struct LaneArrowHeadShape: Shape {
+    let kind: LaneArrowKind
+
+    func path(in rect: CGRect) -> Path {
+        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { laneUnitPoint(x, y, in: rect) }
+        var path = Path()
+        switch kind {
+        case .straight:
+            path.move(to: p(50, 4))
+            path.addLine(to: p(24, 38))
+            path.addLine(to: p(76, 38))
+            path.closeSubpath()
+        case .leftTurn:
+            path.move(to: p(4, 26))
+            path.addLine(to: p(36, 8))
+            path.addLine(to: p(36, 44))
+            path.closeSubpath()
+        case .rightTurn:
+            path.move(to: p(96, 26))
+            path.addLine(to: p(64, 8))
+            path.addLine(to: p(64, 44))
+            path.closeSubpath()
+        case .leftSide:
+            path.move(to: p(20, 14))
+            path.addLine(to: p(52, 29))
+            path.addLine(to: p(28, 47))
+            path.closeSubpath()
+        case .rightSide:
+            path.move(to: p(80, 14))
+            path.addLine(to: p(48, 29))
+            path.addLine(to: p(72, 47))
+            path.closeSubpath()
+        case .uTurn:
+            break
+        }
+        return path
+    }
+}
+
+// MARK: - 차선 안내 컴포넌트
+
+/// 차선을 좌→우로 나열하고 차로별 방향 화살표·추천 차로·포켓/버스전용·유도선 색상을 그린다.
+struct LaneGuideView: View {
+    let lanes: [RouteLaneInfo]
+    var scale: CGFloat = 1
+    var isSample = false
+
+    var body: some View {
+        let s = max(0.4, min(scale, 1.5))
+        let laneWidth = 30 * s
+        let laneHeight = 58 * s
+        let spacing = 5 * s
+        HStack(alignment: .center, spacing: spacing) {
+            ForEach(Array(lanes.enumerated()), id: \.offset) { _, lane in
+                LaneCell(info: lane, width: laneWidth, height: laneHeight, scale: s)
+            }
+        }
+        .padding(.horizontal, 12 * s)
+        .padding(.top, isSample ? 22 * s : 10 * s)
+        .padding(.bottom, 10 * s)
+        .background(DriveTheme.card.opacity(0.94))
+        .clipShape(RoundedRectangle(cornerRadius: 18 * s, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18 * s, style: .continuous)
+                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        .overlay(alignment: .topLeading) {
+            if isSample {
+                Text("샘플")
+                    .font(.system(size: 10 * s, weight: .heavy))
+                    .foregroundStyle(DriveTheme.orange)
+                    .padding(.horizontal, 6 * s)
+                    .padding(.vertical, 2 * s)
+                    .background(Color.black.opacity(0.5))
+                    .clipShape(Capsule())
+                    .padding(6 * s)
+            }
+        }
+        .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 3)
+    }
+}
+
+/// 차선 한 칸: 방향 화살표 + 강조/추천/포켓/버스전용 + 바닥 유도선 색상.
+private struct LaneCell: View {
+    let info: RouteLaneInfo
+    let width: CGFloat
+    let height: CGFloat
+    let scale: CGFloat
+
+    private var isHighlighted: Bool { info.highlightType != 0 }
+    private var isSuggested: Bool { info.suggest != 0 }
+    private var isPocket: Bool { info.pocketType != 0 }
+    private var isBus: Bool { info.busType != 0 }
+
+    /// KNRGLaneColor 유도선 색상.
+    private var guideLineColor: Color {
+        switch info.colorType {
+        case 0: return Color(red: 1.0, green: 0.42, blue: 0.72)   // 분홍
+        case 1: return Color(red: 0.62, green: 0.92, blue: 0.45)  // 연한녹색
+        case 2: return DriveTheme.green                           // 녹색
+        case 3: return Color(red: 0.35, green: 0.78, blue: 1.0)   // 하늘색
+        default: return isSuggested ? DriveTheme.blue : Color.white.opacity(0.22)
+        }
+    }
+
+    private var cellFill: LinearGradient {
+        let colors: [Color]
+        if isSuggested {
+            colors = [DriveTheme.blue, DriveTheme.blueDeep]
+        } else if isHighlighted {
+            colors = [DriveTheme.blue.opacity(0.58), DriveTheme.blueDeep.opacity(0.58)]
+        } else if isBus {
+            colors = [Color(red: 0.16, green: 0.45, blue: 0.78).opacity(0.55),
+                      Color(red: 0.10, green: 0.30, blue: 0.54).opacity(0.55)]
+        } else {
+            colors = [Color.white.opacity(0.08), Color.white.opacity(0.05)]
+        }
+        return LinearGradient(colors: colors, startPoint: .top, endPoint: .bottom)
+    }
+
+    private var borderColor: Color {
+        if isSuggested { return Color.white.opacity(0.92) }
+        if isHighlighted { return Color.white.opacity(0.45) }
+        return Color.white.opacity(0.14)
+    }
+
+    private var borderWidth: CGFloat {
+        isSuggested ? 1.6 * scale : 1.0 * scale
+    }
+
+    private var arrowColor: Color {
+        if isSuggested || isHighlighted { return .white }
+        if isPocket { return Color.white.opacity(0.72) }
+        return Color.white.opacity(0.88)
+    }
+
+    var body: some View {
+        let kinds = LaneArrowKind.kinds(for: info.turnType)
+        let shownKinds = kinds.isEmpty ? [LaneArrowKind.straight] : Array(kinds.prefix(2))
+        let arrowSize = shownKinds.count > 1 ? width * 0.52 : width * 0.72
+        ZStack {
+            RoundedRectangle(cornerRadius: 8 * scale, style: .continuous)
+                .fill(cellFill)
+            if isPocket {
+                // 포켓 차로: 점선 테두리로 짧게 갈라지는 차로임을 표시한다.
+                RoundedRectangle(cornerRadius: 8 * scale, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.45),
+                                  style: StrokeStyle(lineWidth: 1.2 * scale,
+                                                     dash: [4 * scale, 3 * scale]))
+            } else {
+                RoundedRectangle(cornerRadius: 8 * scale, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: borderWidth)
+            }
+            VStack(spacing: 1 * scale) {
+                if isBus {
+                    Image(systemName: "bus.fill")
+                        .font(.system(size: 9 * scale, weight: .heavy))
+                        .foregroundStyle(Color(red: 0.55, green: 0.88, blue: 1.0))
+                        .frame(height: 11 * scale)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    ForEach(Array(shownKinds.enumerated()), id: \.offset) { _, kind in
+                        LaneArrowIcon(kind: kind, size: arrowSize, color: arrowColor)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
+                Capsule()
+                    .fill(guideLineColor)
+                    .frame(width: width * 0.52, height: 4 * scale)
+                    .padding(.bottom, 5 * scale)
+            }
+            .padding(.top, 6 * scale)
+            .padding(.horizontal, 2 * scale)
+        }
+        .frame(width: width, height: height)
+    }
+}
+
+// MARK: - 정션뷰 컴포넌트
+
+/// 정션뷰(교차로 확대 이미지) 카드. 이미지 원본 종횡비를 그대로 유지해
+/// 가로형·세로형·정사각 어떤 비율이 와도 찌그러지지 않게 `.aspectRatio(contentMode: .fit)`으로 그린다.
+struct JunctionGuideCard: View {
+    let image: UIImage
+    let width: CGFloat
+    var isSample = false
+
+    var body: some View {
+        let aspect: CGFloat = {
+            guard image.size.width > 0, image.size.height > 0 else { return 0.6 }
+            return image.size.height / image.size.width
+        }()
+        Image(uiImage: image)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: width, height: width * aspect)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .padding(6)
+            .background(DriveTheme.card.opacity(0.94))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+            )
+            .overlay(alignment: .topLeading) {
+                if isSample {
+                    Text("샘플")
+                        .font(.system(size: 10, weight: .heavy))
+                        .foregroundStyle(DriveTheme.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.5))
+                        .clipShape(Capsule())
+                        .padding(10)
+                }
+            }
+            .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: 3)
+    }
+}
+
+// MARK: - 계기판·내비 모드 공용 오버레이 레이어
+
+/// 화면 위에 정션뷰·차선 안내(또는 샘플 미리보기)를 설정된 위치·크기대로 띄운다.
+/// 터치는 통과시켜 아래 버튼·스크롤을 막지 않는다.
+struct RouteGuideOverlayLayer: View {
+    var junctionImage: UIImage?
+    var laneInfos: [RouteLaneInfo]
+    var containerSize: CGSize
+
+    @AppStorage(DriveSettingsKey.junctionGuideEnabled) private var junctionEnabled = true
+    @AppStorage(DriveSettingsKey.junctionGuidePreset) private var junctionPreset = "top"
+    @AppStorage(DriveSettingsKey.junctionGuideOffsetX) private var junctionOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.junctionGuideOffsetY) private var junctionOffsetY = 0.0
+    @AppStorage(DriveSettingsKey.junctionGuideScale) private var junctionScale = 1.0
+    @AppStorage(DriveSettingsKey.laneGuideEnabled) private var laneEnabled = true
+    @AppStorage(DriveSettingsKey.laneGuidePreset) private var lanePreset = "bottom"
+    @AppStorage(DriveSettingsKey.laneGuideOffsetX) private var laneOffsetX = 0.0
+    @AppStorage(DriveSettingsKey.laneGuideOffsetY) private var laneOffsetY = 0.0
+    @AppStorage(DriveSettingsKey.laneGuideScale) private var laneScale = 1.0
+    @AppStorage(DriveSettingsKey.guideSamplePreview) private var samplePreview = false
+    @AppStorage(DriveSettingsKey.guideSampleAspect) private var sampleAspect = "wide"
+
+    var body: some View {
+        let shownJunction: UIImage? = {
+            guard junctionEnabled else { return nil }
+            if samplePreview {
+                return SampleGuideContent.junctionImage(aspect: sampleAspect)
+            }
+            return junctionImage
+        }()
+        let shownLanes: [RouteLaneInfo] = {
+            guard laneEnabled else { return [] }
+            if samplePreview { return SampleGuideContent.sampleLaneInfos }
+            return laneInfos
+        }()
+        ZStack {
+            if let image = shownJunction {
+                JunctionGuideCard(image: image,
+                                  width: junctionWidth(for: image),
+                                  isSample: samplePreview)
+                    .offset(x: CGFloat(clampOffset(junctionOffsetX, limit: 160)),
+                            y: yOffset(preset: junctionPreset, offsetY: junctionOffsetY))
+            }
+            if !shownLanes.isEmpty {
+                LaneGuideView(lanes: shownLanes,
+                              scale: CGFloat(clampScale(laneScale)),
+                              isSample: samplePreview)
+                    .offset(x: CGFloat(clampOffset(laneOffsetX, limit: 160)),
+                            y: yOffset(preset: lanePreset, offsetY: laneOffsetY))
+            }
+        }
+        .frame(width: containerSize.width, height: containerSize.height)
+        .allowsHitTesting(false)
+    }
+
+    /// 기준 너비(컨테이너 폭의 62%, 최대 300pt)에 배율을 곱하고,
+    /// 이미지 원본 비율로 높이를 잡아 화면 높이의 58%를 넘으면 비율을 유지한 채 줄인다.
+    private func junctionWidth(for image: UIImage) -> CGFloat {
+        let aspect: CGFloat = {
+            guard image.size.width > 0, image.size.height > 0 else { return 0.6 }
+            return image.size.height / image.size.width
+        }()
+        let scale = CGFloat(clampScale(junctionScale))
+        var width = min(max(containerSize.width, 1) * 0.62, 300) * scale
+        let maxHeight = max(120, containerSize.height * 0.58)
+        if width * aspect > maxHeight {
+            width = maxHeight / aspect
+        }
+        return max(60, width)
+    }
+
+    private func yOffset(preset: String, offsetY: Double) -> CGFloat {
+        containerSize.height * (RouteOverlayPreset.fraction(preset) - 0.5) + CGFloat(clampOffset(offsetY, limit: 260))
+    }
+
+    private func clampScale(_ value: Double) -> Double {
+        min(max(value, 0.55), 1.35)
+    }
+
+    private func clampOffset(_ value: Double, limit: Double) -> Double {
+        min(max(value, -limit), limit)
+    }
+}
+
+// MARK: - 샘플 미리보기 (실차 주행 전 비율·위치·크기 확인)
+
+enum SampleGuideContent {
+    /// 4차선 샘플: 좌회전(포켓), 직진 추천 2개(초록 유도선), 직진+우회전(버스전용·하늘색 유도선).
+    static let sampleLaneInfos: [RouteLaneInfo] = [
+        RouteLaneInfo(turnType: LaneTurnBit.leftTurn, highlightType: 0, suggest: 0,
+                      pocketType: 1, busType: 0, facilityType: 0, colorType: -1),
+        RouteLaneInfo(turnType: LaneTurnBit.straight, highlightType: 1, suggest: 1,
+                      pocketType: 0, busType: 0, facilityType: 0, colorType: 2),
+        RouteLaneInfo(turnType: LaneTurnBit.straight, highlightType: 1, suggest: 1,
+                      pocketType: 0, busType: 0, facilityType: 0, colorType: 2),
+        RouteLaneInfo(turnType: LaneTurnBit.straight | LaneTurnBit.rightTurn, highlightType: 0, suggest: 0,
+                      pocketType: 0, busType: 1, facilityType: 0, colorType: 3)
+    ]
+
+    private static var junctionCache: [String: UIImage] = [:]
+
+    /// 샘플 정션뷰 도식 이미지(가로형/세로형/정사각). 실제 이미지 비율이 제각각이어도
+    /// 카드가 원본 비율대로 맞추는지 확인할 수 있게 세 가지 비율을 제공한다.
+    static func junctionImage(aspect: String) -> UIImage {
+        let key = GuideSampleAspect.normalized(aspect)
+        if let cached = junctionCache[key] { return cached }
+        let size: CGSize
+        switch key {
+        case "portrait": size = CGSize(width: 320, height: 480)
+        case "square": size = CGSize(width: 400, height: 400)
+        default: size = CGSize(width: 520, height: 330)
+        }
+        let image = drawJunction(size: size, aspect: key)
+        junctionCache[key] = image
+        return image
+    }
+
+    /// 교차로 확대도 도식: 세로 도로에서 올라와 왼쪽으로 꺾이는 파란 경로선 + 차로 구분선·직진 화살표.
+    private static func drawJunction(size: CGSize, aspect: String) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let W = size.width, H = size.height
+            let cg = ctx.cgContext
+            let minSide = min(W, H)
+            let roadColor = UIColor(white: 0.24, alpha: 1.0)
+            let cx = W * (aspect == "portrait" ? 0.55 : 0.52)
+            let cy = H * (aspect == "portrait" ? 0.36 : 0.44)
+            let vRoadW = aspect == "portrait" ? W * 0.46 : min(W * 0.34, H * 0.46)
+            let hRoadH = aspect == "portrait" ? H * 0.20 : min(W * 0.28, H * 0.34)
+
+            // 도로면
+            cg.setFillColor(roadColor.cgColor)
+            cg.fill(CGRect(x: cx - vRoadW / 2, y: 0, width: vRoadW, height: H))
+            cg.fill(CGRect(x: 0, y: cy - hRoadH / 2, width: W, height: hRoadH))
+
+            // 차로 구분선(점선)
+            let divider = UIColor(white: 0.85, alpha: 0.38)
+            let lineW = max(1.5, minSide * 0.010)
+            let dash: [CGFloat] = [minSide * 0.035, minSide * 0.028]
+            func dashed(_ a: CGPoint, _ b: CGPoint) {
+                cg.saveGState()
+                cg.setStrokeColor(divider.cgColor)
+                cg.setLineWidth(lineW)
+                cg.setLineDash(phase: 0, lengths: dash)
+                cg.move(to: a)
+                cg.addLine(to: b)
+                cg.strokePath()
+                cg.restoreGState()
+            }
+            let vx = vRoadW * 0.17
+            let hy = hRoadH * 0.17
+            dashed(CGPoint(x: cx - vx, y: 2), CGPoint(x: cx - vx, y: cy - hRoadH / 2 - 4))
+            dashed(CGPoint(x: cx - vx, y: cy + hRoadH / 2 + 4), CGPoint(x: cx - vx, y: H - 2))
+            dashed(CGPoint(x: cx + vx, y: 2), CGPoint(x: cx + vx, y: cy - hRoadH / 2 - 4))
+            dashed(CGPoint(x: cx + vx, y: cy + hRoadH / 2 + 4), CGPoint(x: cx + vx, y: H - 2))
+            dashed(CGPoint(x: 2, y: cy - hy), CGPoint(x: cx - vRoadW / 2 - 4, y: cy - hy))
+            dashed(CGPoint(x: 2, y: cy + hy), CGPoint(x: cx - vRoadW / 2 - 4, y: cy + hy))
+
+            // 파란 경로선: 아래에서 위로 → 교차로에서 왼쪽으로 꺾는다.
+            let routeColor = UIColor(red: 0.18, green: 0.50, blue: 1.0, alpha: 1.0)
+            let cornerR = min(vRoadW, hRoadH) * 0.42
+            let tip = CGPoint(x: W * 0.05, y: cy)
+            let headLen = minSide * 0.14
+            let headHalf = minSide * 0.10
+            let route = UIBezierPath()
+            route.move(to: CGPoint(x: cx, y: H * 0.985))
+            route.addLine(to: CGPoint(x: cx, y: cy + cornerR))
+            route.addArc(withCenter: CGPoint(x: cx - cornerR, y: cy + cornerR), radius: cornerR,
+                         startAngle: 0, endAngle: -.pi / 2, clockwise: false)
+            route.addLine(to: CGPoint(x: tip.x + headLen - 2, y: cy))
+            route.lineWidth = minSide * 0.075
+            route.lineCapStyle = .round
+            route.lineJoinStyle = .round
+            routeColor.setStroke()
+            route.stroke()
+            let head = UIBezierPath()
+            head.move(to: tip)
+            head.addLine(to: CGPoint(x: tip.x + headLen, y: cy - headHalf))
+            head.addLine(to: CGPoint(x: tip.x + headLen, y: cy + headHalf))
+            head.close()
+            routeColor.setFill()
+            head.fill()
+
+            // 옆 차로의 흰색 직진 화살표
+            let laneCenter = cx + vRoadW * 0.30
+            let white = UIColor(white: 0.92, alpha: 0.85)
+            let stem = UIBezierPath()
+            stem.move(to: CGPoint(x: laneCenter, y: H * 0.95))
+            stem.addLine(to: CGPoint(x: laneCenter, y: H * 0.82))
+            stem.lineWidth = minSide * 0.035
+            stem.lineCapStyle = .round
+            white.setStroke()
+            stem.stroke()
+            let arrowHead = UIBezierPath()
+            arrowHead.move(to: CGPoint(x: laneCenter, y: H * 0.75))
+            arrowHead.addLine(to: CGPoint(x: laneCenter - minSide * 0.05, y: H * 0.83))
+            arrowHead.addLine(to: CGPoint(x: laneCenter + minSide * 0.05, y: H * 0.83))
+            arrowHead.close()
+            white.setFill()
+            arrowHead.fill()
+        }
+    }
+}

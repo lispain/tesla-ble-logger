@@ -979,6 +979,8 @@ struct NaviModeView: View {
 
     /// 현위치 추적 중인지. 지도를 직접 움직이면 꺼지고, 재정렬 버튼으로 돌아온다.
     @State private var following = true
+    /// 정션뷰·차선 안내(카카오 KNSDK 경로 안내) 오버레이를 위해 공유 서비스를 본다.
+    @ObservedObject private var kakaoSafety = KakaoSafetyService.shared
     /// 일반(카카오)/위성(애플) 지도 선택. 설정 탭 토글과 같은 값을 쓴다.
     @AppStorage(DriveSettingsKey.naviMapSatellite) private var satelliteMap = false
     /// 단속 경고 번쩍임 토글(애니메이션 반복용). 계기판과 같은 규칙.
@@ -988,11 +990,19 @@ struct NaviModeView: View {
     @State private var gaugePowerKw: Double = 0
 
     var body: some View {
-        VStack(spacing: 10) {
-            mapSection
-            compactBar
+        GeometryReader { geo in
+            ZStack {
+                VStack(spacing: 10) {
+                    mapSection
+                    compactBar
+                }
+                .padding(.horizontal, 14)
+                // 정션뷰·차선 안내 오버레이(0.7.112): 계기판과 같은 설정값으로 내비 모드 위에 띄운다.
+                RouteGuideOverlayLayer(junctionImage: kakaoSafety.junctionImage,
+                                       laneInfos: kakaoSafety.laneInfos,
+                                       containerSize: geo.size)
+            }
         }
-        .padding(.horizontal, 14)
         .onAppear {
             // 내비 모드로 들어온 순간의 파워에서 바로 출발한다(값이 그대로면 onChange가 안 온다).
             if let power = powerKw { gaugePowerKw = Double(power) }
