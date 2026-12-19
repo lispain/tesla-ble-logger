@@ -526,7 +526,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     }
 
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateIndoorRoute aRoute: KNRoute?) {
-        forwardToNaviView { $0.guidance(aGuidance, didUpdateIndoor: aRoute) }
+        forwardToNaviView { $0.guidance(aGuidance, didUpdateIndoorRoute: aRoute) }
     }
 
     // MARK: KNGuidance_CitsGuideDelegate
