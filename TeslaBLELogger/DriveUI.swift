@@ -64,17 +64,33 @@ enum DriveSettingsKey {
     /// 기본값 2km, 범위 2~10km.
     static let waypointAutoSwitchKm = "settings.waypointAutoSwitchKm"
 
-    // 정션뷰(교차로 확대도) · 차선 안내 오버레이 (0.7.112)
+    // 정션뷰(교차로 확대도) · 차선 안내 오버레이 (0.7.112 → 0.7.113 비율별 설정)
     /// 정션뷰(교차로 확대 이미지) 표시. 기본값 true.
     static let junctionGuideEnabled = "settings.junctionGuideEnabled"
-    /// 정션뷰 세로 위치 프리셋("top"·"middle"·"bottom"). 기본값 "top".
+    /// 0.7.112까지 쓰던 정션뷰 공용 키. 0.7.113부터 비율별 키로 나뉘었고,
+    /// 예전에 저장해 둔 값은 `DriveSettings.migrateJunctionAspectSettingsIfNeeded()`가 한 번 복사한다.
     static let junctionGuidePreset = "settings.junctionGuidePreset"
-    /// 정션뷰 좌우 오프셋(pt). -160~160, 기본값 0.
     static let junctionGuideOffsetX = "settings.junctionGuideOffsetX"
-    /// 정션뷰 상하 오프셋(pt). -260~260, 기본값 0.
     static let junctionGuideOffsetY = "settings.junctionGuideOffsetY"
-    /// 정션뷰 배율. 0.55~1.35, 기본값 1.0.
     static let junctionGuideScale = "settings.junctionGuideScale"
+    /// 정션뷰 비율별 설정 마이그레이션 완료 표시.
+    static let junctionAspectMigrationMarker = "settings.junctionAspectSettingsMigrated"
+    /// 비율별 정션뷰 세로 위치 프리셋("top"·"middle"·"bottom"). 기본값 "top".
+    static func junctionGuidePresetKey(_ kind: JunctionAspectKind) -> String {
+        "settings.junctionGuide.\(kind.rawValue).preset"
+    }
+    /// 비율별 정션뷰 좌우 오프셋(pt).
+    static func junctionGuideOffsetXKey(_ kind: JunctionAspectKind) -> String {
+        "settings.junctionGuide.\(kind.rawValue).offsetX"
+    }
+    /// 비율별 정션뷰 상하 오프셋(pt).
+    static func junctionGuideOffsetYKey(_ kind: JunctionAspectKind) -> String {
+        "settings.junctionGuide.\(kind.rawValue).offsetY"
+    }
+    /// 비율별 정션뷰 배율. 0.55~1.35, 기본값 1.0.
+    static func junctionGuideScaleKey(_ kind: JunctionAspectKind) -> String {
+        "settings.junctionGuide.\(kind.rawValue).scale"
+    }
     /// 차선 안내 표시. 기본값 true.
     static let laneGuideEnabled = "settings.laneGuideEnabled"
     /// 차선 안내 세로 위치 프리셋("top"·"middle"·"bottom"). 기본값 "bottom".
@@ -110,6 +126,44 @@ enum DriveSettingsKey {
     static let voiceVolume = "settings.voiceVolume"
     /// 경고음(단속·과속 경고) 볼륨(0.0~1.0). 기본값 1.0.
     static let alertVolume = "settings.alertVolume"
+}
+
+/// 정션뷰 이미지의 가로/세로 비율 분류. 위치·오프셋·크기 설정을 비율별로 따로 저장한다.
+/// aspect = width / height 기준: 가로형 > 1.15, 세로형 < 0.85, 그 사이는 정사각.
+enum JunctionAspectKind: String, CaseIterable, Hashable {
+    case landscape, portrait, square
+
+    var label: String {
+        switch self {
+        case .landscape: return "가로형"
+        case .portrait: return "세로형"
+        case .square: return "정사각"
+        }
+    }
+
+    /// 이미지 크기에서 비율 타입을 판별한다.
+    static func kind(for size: CGSize) -> JunctionAspectKind {
+        guard size.width > 0, size.height > 0 else { return .landscape }
+        let aspect = size.width / size.height
+        if aspect > 1.15 { return .landscape }
+        if aspect < 0.85 { return .portrait }
+        return .square
+    }
+
+    /// 저장된 문자열을 분류로 바꾼다(0.7.112의 샘플 비율 값 "wide" 포함).
+    static func normalized(_ raw: String) -> JunctionAspectKind {
+        switch raw {
+        case "portrait": return .portrait
+        case "square": return .square
+        case "landscape", "wide": return .landscape
+        default: return .landscape
+        }
+    }
+
+    /// 세그먼트 등에 쓰는 (값, 표시 이름) 목록.
+    static var options: [(value: String, label: String)] {
+        allCases.map { (value: $0.rawValue, label: $0.label) }
+    }
 }
 
 enum DriveSettings {
@@ -155,6 +209,56 @@ enum DriveSettings {
            saved != "classic" {
             defaults.set("classic", forKey: DriveSettingsKey.driveUIStyle)
         }
+    }
+    /// 0.7.113 마이그레이션: 0.7.112까지 정션뷰 공용 키 하나에 저장하던 위치·크기를
+    /// 비율별(가로형·세로형·정사각) 키로 한 번 복사하고, 샘플 비율 값 "wide"를 "landscape"로 옮긴다.
+    static func migrateJunctionAspectSettingsIfNeeded() {
+        let defaults = UserDefaults.standard
+        let marker = DriveSettingsKey.junctionAspectMigrationMarker
+        if let raw = defaults.string(forKey: DriveSettingsKey.guideSampleAspect), raw == "wide" {
+            defaults.set(JunctionAspectKind.landscape.rawValue, forKey: DriveSettingsKey.guideSampleAspect)
+        }
+        guard defaults.object(forKey: marker) == nil else { return }
+        let oldPreset = defaults.string(forKey: DriveSettingsKey.junctionGuidePreset)
+        let oldOffsetX = (defaults.object(forKey: DriveSettingsKey.junctionGuideOffsetX) as? NSNumber)?.doubleValue
+        let oldOffsetY = (defaults.object(forKey: DriveSettingsKey.junctionGuideOffsetY) as? NSNumber)?.doubleValue
+        let oldScale = (defaults.object(forKey: DriveSettingsKey.junctionGuideScale) as? NSNumber)?.doubleValue
+        for kind in JunctionAspectKind.allCases {
+            let presetKey = DriveSettingsKey.junctionGuidePresetKey(kind)
+            let offsetXKey = DriveSettingsKey.junctionGuideOffsetXKey(kind)
+            let offsetYKey = DriveSettingsKey.junctionGuideOffsetYKey(kind)
+            let scaleKey = DriveSettingsKey.junctionGuideScaleKey(kind)
+            if defaults.object(forKey: presetKey) == nil, let oldPreset {
+                defaults.set(oldPreset, forKey: presetKey)
+            }
+            if defaults.object(forKey: offsetXKey) == nil, let oldOffsetX {
+                defaults.set(oldOffsetX, forKey: offsetXKey)
+            }
+            if defaults.object(forKey: offsetYKey) == nil, let oldOffsetY {
+                defaults.set(oldOffsetY, forKey: offsetYKey)
+            }
+            if defaults.object(forKey: scaleKey) == nil, let oldScale {
+                defaults.set(oldScale, forKey: scaleKey)
+            }
+        }
+        defaults.set(true, forKey: marker)
+    }
+    /// 0.7.113: 정션뷰 비율 하나의 위치·크기를 기본값으로 되돌린다.
+    static func resetJunctionAspect(_ kind: JunctionAspectKind) {
+        let defaults = UserDefaults.standard
+        defaults.set("top", forKey: DriveSettingsKey.junctionGuidePresetKey(kind))
+        defaults.set(0.0, forKey: DriveSettingsKey.junctionGuideOffsetXKey(kind))
+        defaults.set(0.0, forKey: DriveSettingsKey.junctionGuideOffsetYKey(kind))
+        defaults.set(1.0, forKey: DriveSettingsKey.junctionGuideScaleKey(kind))
+    }
+    /// 0.7.113: 정션뷰(모든 비율)와 차선 안내의 위치·크기를 기본값으로 되돌린다.
+    static func resetAllGuideLayout() {
+        let defaults = UserDefaults.standard
+        for kind in JunctionAspectKind.allCases { resetJunctionAspect(kind) }
+        defaults.set("bottom", forKey: DriveSettingsKey.laneGuidePreset)
+        defaults.set(0.0, forKey: DriveSettingsKey.laneGuideOffsetX)
+        defaults.set(0.0, forKey: DriveSettingsKey.laneGuideOffsetY)
+        defaults.set(1.0, forKey: DriveSettingsKey.laneGuideScale)
     }
     /// 고속도로 단속 안내 거리(m). 기본값 1,200m.
     static var highwayCameraAlertDistance: Int {

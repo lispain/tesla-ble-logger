@@ -51,20 +51,21 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.exDataKey) private var exDataKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
     @AppStorage(DriveSettingsKey.naviMapSatellite) private var naviMapSatellite = false
-    // 정션뷰 · 차선 안내 오버레이 설정(0.7.112)
+    // 정션뷰 · 차선 안내 오버레이 설정(0.7.112, 0.7.113 정션뷰 비율별 설정)
     @AppStorage(DriveSettingsKey.junctionGuideEnabled) private var junctionGuideEnabled = true
-    @AppStorage(DriveSettingsKey.junctionGuidePreset) private var junctionGuidePreset = "top"
-    @AppStorage(DriveSettingsKey.junctionGuideOffsetX) private var junctionGuideOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.junctionGuideOffsetY) private var junctionGuideOffsetY = 0.0
-    @AppStorage(DriveSettingsKey.junctionGuideScale) private var junctionGuideScale = 1.0
     @AppStorage(DriveSettingsKey.laneGuideEnabled) private var laneGuideEnabled = true
     @AppStorage(DriveSettingsKey.laneGuidePreset) private var laneGuidePreset = "bottom"
     @AppStorage(DriveSettingsKey.laneGuideOffsetX) private var laneGuideOffsetX = 0.0
     @AppStorage(DriveSettingsKey.laneGuideOffsetY) private var laneGuideOffsetY = 0.0
     @AppStorage(DriveSettingsKey.laneGuideScale) private var laneGuideScale = 1.0
     @AppStorage(DriveSettingsKey.guideSamplePreview) private var guideSamplePreview = false
-    @AppStorage(DriveSettingsKey.guideSampleAspect) private var guideSampleAspect = "wide"
+    /// 편집 중인 정션뷰 비율(가로형·세로형·정사각). 샘플 미리보기 비율과도 같은 값이다.
+    @AppStorage(DriveSettingsKey.guideSampleAspect) private var guideSampleAspect = JunctionAspectKind.landscape.rawValue
     @ObservedObject private var pip = PiPManager.shared
+
+    @State private var showGuideLayoutEditor = false
+    /// 편집 화면·전체 기본값 복원 뒤 비율별 설정 뷰를 다시 읽게 하는 표시.
+    @State private var guideSettingsRevision = 0
 
     @State private var logFile: IdentifiableURL?
     @State private var showPairing = false
@@ -346,7 +347,9 @@ struct SettingsView: View {
 
     /// 카카오 경로 안내의 정션뷰(교차로 확대도)와 차선 안내를 켜고 끄고,
     /// 표시 위치(상단/중단/하단 + 좌우·상하 오프셋)와 크기(배율)를 정한다.
-    /// 샘플 미리보기를 켜면 실차 주행 전에도 계기판·내비 모드에서 비율·위치·크기를 확인할 수 있다.
+    /// 정션뷰는 이미지 비율(가로형·세로형·정사각)마다 설정을 따로 저장하고,
+    /// "계기판 보면서 직접 조절"로 실제 계기판 위에서 끌어 옮기듯 맞출 수 있다.
+    /// 샘플 미리보기를 켜면 실차 주행 전에도 계기판에서 비율·위치·크기를 확인할 수 있다.
     private var guideOverlaySection: some View {
         VStack(alignment: .leading, spacing: 8) {
             DriveSectionTitle(text: "정션뷰 · 차선 안내")
@@ -355,16 +358,15 @@ struct SettingsView: View {
                                subtitle: "카카오 경로 안내의 교차로 이미지를 원본 비율 그대로 보여줘요",
                                isOn: $junctionGuideEnabled)
                 if junctionGuideEnabled {
-                    DriveSegmented(options: presetOptions, selection: $junctionGuidePreset)
-                    guideSliderRow(title: "정션뷰 좌우 위치",
-                                   valueText: offsetText(junctionGuideOffsetX),
-                                   range: -160...160, step: 5, value: $junctionGuideOffsetX)
-                    guideSliderRow(title: "정션뷰 상하 위치",
-                                   valueText: offsetText(junctionGuideOffsetY),
-                                   range: -260...260, step: 5, value: $junctionGuideOffsetY)
-                    guideSliderRow(title: "정션뷰 크기",
-                                   valueText: scaleText(junctionGuideScale),
-                                   range: 0.55...1.35, step: 0.05, value: $junctionGuideScale)
+                    Text("정션뷰 비율별 위치·크기")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(DriveTheme.textSecondary)
+                    DriveSegmented(options: JunctionAspectKind.options, selection: $guideSampleAspect)
+                    Text("이미지 종횡비에 따라 가로형(>1.15)·세로형(<0.85)·정사각 설정을 각각 따로 저장해요.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(DriveTheme.textTertiary)
+                    JunctionAspectSettingsControls(kind: selectedJunctionAspect)
+                        .id("\(selectedJunctionAspect.rawValue)-\(guideSettingsRevision)")
                 }
                 DriveHairline()
                 DriveToggleRow(title: "차선 안내",
@@ -372,52 +374,49 @@ struct SettingsView: View {
                                isOn: $laneGuideEnabled)
                 if laneGuideEnabled {
                     DriveSegmented(options: presetOptions, selection: $laneGuidePreset)
-                    guideSliderRow(title: "차선 안내 좌우 위치",
-                                   valueText: offsetText(laneGuideOffsetX),
-                                   range: -160...160, step: 5, value: $laneGuideOffsetX)
-                    guideSliderRow(title: "차선 안내 상하 위치",
-                                   valueText: offsetText(laneGuideOffsetY),
-                                   range: -260...260, step: 5, value: $laneGuideOffsetY)
-                    guideSliderRow(title: "차선 안내 크기",
-                                   valueText: scaleText(laneGuideScale),
-                                   range: 0.55...1.35, step: 0.05, value: $laneGuideScale)
+                    GuideSliderRow(title: "차선 안내 좌우 위치",
+                                   range: RouteGuideMetrics.offsetXRange, step: 5,
+                                   value: $laneGuideOffsetX)
+                    GuideSliderRow(title: "차선 안내 상하 위치",
+                                   range: RouteGuideMetrics.offsetYRange, step: 5,
+                                   value: $laneGuideOffsetY)
+                    GuideSliderRow(title: "차선 안내 크기",
+                                   range: RouteGuideMetrics.scaleRange, step: 0.05,
+                                   value: $laneGuideScale, isScale: true)
                 }
                 DriveHairline()
                 DriveToggleRow(title: "샘플 미리보기",
                                subtitle: "실차 주행 전에도 주행 화면에서 비율·위치·크기를 확인해요",
                                isOn: $guideSamplePreview)
                 if guideSamplePreview {
-                    Text("샘플 정션뷰 비율")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(DriveTheme.textSecondary)
-                    DriveSegmented(options: GuideSampleAspect.options, selection: $guideSampleAspect)
                     sampleGuidePreview
-                    Text("켜 둔 동안 계기판·내비 모드에 실제 설정 위치·크기대로 샘플이 표시돼요(켠 항목만).")
+                    Text("켜 둔 동안 계기판에 실제 설정 위치·크기대로 샘플이 표시돼요(켠 항목만, 위에서 고른 비율).")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textTertiary)
                 }
-                DriveTextButton(title: "위치·크기 기본값으로", enabled: guideLayoutChanged) {
-                    junctionGuidePreset = "top"
-                    junctionGuideOffsetX = 0
-                    junctionGuideOffsetY = 0
-                    junctionGuideScale = 1.0
-                    laneGuidePreset = "bottom"
-                    laneGuideOffsetX = 0
-                    laneGuideOffsetY = 0
-                    laneGuideScale = 1.0
+                DrivePrimaryButton(title: "계기판 보면서 직접 조절") {
+                    showGuideLayoutEditor = true
+                }
+                Text("실제 계기판 화면 위에서 정션뷰·차선 안내를 손가락으로 끌어 옮기고, 핀치나 슬라이더로 크기를 맞춰요.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(DriveTheme.textTertiary)
+                DriveTextButton(title: "위치·크기 전체 기본값으로") {
+                    DriveSettings.resetAllGuideLayout()
+                    guideSettingsRevision += 1
                 }
             }
         }
+        .fullScreenCover(isPresented: $showGuideLayoutEditor, onDismiss: { guideSettingsRevision += 1 }) {
+            GuideLayoutEditorView()
+        }
+    }
+
+    private var selectedJunctionAspect: JunctionAspectKind {
+        JunctionAspectKind.normalized(guideSampleAspect)
     }
 
     private var presetOptions: [(value: String, label: String)] {
         RouteOverlayPreset.options.map { (value: $0, label: RouteOverlayPreset.label($0)) }
-    }
-
-    private var guideLayoutChanged: Bool {
-        junctionGuidePreset != "top" || junctionGuideOffsetX != 0 || junctionGuideOffsetY != 0
-            || junctionGuideScale != 1.0 || laneGuidePreset != "bottom" || laneGuideOffsetX != 0
-            || laneGuideOffsetY != 0 || laneGuideScale != 1.0
     }
 
     /// 설정 화면 안에서 보는 샘플 미리보기(샘플 정션뷰 + 샘플 4차선).
@@ -432,36 +431,6 @@ struct SettingsView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func guideSliderRow(title: String, valueText: String,
-                                range: ClosedRange<Double>, step: Double,
-                                value: Binding<Double>) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                Text(title)
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(DriveTheme.textPrimary)
-                Spacer(minLength: 8)
-                Text(valueText)
-                    .font(.system(size: 14, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(DriveTheme.blue)
-            }
-            Slider(value: value, in: range, step: step)
-                .tint(DriveTheme.blue)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func offsetText(_ value: Double) -> String {
-        let rounded = Int(value.rounded())
-        if rounded == 0 { return "0 pt" }
-        return rounded > 0 ? "+\(rounded) pt" : "\(rounded) pt"
-    }
-
-    private func scaleText(_ value: Double) -> String {
-        String(format: "%.2fx", value)
     }
 
     /// 볼륨 슬라이더 한 줄(0~100%, 5% 간격). 오른쪽에 현재 퍼센트를 표시한다.

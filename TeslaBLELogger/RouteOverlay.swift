@@ -77,14 +77,12 @@ enum RouteOverlayPreset {
     }
 }
 
-/// 샘플 미리보기 정션뷰 비율 선택.
+/// 샘플 미리보기 정션뷰 비율 선택. 값은 `JunctionAspectKind.rawValue`와 같다.
 enum GuideSampleAspect {
-    static let options: [(value: String, label: String)] = [
-        ("wide", "가로형"), ("portrait", "세로형"), ("square", "정사각")
-    ]
+    static var options: [(value: String, label: String)] { JunctionAspectKind.options }
 
     static func normalized(_ aspect: String) -> String {
-        aspect == "portrait" || aspect == "square" ? aspect : "wide"
+        JunctionAspectKind.normalized(aspect).rawValue
     }
 }
 
@@ -377,7 +375,80 @@ struct JunctionGuideCard: View {
     }
 }
 
-// MARK: - 계기판·내비 모드 공용 오버레이 레이어
+// MARK: - 계기판·배치 편집기가 함께 쓰는 오버레이 배치 계산
+//
+// 실제 주행 화면(`RouteGuideOverlayLayer`)과 설정의 "계기판 보면서 직접 조절" 편집기가
+// 같은 계산을 써서 1:1로 같은 위치·크기로 배치되게 모아 둔다.
+
+enum RouteGuideMetrics {
+    /// 좌우 오프셋 한계(pt). 손가락 드래그로 화면 좌우 끝까지 옮길 수 있게 넉넉히 둔다.
+    static let offsetXLimit: Double = 220
+    /// 상하 오프셋 한계(pt). 프리셋과 함께 쓰면 화면 위끝~아래끝까지 옮길 수 있다.
+    static let offsetYLimit: Double = 420
+    static let offsetXRange: ClosedRange<Double> = -offsetXLimit...offsetXLimit
+    static let offsetYRange: ClosedRange<Double> = -offsetYLimit...offsetYLimit
+    static let scaleRange: ClosedRange<Double> = 0.55...1.35
+
+    /// 정션뷰 기준 너비(컨테이너 폭의 62%, 최대 300pt).
+    static let junctionWidthFraction: CGFloat = 0.62
+    static let junctionMaxWidth: CGFloat = 300
+    /// 정션뷰 높이 상한(컨테이너 높이의 58%).
+    static let junctionMaxHeightFraction: CGFloat = 0.58
+
+    static func clampScale(_ value: Double) -> Double {
+        min(max(value, scaleRange.lowerBound), scaleRange.upperBound)
+    }
+
+    static func clampOffsetX(_ value: Double) -> Double {
+        min(max(value, -offsetXLimit), offsetXLimit)
+    }
+
+    static func clampOffsetY(_ value: Double) -> Double {
+        min(max(value, -offsetYLimit), offsetYLimit)
+    }
+
+    /// 정션뷰 카드의 높이/너비 비(원본 종횡비).
+    static func junctionHeightOverWidth(_ image: UIImage) -> CGFloat {
+        guard image.size.width > 0, image.size.height > 0 else { return 330.0 / 520.0 }
+        return image.size.height / image.size.width
+    }
+
+    /// 기준 너비에 배율을 곱하고, 이미지 원본 비율로 높이를 잡아
+    /// 화면 높이의 58%를 넘으면 비율을 유지한 채 줄인다.
+    static func junctionWidth(containerSize: CGSize, image: UIImage, scale: Double) -> CGFloat {
+        let aspect = junctionHeightOverWidth(image)
+        var width = min(max(containerSize.width, 1) * junctionWidthFraction, junctionMaxWidth)
+            * CGFloat(clampScale(scale))
+        let maxHeight = max(120, containerSize.height * junctionMaxHeightFraction)
+        if width * aspect > maxHeight {
+            width = maxHeight / aspect
+        }
+        return max(60, width)
+    }
+
+    static func xOffset(_ offsetX: Double) -> CGFloat {
+        CGFloat(clampOffsetX(offsetX))
+    }
+
+    static func yOffset(containerSize: CGSize, preset: String, offsetY: Double) -> CGFloat {
+        containerSize.height * (RouteOverlayPreset.fraction(preset) - 0.5) + CGFloat(clampOffsetY(offsetY))
+    }
+
+    /// 화면 중심에서의 세로 오프셋(centerY offset)을 가장 가까운 프리셋과 남은 오프셋으로 나눈다.
+    /// 드래그한 위치를 저장할 때 쓴다.
+    static func descriptor(forCenterYOffset yOffset: CGFloat, containerHeight: CGFloat) -> (preset: String, offsetY: Double) {
+        guard containerHeight > 0 else { return ("top", 0) }
+        let targetFraction = Double(yOffset / containerHeight) + 0.5
+        let nearest = RouteOverlayPreset.options.min {
+            abs(RouteOverlayPreset.fraction($0) - targetFraction) < abs(RouteOverlayPreset.fraction($1) - targetFraction)
+        } ?? "top"
+        let base = containerHeight * (RouteOverlayPreset.fraction(nearest) - 0.5)
+        let residual = Double(yOffset - base)
+        return (nearest, clampOffsetY(residual))
+    }
+}
+
+// MARK: - 계기판 공용 오버레이 레이어
 
 /// 화면 위에 정션뷰·차선 안내(또는 샘플 미리보기)를 설정된 위치·크기대로 띄운다.
 /// 터치는 통과시켜 아래 버튼·스크롤을 막지 않는다.
@@ -387,17 +458,13 @@ struct RouteGuideOverlayLayer: View {
     var containerSize: CGSize
 
     @AppStorage(DriveSettingsKey.junctionGuideEnabled) private var junctionEnabled = true
-    @AppStorage(DriveSettingsKey.junctionGuidePreset) private var junctionPreset = "top"
-    @AppStorage(DriveSettingsKey.junctionGuideOffsetX) private var junctionOffsetX = 0.0
-    @AppStorage(DriveSettingsKey.junctionGuideOffsetY) private var junctionOffsetY = 0.0
-    @AppStorage(DriveSettingsKey.junctionGuideScale) private var junctionScale = 1.0
     @AppStorage(DriveSettingsKey.laneGuideEnabled) private var laneEnabled = true
     @AppStorage(DriveSettingsKey.laneGuidePreset) private var lanePreset = "bottom"
     @AppStorage(DriveSettingsKey.laneGuideOffsetX) private var laneOffsetX = 0.0
     @AppStorage(DriveSettingsKey.laneGuideOffsetY) private var laneOffsetY = 0.0
     @AppStorage(DriveSettingsKey.laneGuideScale) private var laneScale = 1.0
     @AppStorage(DriveSettingsKey.guideSamplePreview) private var samplePreview = false
-    @AppStorage(DriveSettingsKey.guideSampleAspect) private var sampleAspect = "wide"
+    @AppStorage(DriveSettingsKey.guideSampleAspect) private var sampleAspect = JunctionAspectKind.landscape.rawValue
 
     var body: some View {
         let shownJunction: UIImage? = {
@@ -414,50 +481,95 @@ struct RouteGuideOverlayLayer: View {
         }()
         ZStack {
             if let image = shownJunction {
-                JunctionGuideCard(image: image,
-                                  width: junctionWidth(for: image),
-                                  isSample: samplePreview)
-                    .offset(x: CGFloat(clampOffset(junctionOffsetX, limit: 160)),
-                            y: yOffset(preset: junctionPreset, offsetY: junctionOffsetY))
+                let kind = JunctionAspectKind.kind(for: image.size)
+                JunctionGuideOverlayItem(image: image,
+                                         containerSize: containerSize,
+                                         kind: kind,
+                                         isSample: samplePreview)
+                    .id(kind)
             }
             if !shownLanes.isEmpty {
                 LaneGuideView(lanes: shownLanes,
-                              scale: CGFloat(clampScale(laneScale)),
+                              scale: CGFloat(RouteGuideMetrics.clampScale(laneScale)),
                               isSample: samplePreview)
-                    .offset(x: CGFloat(clampOffset(laneOffsetX, limit: 160)),
-                            y: yOffset(preset: lanePreset, offsetY: laneOffsetY))
+                    .offset(x: RouteGuideMetrics.xOffset(laneOffsetX),
+                            y: RouteGuideMetrics.yOffset(containerSize: containerSize,
+                                                         preset: lanePreset,
+                                                         offsetY: laneOffsetY))
             }
         }
         .frame(width: containerSize.width, height: containerSize.height)
         .allowsHitTesting(false)
     }
+}
 
-    /// 기준 너비(컨테이너 폭의 62%, 최대 300pt)에 배율을 곱하고,
-    /// 이미지 원본 비율로 높이를 잡아 화면 높이의 58%를 넘으면 비율을 유지한 채 줄인다.
-    private func junctionWidth(for image: UIImage) -> CGFloat {
-        let aspect: CGFloat = {
-            guard image.size.width > 0, image.size.height > 0 else { return 0.6 }
-            return image.size.height / image.size.width
-        }()
-        let scale = CGFloat(clampScale(junctionScale))
-        var width = min(max(containerSize.width, 1) * 0.62, 300) * scale
-        let maxHeight = max(120, containerSize.height * 0.58)
-        if width * aspect > maxHeight {
-            width = maxHeight / aspect
+/// 정션뷰 이미지의 비율 타입(가로형·세로형·정사각)에 저장된 위치·오프셋·크기로 카드를 띄운다.
+private struct JunctionGuideOverlayItem: View {
+    let image: UIImage
+    let containerSize: CGSize
+    let kind: JunctionAspectKind
+    let isSample: Bool
+
+    @AppStorage private var preset: String
+    @AppStorage private var offsetX: Double
+    @AppStorage private var offsetY: Double
+    @AppStorage private var scale: Double
+
+    init(image: UIImage, containerSize: CGSize, kind: JunctionAspectKind, isSample: Bool) {
+        self.image = image
+        self.containerSize = containerSize
+        self.kind = kind
+        self.isSample = isSample
+        _preset = AppStorage(wrappedValue: "top", DriveSettingsKey.junctionGuidePresetKey(kind))
+        _offsetX = AppStorage(wrappedValue: 0.0, DriveSettingsKey.junctionGuideOffsetXKey(kind))
+        _offsetY = AppStorage(wrappedValue: 0.0, DriveSettingsKey.junctionGuideOffsetYKey(kind))
+        _scale = AppStorage(wrappedValue: 1.0, DriveSettingsKey.junctionGuideScaleKey(kind))
+    }
+
+    var body: some View {
+        JunctionGuideCard(image: image,
+                          width: RouteGuideMetrics.junctionWidth(containerSize: containerSize,
+                                                                 image: image,
+                                                                 scale: scale),
+                          isSample: isSample)
+            .offset(x: RouteGuideMetrics.xOffset(offsetX),
+                    y: RouteGuideMetrics.yOffset(containerSize: containerSize,
+                                                 preset: preset,
+                                                 offsetY: offsetY))
+    }
+}
+
+/// 설정 화면·편집기가 함께 쓰는 위치·크기 슬라이더 한 줄.
+struct GuideSliderRow: View {
+    let title: String
+    let range: ClosedRange<Double>
+    let step: Double
+    @Binding var value: Double
+    var isScale = false
+
+    private var valueText: String {
+        if isScale { return String(format: "%.2fx", value) }
+        let rounded = Int(value.rounded())
+        if rounded == 0 { return "0 pt" }
+        return rounded > 0 ? "+\(rounded) pt" : "\(rounded) pt"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(DriveTheme.textPrimary)
+                Spacer(minLength: 8)
+                Text(valueText)
+                    .font(.system(size: 14, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(DriveTheme.blue)
+            }
+            Slider(value: $value, in: range, step: step)
+                .tint(DriveTheme.blue)
         }
-        return max(60, width)
-    }
-
-    private func yOffset(preset: String, offsetY: Double) -> CGFloat {
-        containerSize.height * (RouteOverlayPreset.fraction(preset) - 0.5) + CGFloat(clampOffset(offsetY, limit: 260))
-    }
-
-    private func clampScale(_ value: Double) -> Double {
-        min(max(value, 0.55), 1.35)
-    }
-
-    private func clampOffset(_ value: Double, limit: Double) -> Double {
-        min(max(value, -limit), limit)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
