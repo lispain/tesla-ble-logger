@@ -163,6 +163,25 @@ final class SpeedCameraService: ObservableObject {
 struct RoutePoint {
     var lat: Double
     var lon: Double
+
+    /// 경로선 지문(0.7.111). 점 개수·처음·끝만 비교하면 중간 경로가 바뀐 재탐색 경로선을
+    /// 놓칠 수 있어, 앞뒤와 균등 간격 표본점(최대 9개)을 함께 지문으로 만든다.
+    static func fingerprint(_ points: [RoutePoint]) -> String {
+        guard !points.isEmpty else { return "0" }
+        let sampleCount = min(points.count, 9)
+        var parts = ["\(points.count)"]
+        if sampleCount == 1 {
+            parts.append("\(points[0].lat),\(points[0].lon)")
+        } else {
+            for index in 0..<sampleCount {
+                let pointIndex = Int((Double(index) * Double(points.count - 1)
+                                      / Double(sampleCount - 1)).rounded())
+                let point = points[pointIndex]
+                parts.append("\(point.lat),\(point.lon)")
+            }
+        }
+        return parts.joined(separator: "|")
+    }
 }
 
 /// 카카오 길찾기 응답의 도로 좌표를 이어 붙인 경로선.
@@ -420,11 +439,7 @@ final class RouteGuideService: ObservableObject {
         didSet {
             let oldPoints = oldValue?.routePoints ?? []
             let newPoints = guide?.routePoints ?? []
-            if oldPoints.count != newPoints.count
-                || oldPoints.first?.lat != newPoints.first?.lat
-                || oldPoints.first?.lon != newPoints.first?.lon
-                || oldPoints.last?.lat != newPoints.last?.lat
-                || oldPoints.last?.lon != newPoints.last?.lon {
+            if RoutePoint.fingerprint(oldPoints) != RoutePoint.fingerprint(newPoints) {
                 ActiveRouteSafetyFilter.shared.setRoute(newPoints)
             }
         }
@@ -463,6 +478,17 @@ final class RouteGuideService: ObservableObject {
     private var guideTickAt = Date()
     /// 마지막으로 실제 위치 기준으로 안내 거리를 맞춘 좌표. 같은 좌표가 반복될 때는 재동기화하지 않는다.
     private var lastResyncPosition: (lat: Double, lon: Double)?
+    /// 카카오 길찾기 origin의 초기 진행 방향(angle) 인자용 최근 주행 방향(0=북, 시계방향).
+    /// 유효한 course(>=0)가 있으면 그것을 쓰고, 없으면 최근 10m 이상 이동한 두 점의 방위로 보완한다.
+    private var lastCourse: Double?
+    private var lastCourseAt: Date?
+    private var courseAnchor: (lat: Double, lon: Double)?
+    /// 경로선에서 이 거리(m) 이상 벗어나면 300m/30초 주기를 기다리지 않고 재탐색한다.
+    private static let offRouteDistanceM: Double = 45
+    /// 경로 이탈 재탐색은 직전 길찾기 요청 뒤 최소 이 시간(초)이 지나야 다시 보낸다.
+    private static let offRouteCooldown: TimeInterval = 6
+    /// 이 시간(초) 안에 갱신된 주행 방향만 origin angle로 보낸다.
+    private static let courseFreshSeconds: TimeInterval = 15
 
     init() {
         restService.onUpdate = { [weak self] seeds, note in
@@ -478,13 +504,31 @@ final class RouteGuideService: ObservableObject {
 
     func update(lat: Double, lon: Double, destinationName: String,
                 destLat: Double, destLon: Double, apiKey: String, dataGoKrKey: String = "",
-                exDataKey: String = "") {
+                exDataKey: String = "", course: Double? = nil) {
         guard !apiKey.isEmpty else { return }
         // 카카오 단속 안내(KNSDK)도 같은 목적지로 경로 주행(KNTrip) 모드를 쓰게 맞춘다.
         // 목적지가 바뀌면 새 KNTrip으로 전환하고, 도착·취소는 clear()에서 안전운행 모드로 돌린다.
         KakaoSafetyService.shared.setTripDestination(name: destinationName,
                                                      latitude: destLat, longitude: destLon)
         lastPosition = (lat, lon)
+        // 카카오 길찾기 origin 형식 3(`${x},${y},angle=deg`, 0=북·시계방향, 0~360 정수)에 쓸
+        // 주행 방향. 유효한 course(>=0)가 있으면 쓰고, 없으면 최근 10m 이상 이동한 방향으로 보완한다.
+        var derivedCourse: Double?
+        if let anchor = courseAnchor {
+            if GeoMath.distanceM(lat1: anchor.lat, lon1: anchor.lon, lat2: lat, lon2: lon) >= 10 {
+                derivedCourse = GeoMath.bearing(lat1: anchor.lat, lon1: anchor.lon, lat2: lat, lon2: lon)
+                courseAnchor = (lat, lon)
+            }
+        } else {
+            courseAnchor = (lat, lon)
+        }
+        if let course, course.isFinite, course >= 0, course <= 360 {
+            lastCourse = course.truncatingRemainder(dividingBy: 360)
+            lastCourseAt = Date()
+        } else if let derivedCourse {
+            lastCourse = derivedCourse
+            lastCourseAt = Date()
+        }
         let key = "\(destLat),\(destLon)"
         let moved = GeoMath.distanceM(lat1: fetchLat, lon1: fetchLon, lat2: lat, lon2: lon)
         // 실제 위치(폰 GPS·차량 위치)가 새로 들어왔는지. 0.2초 BLE 샘플이 같은 폰 GPS 좌표를
@@ -511,14 +555,35 @@ final class RouteGuideService: ObservableObject {
             lastResyncPosition = (lat, lon)
         }
         // 네트워크 호출만 제한하고, 남은 거리 계산은 매 표본마다 새로 한다.
-        if key != destinationKey || moved > 300 || Date().timeIntervalSince(lastFetch) > 30 {
+        // 300m 이동·30초 경과 외에, 현재 경로선에서 45m 이상 벗어났으면(직전 길찾기 후
+        // 쿨다운 6초 경과 시) 0.7.111부터 그 즉시 재탐색한다.
+        let now = Date()
+        let sinceFetch = now.timeIntervalSince(lastFetch)
+        var offRouteReroute = false
+        var offRouteOffsetM = 0.0
+        if key == destinationKey, !polyline.isEmpty, sinceFetch >= Self.offRouteCooldown {
+            let offset = polyline.project(lat: lat, lon: lon).offsetM
+            if offset >= Self.offRouteDistanceM {
+                offRouteReroute = true
+                offRouteOffsetM = offset
+            }
+        }
+        if key != destinationKey || moved > 300 || sinceFetch > 30 || offRouteReroute {
+            if offRouteReroute, moved <= 300, sinceFetch <= 30 {
+                onLog?("진단: 경로선 이탈 \(Int(offRouteOffsetM))m · \(String(format: "%.1f", sinceFetch))초 만에 재탐색")
+            }
+            let angle: Int? = lastCourse.flatMap { value -> Int? in
+                guard let at = lastCourseAt,
+                      now.timeIntervalSince(at) <= Self.courseFreshSeconds else { return nil }
+                return min(360, max(0, Int(value.rounded())))
+            }
             destinationKey = key
-            lastFetch = Date()
+            lastFetch = now
             fetchLat = lat
             fetchLon = lon
             fetchRoute(lat: lat, lon: lon, destinationName: destinationName, destLat: destLat,
                        destLon: destLon, apiKey: apiKey, dataGoKrKey: dataGoKrKey,
-                       exDataKey: exDataKey)
+                       exDataKey: exDataKey, originAngle: angle)
         }
         publish(lat: lat, lon: lon, resync: positionResync)
     }
@@ -533,6 +598,9 @@ final class RouteGuideService: ObservableObject {
         guide = nil
         stopGuideTicker()
         lastResyncPosition = nil
+        lastCourse = nil
+        lastCourseAt = nil
+        courseAnchor = nil
         publishedKey = ""
         restVersion += 1
         destinationKey = ""
@@ -551,14 +619,15 @@ final class RouteGuideService: ObservableObject {
 
     private func fetchRoute(lat: Double, lon: Double, destinationName: String, destLat: Double,
                             destLon: Double, apiKey: String, dataGoKrKey: String,
-                            exDataKey: String) {
+                            exDataKey: String, originAngle: Int?) {
         let key = "\(destLat),\(destLon)"
         requestedKey = key
         fetchGeneration += 1
         let generation = fetchGeneration
         Task {
             guard let parsed = await Self.requestRoute(lat: lat, lon: lon, destLat: destLat,
-                                                       destLon: destLon, apiKey: apiKey),
+                                                       destLon: destLon, apiKey: apiKey,
+                                                       originAngle: originAngle),
                   self.requestedKey == key, self.fetchGeneration == generation else { return }
             self.polyline = parsed.polyline
             self.steps = parsed.steps
@@ -575,10 +644,14 @@ final class RouteGuideService: ObservableObject {
     }
 
     nonisolated private static func requestRoute(lat: Double, lon: Double, destLat: Double, destLon: Double,
-                                                 apiKey: String) async -> ParsedRoute? {
+                                                 apiKey: String, originAngle: Int? = nil) async -> ParsedRoute? {
         var components = URLComponents(string: "https://apis-navi.kakaomobility.com/v1/directions")!
+        // origin 형식 3 `${x},${y},angle=${deg}` — 출발지 초기 진행 방향(0=북, 시계방향, 0~360).
+        // 각도가 없으면 기존 형식(`${x},${y}`) 그대로 보낸다.
+        var originValue = "\(lon),\(lat)"
+        if let originAngle { originValue += ",angle=\(originAngle)" }
         components.queryItems = [
-            URLQueryItem(name: "origin", value: "\(lon),\(lat)"),
+            URLQueryItem(name: "origin", value: originValue),
             URLQueryItem(name: "destination", value: "\(destLon),\(destLat)"),
             URLQueryItem(name: "priority", value: "RECOMMEND"),
             URLQueryItem(name: "summary", value: "false"),

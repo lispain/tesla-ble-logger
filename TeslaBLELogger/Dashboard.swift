@@ -465,7 +465,8 @@ struct DashboardView: View {
                               lon: location.coordinate.longitude,
                               destinationName: destination.placeName,
                               destLat: destination.latitude, destLon: destination.longitude,
-                              apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey, exDataKey: exDataKey)
+                              apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey, exDataKey: exDataKey,
+                              course: location.course)
             guidanceGroupId = destination.groupId.uuidString
             guidanceUpdatedAt = location.timestamp.timeIntervalSince1970
         }
@@ -481,7 +482,8 @@ struct DashboardView: View {
                    guidanceHeldGroupId != destination.groupId.uuidString {
                     routeGuide.update(lat: lat, lon: lon, destinationName: destination.placeName,
                                       destLat: destination.latitude, destLon: destination.longitude,
-                                      apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey, exDataKey: exDataKey)
+                                      apiKey: model.kakaoKey, dataGoKrKey: dataGoKrKey, exDataKey: exDataKey,
+                                      course: recentPhoneCourse)
                     guidanceGroupId = destination.groupId.uuidString
                     guidanceUpdatedAt = sample.date.timeIntervalSince1970
                 } else if routeGuide.guide != nil {
@@ -565,6 +567,15 @@ struct DashboardView: View {
                 onEndGuidance: { endGuidance() })
         }
         .padding(.bottom, 8)
+    }
+
+    /// 최근(10초 이내) 폰 GPS의 진행 방향(유효할 때만). BLE 샘플 기반 경로 갱신에서도
+    /// 카카오 길찾기 origin angle에 쓸 주행 방향으로 넘긴다(0.7.111).
+    private var recentPhoneCourse: Double? {
+        guard let location = model.lastPhoneLocation,
+              Date().timeIntervalSince(location.timestamp) < 10,
+              location.course >= 0 else { return nil }
+        return location.course
     }
 
     /// 내비 모드의 '안내 종료'. 앱 경로 안내와 잠금화면 안내를 함께 끝내고,

@@ -245,6 +245,8 @@ enum NavigationActionEncoder {
     /// proto는 `string waypoints = 1` 한 칸이고, 항목은 쉼표로 이어 붙인 한 문자열이다.
     /// (`"location:위도|경도|이름"` — 마지막 항목이 최종 목적지, 앞은 경유지)
     /// 예전처럼 항목마다 field 1을 따로 실으면 같은 필드가 여러 번 나가 마지막 항목만 남는다.
+    /// 0.7.111부터 경유지 자동 전환이 꺼져 있을 때는 경유지+최종 목적지 전체를
+    /// 이렇게 한 문자열에 담아 한 번에 보낸다(TeslaBLEService.sendDestinations).
     static func waypoints(_ entries: [String]) -> Data {
         let values = entries
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -422,7 +424,7 @@ struct DestinationView: View {
             Text(model.activeRouteText)
                 .font(.system(size: 12))
                 .foregroundStyle(DriveTheme.textSecondary)
-            DrivePrimaryButton(title: "다음 목적지 전송",
+            DrivePrimaryButton(title: model.activeRouteIsBatch ? "다음 목적지로 전환" : "다음 목적지 전송",
                                tint: DriveTheme.blue,
                                enabled: !model.isSendingDestination) {
                 model.sendNextStop()
@@ -807,7 +809,7 @@ struct DestinationView: View {
                     DriveToggleRow(title: "경유지 자동 전환",
                                    subtitle: autoSwitch
                                        ? "경유지에 가까워지면 다음 목적지를 자동으로 전송해요"
-                                       : "끄면 경유지 도착 후 다음 목적지 전송 버튼으로 직접 넘깁니다",
+                                       : "끄면 경유지와 최종 목적지를 한 번에 보내고, 도착하면 다음 목적지 안내로 자동 전환해요",
                                    isOn: $autoSwitch)
                     if autoSwitch {
                         DriveHairline()
@@ -816,7 +818,8 @@ struct DestinationView: View {
                 }
                 .animation(.easeInOut(duration: 0.2), value: autoSwitch)
             }
-            DrivePrimaryButton(title: waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송",
+            DrivePrimaryButton(title: waypoints.isEmpty ? "목적지 전송"
+                                    : (autoSwitch ? "경유지부터 전송" : "경유지·목적지 한 번에 전송"),
                                tint: DriveTheme.blue,
                                enabled: finalStop != nil && !model.isSendingDestination) {
                 guard let finalStop else { return }

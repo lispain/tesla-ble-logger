@@ -81,6 +81,15 @@ final class AppModel: ObservableObject {
     private var lastAutoSwitchDiagLogAt: Date?
     var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
 
+    /// 경유지 자동 전환이 꺼진 '일괄 전송' 모드인가(0.7.111).
+    /// 경유지+최종 목적지를 한 번의 BLE(field 90)로 보내고, 도착하면 차량 재전송 없이
+    /// 앱 안내(routeIndex)만 다음 정차지로 넘긴다. 경유지가 없으면 단일 전송과 같아 false.
+    var isBatchRoute: Bool { routeStops.count > 1 && !routeAutoSwitch }
+    /// 진행 중 경로가 일괄 전송 모드인지(화면 버튼·문구용).
+    var activeRouteIsBatch: Bool { hasActiveRoute && !routeAutoSwitch }
+    /// 일괄 전송 모드에서 현재 정차지에 이 거리(m) 이내로 들어오면 다음 정차지로 앱 안내를 넘긴다.
+    private static let batchWaypointArrivalMeters: Double = 150
+
     /// PiP 자동 표시 기준이 되는 '설정된 경로' — 경유 경로 진행 중, 전송 재시도 중,
     /// 앱 길안내(경로)가 살아 있음, 또는 목적지 전송 직후 길찾기 준비 중이면 true.
     /// 경로가 없으면 주행 중이어도 PiP를 띄우지 않는다.
@@ -284,6 +293,14 @@ final class AppModel: ObservableObject {
             }
             if sample.odometerKm == nil {
                 sample.odometerKm = self.lastSample?.odometerKm
+            }
+            // 배터리·주행가능 값이 빠진 샘플(chargeState 누락 등)이 와도 직전 유효값을 유지해
+            // 계기판 배터리·주행가능이 '-'로 깜빡이지 않게 한다(0.7.111).
+            if sample.batteryPercent == nil {
+                sample.batteryPercent = self.lastSample?.batteryPercent
+            }
+            if sample.rangeKm == nil {
+                sample.rangeKm = self.lastSample?.rangeKm
             }
             self.lastSample = sample
             // 화면 밖 표시(PiP)용 공유 상태와 단속·제한속도 서비스를 여기서 구동한다.
@@ -615,8 +632,9 @@ final class AppModel: ObservableObject {
         return String(format: "%.1fkm", meters / 1000)
     }
 
-    /// 경유지 + 최종 목적지 전송. 첫 정차지를 지금 보내고,
-    /// 나머지는 자동(autoSwitchKm km 전) 또는 수동 버튼으로 이어 보낸다.
+    /// 경유지 + 최종 목적지 전송.
+    /// - 자동 전환 켜짐: 첫 정차지를 지금 보내고 나머지는 autoSwitchKm km 전에 자동 전송한다.
+    /// - 자동 전환 꺼짐(일괄 모드): 경유지+최종 목적지를 한 번에 보내고, 도착 시 앱 안내만 넘긴다.
     func sendRoute(waypoints: [StopDraft], final: StopDraft,
                    purpose: TripPurpose, autoSwitch: Bool,
                    autoSwitchKm: Double = DriveSettings.waypointAutoSwitchKm) {
@@ -633,8 +651,12 @@ final class AppModel: ObservableObject {
         startLocationForDestination()
         startLiveTicker()
         syncPiPRouteActive()
-        appendLog("진단: 경유 경로 시작 · 정차지 \(routeStops.count)개 · 자동전환=\(autoSwitch) (\(Self.kmText(routeAutoSwitchMeters)) 전)")
-        sendCurrentStop()
+        appendLog("진단: 경유 경로 시작 · 정차지 \(routeStops.count)개 · 자동전환=\(autoSwitch) (\(Self.kmText(routeAutoSwitchMeters)) 전)\(isBatchRoute ? " · 일괄 전송" : "")")
+        if isBatchRoute {
+            sendBatchStops()
+        } else {
+            sendCurrentStop()
+        }
     }
 
     func sendNextStop() {
@@ -642,6 +664,18 @@ final class AppModel: ObservableObject {
         // 엉뚱한 목적지가 나가므로, 보내는 중이면 무시한다.
         guard hasActiveRoute, !isSendingDestination else { return }
         routeIndex += 1
+        if isBatchRoute {
+            // 일괄 전송 모드: 차에는 이미 경유지+최종 목적지가 모두 들어가 있다.
+            // BLE 재전송 없이 앱 안내와 상태만 다음 정차지로 바로 넘긴다.
+            routeCurrentSent = true
+            saveRouteState()
+            recordSend(stop: routeStops[routeIndex], index: routeIndex, total: routeStops.count)
+            updateActiveRouteText()
+            syncPiPRouteActive()
+            destinationStatus = "\(routeStops[routeIndex].place.name) 안내로 전환했어요 (차량 경로는 그대로)"
+            service.onLog?("일괄 전송 모드: 버튼으로 앱 안내만 \(routeIndex + 1)/\(routeStops.count) \(routeStops[routeIndex].place.name)(으)로 전환")
+            return
+        }
         routeCurrentSent = false
         saveRouteState()
         syncPiPRouteActive()
@@ -718,7 +752,7 @@ final class AppModel: ObservableObject {
                 if index < total - 1 {
                     destinationStatus = routeAutoSwitch
                         ? "\(stop.place.name) 전송 완료. \(Self.kmText(routeAutoSwitchMeters)) 전에 다음 목적지를 자동 전송해요"
-                        : "\(stop.place.name) 전송 완료. 다음은 버튼으로 전송하세요"
+                        : "\(stop.place.name) 전송 완료."
                 } else {
                     destinationStatus = "\(stop.place.name) 전송 완료"
                     routeStops = []
@@ -742,6 +776,57 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// 경유지 자동 전환이 꺼져 있을 때 routeStops 전체(경유지 + 최종 목적지)를
+    /// field 90 `waypoints` 한 문자열로 묶어 차에 한 번에 보낸다(0.7.111).
+    /// 첫 정차지의 전송 기록만 남기고, 앱 안내는 기존처럼 그룹의 stopIndex로
+    /// 현재 정차지를 따라간다. 도착하면 checkAutoSwitch가 앱 안내만 다음 정차지로 넘긴다.
+    private func sendBatchStops() {
+        guard !routeStops.isEmpty else { return }
+        let stops = routeStops
+        let total = stops.count
+        guard vin.count == 17 else {
+            lastRouteSendAttemptAt = Date()
+            destinationStatus = "VIN은 17자리여야 합니다"; return
+        }
+        if let invalid = stops.first(where: { !isSendable($0.place) }) {
+            lastRouteSendAttemptAt = Date()
+            destinationStatus = "\(invalid.place.name) 주소·좌표가 비어 있어 전송하지 않았어요"
+            service.onLog?("목적지 일괄 전송 건너뜀: 주소·좌표 비어 있음 · \(invalid.place.name) · \(invalid.place.address)")
+            return
+        }
+        service.saveVIN(vin)
+        lastRouteSendAttemptAt = Date()
+        let generation = routeGeneration
+        isSendingDestination = true
+        destinationStatus = "경유지 \(total - 1)곳+최종 목적지 일괄 전송 중..."
+        updateActiveRouteText()
+        Task {
+            do {
+                try await service.sendDestinations(vin: vin, places: stops.map(\.place))
+                guard generation == routeGeneration else { return }
+                routeCurrentSent = true
+                saveRouteState()
+                recordSend(stop: stops[0], index: 0, total: total)
+                #if canImport(ActivityKit)
+                LiveActivityManager.shared.start(destination: stops[0].place.name,
+                                                 sample: lastSample, reason: "목적지 일괄 전송")
+                #endif
+                self.syncPiPRouteActive()
+                PiPManager.shared.prepareIfEnabled()
+                destinationStatus = "경유지 \(total - 1)곳과 최종 목적지를 한 번에 전송했어요. \(stops[0].place.name) 도착하면 다음 목적지 안내로 자동 전환돼요"
+            } catch {
+                guard generation == routeGeneration else { return }
+                routeCurrentSent = false
+                saveRouteState()
+                destinationStatus = "전송 실패(자동 재시도 예정): \(error.localizedDescription)"
+                service.onLog?("목적지 BLE 일괄 전송 실패: \(error.localizedDescription) · 20초 후 재시도")
+            }
+            isSendingDestination = false
+            updateActiveRouteText()
+            self.syncPiPRouteActive()
+        }
+    }
+
     private func updateActiveRouteText() {
         guard hasActiveRoute else { activeRouteText = ""; return }
         let current = routeStops[routeIndex]
@@ -752,13 +837,14 @@ final class AppModel: ObservableObject {
                 latitude: current.place.latitude, longitude: current.place.longitude))
             text += String(format: " · 경유지까지 %.1fkm", meters / 1000)
         }
-        text += routeAutoSwitch ? " · \(Self.kmText(routeAutoSwitchMeters)) 전 자동 전환" : " · 도착 후 직접 전환"
+        text += routeAutoSwitch ? " · \(Self.kmText(routeAutoSwitchMeters)) 전 자동 전환" : " · 일괄 전송(도착 시 자동 전환)"
         activeRouteText = text
     }
 
     /// 현재 경유지 설정 거리(routeAutoSwitchMeters) 이내면 다음 목적지를 자동 전송한다.
     /// 폰 GPS 콜백·BLE 샘플·1초 타이머 세 경로에서 모두 호출돼,
     /// 어느 한쪽이 멈춰도(BLE 공백, 백그라운드 위치 정지) 판정이 이어진다.
+    /// 일괄 전송 모드(자동 전환 꺼짐)에서는 BLE 재전송 없이 앱 안내만 다음 정차지로 넘긴다.
     private func checkAutoSwitch(location: CLLocation, source: String) {
         guard hasActiveRoute else { return }
         let current = routeStops[routeIndex]
@@ -771,13 +857,37 @@ final class AppModel: ObservableObject {
             lastAutoSwitchDiagLogAt = Date()
             appendLog("진단: 경유 자동전환 판정 · 경유지까지 \(Int(meters))m · 출처=\(source) · 자동=\(routeAutoSwitch) · 전송중=\(isSendingDestination) · 현재전송됨=\(routeCurrentSent) · 정확도=\(Int(location.horizontalAccuracy))m")
         }
-        guard routeAutoSwitch, routeCurrentSent, !isSendingDestination else { return }
+        guard routeCurrentSent, !isSendingDestination else { return }
         // 정확도가 너무 낮으면 엉뚱한 위치로 조기 전환할 수 있어 건너뛴다.
         if location.horizontalAccuracy > 200 { return }
+        if !routeAutoSwitch {
+            // 일괄 전송 모드: 현재 정차지 150m 이내 진입 시 차량에 다시 보내지 않고
+            // 앱 routeIndex만 다음 정차지로 넘겨 TBT·단속 안내·상태 표시를 차량 내비와 맞춘다.
+            if meters <= Self.batchWaypointArrivalMeters {
+                advanceBatchStop(meters: meters, source: source)
+            }
+            return
+        }
         if meters <= routeAutoSwitchMeters {
             service.onLog?("경유지 \(Self.kmText(routeAutoSwitchMeters)) 이내 (\(Int(meters))m · \(source)), 다음 목적지 자동 전송")
             sendNextStop()
         }
+    }
+
+    /// 일괄 전송 모드에서 경유지 도착 시 차량 BLE 재전송 없이 앱 안내만 다음 정차지로 넘긴다.
+    private func advanceBatchStop(meters: Double, source: String) {
+        guard hasActiveRoute, !routeAutoSwitch else { return }
+        let completed = routeStops[routeIndex]
+        routeIndex += 1
+        routeCurrentSent = true
+        saveRouteState()
+        let stop = routeStops[routeIndex]
+        let index = routeIndex
+        let total = routeStops.count
+        service.onLog?("경유지 도착(\(Int(meters))m · \(source)) — 차량 재전송 없이 앱 안내를 \(index + 1)/\(total) \(stop.place.name)(으)로 전환 (\(completed.place.name) 경유)")
+        recordSend(stop: stop, index: index, total: total)
+        updateActiveRouteText()
+        syncPiPRouteActive()
     }
 
     /// 자동 전환 거리를 화면·로그 문구에 쓰이는 짧은 문자열로 만든다(2km·3.5km).
@@ -791,8 +901,12 @@ final class AppModel: ObservableObject {
     private func retryUnsentRouteStopIfNeeded() {
         guard !routeStops.isEmpty, !routeCurrentSent, !isSendingDestination else { return }
         if let last = lastRouteSendAttemptAt, Date().timeIntervalSince(last) < 20 { return }
-        appendLog("진단: 미전송 정차지 재시도 · \(routeIndex + 1)/\(routeStops.count) \(routeStops[routeIndex].place.name)")
-        sendCurrentStop()
+        appendLog("진단: 미전송 정차지 재시도 · \(routeIndex + 1)/\(routeStops.count) \(routeStops[routeIndex].place.name)\(isBatchRoute ? " (일괄)" : "")")
+        if isBatchRoute {
+            sendBatchStops()
+        } else {
+            sendCurrentStop()
+        }
     }
 
     private func recordSend(stop: StopDraft, index: Int, total: Int) {

@@ -132,6 +132,7 @@ final class TeslaBLEService {
         hasCachedChargeState = false
         hasCachedClimateState = false
         hasCachedTirePressure = false
+        resetKnownBatteryCache()
         status = .idle
     }
 
@@ -208,6 +209,7 @@ final class TeslaBLEService {
                 hasCachedChargeState = false
                 hasCachedClimateState = false
                 hasCachedTirePressure = false
+                resetKnownBatteryCache()
                 lastChargeFetchAt = .distantPast
                 lastClimateFetchAt = .distantPast
                 lastTirePressureFetchAt = .distantPast
@@ -279,6 +281,7 @@ final class TeslaBLEService {
                 hasCachedChargeState = false
                 hasCachedClimateState = false
                 hasCachedTirePressure = false
+                resetKnownBatteryCache()
                 if shouldStayConnected && !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: Self.reconnectDelayNanoseconds)
                 }
@@ -293,6 +296,7 @@ final class TeslaBLEService {
         hasCachedChargeState = false
         hasCachedClimateState = false
         hasCachedTirePressure = false
+        resetKnownBatteryCache()
     }
 
     /// 기어·누적거리 캐시. BLE 응답에 driveState 필드가 하나 빠지거나 주행 요청이
@@ -305,9 +309,24 @@ final class TeslaBLEService {
     private var driveCacheVin: String?
     private var lastSlowTurnLogAt: Date?
 
+    /// 배터리 잔량·주행가능 거리 캐시(0.7.111).
+    /// 주행 중 폴링에서 chargeState(또는 usableBatteryLevel·batteryRange 필드)가 빠진
+    /// 패킷이 한 턴 들어오면 sample.batteryPercent/rangeKm가 nil이 돼 계기판이 '-'로
+    /// 깜빡였다(실차 캡처 25 km/h). 연결 유지 중에는 직전 유효값을 그대로 유지하고,
+    /// 세션 종료·재연결 초기화 때만 지운다.
+    private var lastKnownBatteryPercent: Int?
+    private var lastKnownRangeKm: Double?
+
+    private func resetKnownBatteryCache() {
+        lastKnownBatteryPercent = nil
+        lastKnownRangeKm = nil
+    }
+
     private func resetKnownDriveCache() {
         lastKnownGear = .unknown
         lastKnownOdometerKm = nil
+        // 차(VIN)가 바뀌면 배터리 캐시도 다른 차 값이므로 지운다.
+        resetKnownBatteryCache()
     }
 
     private func sampleWithKnownDriveCache(from data: CarServer_VehicleData) -> VehicleSample {
@@ -316,6 +335,17 @@ final class TeslaBLEService {
             sample.gear = lastKnownGear
         } else {
             lastKnownGear = sample.gear
+        }
+        // 배터리 잔량은 값이 온 턴에만 캐시를 갱신하고, 빠진 턴은 직전 유효값을 유지한다.
+        if let battery = sample.batteryPercent {
+            lastKnownBatteryPercent = battery
+        } else {
+            sample.batteryPercent = lastKnownBatteryPercent
+        }
+        if let range = sample.rangeKm {
+            lastKnownRangeKm = range
+        } else {
+            sample.rangeKm = lastKnownRangeKm
         }
         // 누적거리는 0 이하이거나 직전 값보다 눈에 띄게 줄면 옛/깨진 응답으로 보고
         // 캐시를 덮지 않는다. 그대로 받으면 캐시가 오염돼 이후 샘플까지 버려진다.
@@ -342,6 +372,28 @@ final class TeslaBLEService {
         let label = "location:위도|경도|이름(field 90)"
         // 어떤 주소가 실제로 나갔는지 로그에 남긴다. 저장된 주소가 엉뚱한 값이면 여기서 보인다.
         log("목적지 BLE 전송 시작: \(place.name) · \(place.address) · \(label), payload \(payload.count)B")
+        try await transmitDestination(payload: payload, label: label, vin: vin)
+    }
+
+    /// 경유지 + 최종 목적지 일괄 전송(0.7.111). 경유지 자동 전환이 꺼져 있을 때
+    /// routeStops 전체를 field 90 `waypoints` 한 문자열에 쉼표로 이어 한 번에 보낸다.
+    /// 항목 순서는 `locationString` 그대로 — 앞이 경유지, 마지막이 최종 목적지.
+    func sendDestinations(vin: String, places: [DestinationPlace]) async throws {
+        guard !places.isEmpty else { return }
+        let entries = places.map { place in
+            NavigationActionEncoder.locationString(
+                name: place.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                latitude: place.latitude, longitude: place.longitude)
+        }
+        let payload = NavigationActionEncoder.waypoints(entries)
+        let label = "\(places.count)곳 일괄(field 90)"
+        let names = places.map { $0.name }.joined(separator: " → ")
+        log("목적지 BLE 일괄 전송 시작: \(names) · \(label), payload \(payload.count)B")
+        try await transmitDestination(payload: payload, label: label, vin: vin)
+    }
+
+    /// 만든 Action payload를 지금 연결이 있으면 그대로, 없으면 일회성 연결로 보낸다.
+    private func transmitDestination(payload: Data, label: String, vin: String) async throws {
         if let vehicle {
             vehicle.flags = TeslaVehicle.defaultFlags
             try await send(payload, label: label, using: vehicle)
@@ -471,6 +523,9 @@ final class TeslaBLEService {
                     merged.chargeState = data.chargeState
                     cachedChargeState = data.chargeState
                     hasCachedChargeState = true
+                } else if hasCachedChargeState {
+                    // chargeState가 비어 온 턴에도 직전 충전 상태로 배터리·주행가능을 채운다.
+                    merged.chargeState = cachedChargeState
                 }
                 succeeded.append("충전")
             } catch {

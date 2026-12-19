@@ -580,8 +580,9 @@ struct NaviMapView: UIViewRepresentable {
         }
 
         static func routeKey(_ points: [RoutePoint]) -> String {
-            guard let first = points.first, let last = points.last else { return "0" }
-            return "\(points.count)|\(first.lat),\(first.lon)|\(last.lat),\(last.lon)"
+            // 0.7.111: 점 개수·처음·끝만 비교하면 중간 경로가 바뀐 재탐색 경로선을 놓칠 수 있어
+            // 앞뒤와 중간 표본점까지 함께 지문으로 만든다.
+            RoutePoint.fingerprint(points)
         }
     }
 }
@@ -872,8 +873,9 @@ struct AppleNaviMapView: UIViewRepresentable {
         }
 
         static func routeKey(_ points: [RoutePoint]) -> String {
-            guard let first = points.first, let last = points.last else { return "0" }
-            return "\(points.count)|\(first.lat),\(first.lon)|\(last.lat),\(last.lon)"
+            // 0.7.111: 점 개수·처음·끝만 비교하면 중간 경로가 바뀐 재탐색 경로선을 놓칠 수 있어
+            // 앞뒤와 중간 표본점까지 함께 지문으로 만든다.
+            RoutePoint.fingerprint(points)
         }
 
         // MARK: MKMapViewDelegate
