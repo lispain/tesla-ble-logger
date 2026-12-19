@@ -448,7 +448,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         guard isGuiding, let guidance = KNSDK.sharedInstance()?.sharedGuidance() else { return }
         view.guidanceGuideStarted(guidance)
         if let routes = guidance.routesOnGuide {
-            view.guidance(guidance, didUpdateRoutes: routes, multiRouteInfo: guidance.multiRouteInfo)
+            view.guidance(guidance, didUpdate: routes, multiRouteInfo: guidance.multiRouteInfo)
         }
         if let location = guidance.locationGuide {
             view.guidance(guidance, didUpdate: location)
@@ -494,8 +494,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         forwardToNaviView { $0.guidanceCheckingRouteChange(aGuidance) }
     }
 
-    nonisolated func guidanceOutOfRoute(_ aGuidance: KNGuidance) {
-        forwardToNaviView { $0.guidanceOutOfRoute(aGuidance) }
+    nonisolated func guidanceOut(ofRoute aGuidance: KNGuidance) {
+        forwardToNaviView { $0.guidanceOut(ofRoute: aGuidance) }
     }
 
     nonisolated func guidanceRouteUnchanged(_ aGuidance: KNGuidance) {
@@ -506,9 +506,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         forwardToNaviView { $0.guidance(aGuidance, routeUnchangedWithError: aError) }
     }
 
-    nonisolated func guidanceRouteChanged(_ aGuidance: KNGuidance, fromRoute aFromRoute: KNRoute,
-                                          fromLocation aFromLocation: KNLocation, toRoute aToRoute: KNRoute,
-                                          toLocation aToLocation: KNLocation, reason aChangeReason: KNGuideRouteChangeReason) {
+    nonisolated func guidanceRouteChanged(_ aGuidance: KNGuidance, from aFromRoute: KNRoute,
+                                          from aFromLocation: KNLocation, to aToRoute: KNRoute,
+                                          to aToLocation: KNLocation, reason aChangeReason: KNGuideRouteChangeReason) {
         // KNNaviView의 경로 변경 UI 갱신 핸들러는 guidance 하나만 받는다.
         forwardToNaviView { $0.guidanceRouteChanged(aGuidance) }
     }
@@ -518,10 +518,10 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         forwardToNaviView { $0.guidanceGuideEnded(aGuidance, isShowDriveResultDialog: true) }
     }
 
-    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateRoutes aRoutes: [KNRoute],
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdate aRoutes: [KNRoute],
                               multiRouteInfo aMultiRouteInfo: KNMultiRouteInfo?) {
         forwardToNaviView {
-            $0.guidance(aGuidance, didUpdateRoutes: aRoutes, multiRouteInfo: aMultiRouteInfo)
+            $0.guidance(aGuidance, didUpdate: aRoutes, multiRouteInfo: aMultiRouteInfo)
         }
     }
 
