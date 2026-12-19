@@ -672,7 +672,7 @@ final class AppModel: ObservableObject {
                 latitude: current.place.latitude, longitude: current.place.longitude))
             text += String(format: " · 경유지까지 %.1fkm", meters / 1000)
         }
-        text += routeAutoSwitch ? " · \(Self.kmText(routeAutoSwitchMeters)) 전 자동 전환" : " · 수동 전환"
+        text += routeAutoSwitch ? " · \(Self.kmText(routeAutoSwitchMeters)) 전 자동 전환" : " · 도착 후 직접 전환"
         activeRouteText = text
     }
 

@@ -832,12 +832,18 @@ struct DestinationView: View {
     private var sendSection: some View {
         VStack(spacing: 10) {
             if !waypoints.isEmpty {
-                DriveSegmented(options: [(true, "자동 전환"), (false, "수동 전환")],
-                               tint: DriveTheme.blue,
-                               selection: $autoSwitch)
-                if autoSwitch {
-                    autoSwitchDistanceSlider
+                DriveCard(spacing: 12) {
+                    DriveToggleRow(title: "경유지 자동 전환",
+                                   subtitle: autoSwitch
+                                       ? "경유지에 가까워지면 다음 목적지를 자동으로 전송해요"
+                                       : "끄면 경유지 도착 후 다음 목적지 전송 버튼으로 직접 넘깁니다",
+                                   isOn: $autoSwitch)
+                    if autoSwitch {
+                        DriveHairline()
+                        autoSwitchDistanceSlider
+                    }
                 }
+                .animation(.easeInOut(duration: 0.2), value: autoSwitch)
             }
             DrivePrimaryButton(title: waypoints.isEmpty ? "목적지 전송" : "경유지부터 전송",
                                tint: DriveTheme.blue,
