@@ -133,9 +133,19 @@ import KNSDK
 @MainActor
 final class KakaoSafetyService: NSObject, ObservableObject,
     KNGuidance_SafetyGuideDelegate, KNGuidance_LocationGuideDelegate,
-    KNGuidance_VoiceGuideDelegate, KNGuidance_RouteGuideDelegate {
+    KNGuidance_VoiceGuideDelegate, KNGuidance_RouteGuideDelegate,
+    KNGuidance_GuideStateDelegate, KNGuidance_CitsGuideDelegate {
     /// PiP 타이머·AppModel이 대시보드 뷰 없이 직접 읽고 구동할 수 있게 공유한다.
     static let shared = KakaoSafetyService()
+    /// 지금 경로 주행(KNTrip) 모드로 안내 중인 여정. 내비 모드(KNNaviView)를 만들 때 넘긴다.
+    /// 목적지가 없거나 안전운행 모드로 돌아가면 nil.
+    @Published private(set) var currentTrip: KNTrip?
+    /// 내비 모드(KNNaviView)가 떠 있으면 델리게이트 콜백을 그대로 전달한다(0.7.114).
+    /// nonisolated 델리게이트 메서드에서도 닿도록 스레드 안전 상자에 weak로 둔다.
+    private final class NaviViewBox: @unchecked Sendable {
+        weak var view: KNNaviView?
+    }
+    nonisolated private let naviViewBox = NaviViewBox()
     @Published var alert: CameraAlert?
     @Published var statusText = ""
     /// 카카오 단속 안내가 실제로 돌고 있는지. 주행 화면 맨 윗줄 표시에 쓴다.
@@ -271,6 +281,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         tripKeyActive = nil
         tripMakingKey = nil
         guidanceActive = false
+        currentTrip = nil
         ActiveRouteSafetyFilter.shared.setHasActiveAlert(false)
     }
 
@@ -285,6 +296,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         guidance.locationGuideDelegate = self
         guidance.voiceGuideDelegate = self
         guidance.routeGuideDelegate = self
+        // 내비 모드(KNNaviView)에 전달할 안내 상태·C-ITS 콜백도 받는다(0.7.114).
+        guidance.guideStateDelegate = self
+        guidance.citsGuideDelegate = self
         // 경로(방향) 안내 음성은 최소 빈도로, 단속·안전운행 안내는 전부 유지한다.
         // (Rare를 안전운행에도 걸면 단속 안내 지점이 줄어들므로 방향에만 건다)
         guidance.directionFreqModeNormalWay = .rare
@@ -297,6 +311,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         tripLastAttemptKey = nil
         tripLastAttemptAt = .distantPast
         guidanceActive = false
+        currentTrip = nil
         // 목적지가 있으면 같은 목적지로 KNTrip을 만들어 경로 주행 모드로 시작한다.
         // 목적지가 없거나 출발 위치가 아직 없으면 목적지 없는 안전운행 모드로 시작한다
         // (위치가 생기면 syncTripMode가 경로 주행 모드로 다시 전환한다).
@@ -335,6 +350,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             guard tripKeyActive != nil else { return }
             // 목적지가 없어지거나 도착·경로 취소됨 → 즉시 안전운행 모드로 복귀한다.
             tripKeyActive = nil
+            currentTrip = nil
             guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
             guidanceActive = true
             clearRouteGuideDisplay()
@@ -379,6 +395,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                     self.revertToSafetyModeIfNeeded()
                     return
                 }
+                // 내비 모드(KNNaviView)가 쓰는 현재 여정. 내비 뷰는 이 값이 바뀌면 새 여정으로 다시 만든다.
+                self.currentTrip = trip
                 guidance.start(with: trip, priority: .recommand, avoidOptions: 0)
                 self.tripKeyActive = destination.key
                 self.guidanceActive = true
@@ -402,6 +420,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         tripGeneration += 1
         tripMakingKey = nil
         tripKeyActive = nil
+        currentTrip = nil
         clearRouteGuideDisplay()
         guidance.start(with: nil, priority: .recommand, avoidOptions: 0)
         guidanceActive = true
@@ -420,9 +439,107 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         return nil
     }
 
+    // MARK: 내비 모드(KNNaviView) 연동 (0.7.114)
+
+    /// 내비 모드 화면(KNNaviView)을 델리게이트 콜백에 연결하고, 지금까지의 안내 상태를 한 번 밀어 넣는다.
+    /// 내비 모드는 안내가 이미 시작된 뒤에 열리므로 시작·경로·위치·안전·C-ITS 정보를 바로 채워 준다.
+    func attachNaviView(_ view: KNNaviView) {
+        naviViewBox.view = view
+        guard isGuiding, let guidance = KNSDK.sharedInstance()?.sharedGuidance() else { return }
+        view.guidanceGuideStarted(guidance)
+        if let routes = guidance.routesOnGuide {
+            view.guidance(guidance, didUpdateRoutes: routes, multiRouteInfo: guidance.multiRouteInfo)
+        }
+        if let location = guidance.locationGuide {
+            view.guidance(guidance, didUpdate: location)
+        }
+        if let route = guidance.routeGuide {
+            view.guidance(guidance, didUpdateRouteGuide: route)
+        }
+        if let safety = guidance.safetyGuide {
+            view.guidance(guidance, didUpdateSafetyGuide: safety)
+        }
+        if let safeties = guidance.aroundSafeties {
+            view.guidance(guidance, didUpdateAroundSafeties: safeties)
+        }
+        if let cits = guidance.citsGuide {
+            view.guidance(guidance, didUpdateCitsGuide: cits)
+        }
+    }
+
+    /// 내비 모드 화면이 닫히면 델리게이트 전달을 멈춘다.
+    func detachNaviView(_ view: KNNaviView) {
+        if naviViewBox.view === view { naviViewBox.view = nil }
+    }
+
+    /// 델리게이트 콜백을 지금 떠 있는 KNNaviView에도 그대로 전달한다.
+    /// KNSDK는 모든 콜백을 메인스레드로 보내므로 assumeIsolated로 메인 액터에 올라 호출하고,
+    /// 혹시 다른 스레드에서 오면 메인 큐로 넘긴다.
+    nonisolated private func forwardToNaviView(_ body: @MainActor @escaping (KNNaviView) -> Void) {
+        guard let view = naviViewBox.view else { return }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { body(view) }
+        } else {
+            Task { @MainActor in body(view) }
+        }
+    }
+
+    // MARK: KNGuidance_GuideStateDelegate
+
+    nonisolated func guidanceGuideStarted(_ aGuidance: KNGuidance) {
+        forwardToNaviView { $0.guidanceGuideStarted(aGuidance) }
+    }
+
+    nonisolated func guidanceCheckingRouteChange(_ aGuidance: KNGuidance) {
+        forwardToNaviView { $0.guidanceCheckingRouteChange(aGuidance) }
+    }
+
+    nonisolated func guidanceOutOfRoute(_ aGuidance: KNGuidance) {
+        forwardToNaviView { $0.guidanceOutOfRoute(aGuidance) }
+    }
+
+    nonisolated func guidanceRouteUnchanged(_ aGuidance: KNGuidance) {
+        forwardToNaviView { $0.guidanceRouteUnchanged(aGuidance) }
+    }
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, routeUnchangedWithError aError: KNError) {
+        forwardToNaviView { $0.guidance(aGuidance, routeUnchangedWithError: aError) }
+    }
+
+    nonisolated func guidanceRouteChanged(_ aGuidance: KNGuidance, fromRoute aFromRoute: KNRoute,
+                                          fromLocation aFromLocation: KNLocation, toRoute aToRoute: KNRoute,
+                                          toLocation aToLocation: KNLocation, reason aChangeReason: KNGuideRouteChangeReason) {
+        // KNNaviView의 경로 변경 UI 갱신 핸들러는 guidance 하나만 받는다.
+        forwardToNaviView { $0.guidanceRouteChanged(aGuidance) }
+    }
+
+    nonisolated func guidanceGuideEnded(_ aGuidance: KNGuidance) {
+        // 안내 종료 시 KNNaviView에는 주행 결과 창을 띄우게 한다(앱 안내 종료는 naviViewGuideEnded에서).
+        forwardToNaviView { $0.guidanceGuideEnded(aGuidance, isShowDriveResultDialog: true) }
+    }
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateRoutes aRoutes: [KNRoute],
+                              multiRouteInfo aMultiRouteInfo: KNMultiRouteInfo?) {
+        forwardToNaviView {
+            $0.guidance(aGuidance, didUpdateRoutes: aRoutes, multiRouteInfo: aMultiRouteInfo)
+        }
+    }
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateIndoorRoute aRoute: KNRoute?) {
+        forwardToNaviView { $0.guidance(aGuidance, didUpdateIndoor: aRoute) }
+    }
+
+    // MARK: KNGuidance_CitsGuideDelegate
+
+    nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateCitsGuide aCitsGuide: KNGuide_Cits) {
+        forwardToNaviView { $0.guidance(aGuidance, didUpdateCitsGuide: aCitsGuide) }
+    }
+
     // MARK: KNGuidance_LocationGuideDelegate
 
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdate aLocationGuide: KNGuide_Location) {
+        // 내비 모드(KNNaviView)에도 위치 갱신을 그대로 전달한다.
+        forwardToNaviView { $0.guidance(aGuidance, didUpdate: aLocationGuide) }
         let pos = aLocationGuide.gpsMatched.pos
         let roadType = aLocationGuide.location?.roadType
             ?? aLocationGuide.locationForPrimaryRoute?.roadType
@@ -450,6 +567,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     /// 화면 TBT·네비 모드는 기존 RouteGuideService가 맡고, 음성은 shouldPlayVoiceGuide 규칙을 따른다.
     /// 여기서는 정션뷰(교차로 확대 이미지)와 차선 안내(laneInfos)만 발행한다.
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateRouteGuide aRouteGuide: KNGuide_Route) {
+        // 내비 모드(KNNaviView)에도 경로 안내 갱신을 그대로 전달한다.
+        forwardToNaviView { $0.guidance(aGuidance, didUpdateRouteGuide: aRouteGuide) }
         // aRouteGuide의 세부 항목 중 바뀐 것만 새 객체로 오고, 안 바뀐 항목은 이전과 같은 객체로 온다.
         let image = aRouteGuide.imgDirection?.directionImg
         let lanes: [RouteLaneInfo] = (aRouteGuide.lane?.laneInfos ?? []).map { info in
@@ -477,6 +596,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     // MARK: KNGuidance_SafetyGuideDelegate
 
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateSafetyGuide aSafetyGuide: KNGuide_Safety) {
+        // 내비 모드(KNNaviView)에도 안전운행 갱신을 그대로 전달한다.
+        forwardToNaviView { $0.guidance(aGuidance, didUpdateSafetyGuide: aSafetyGuide) }
         let safeties = aSafetyGuide.safetiesOnGuide
         // 배경 스레드 음성 필터가 같은 목록을 보도록 즉시 스냅샷 키를 맞춘다.
         let keys = Set(safeties.map { Self.safetyKey($0) })
@@ -489,6 +610,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     }
 
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateAroundSafeties aSafeties: [KNSafety]?) {
+        // 내비 모드(KNNaviView)에도 주변 안전운행 정보를 그대로 전달한다.
+        forwardToNaviView { $0.guidance(aGuidance, didUpdateAroundSafeties: aSafeties) }
         let safeties = aSafeties ?? []
         Task { @MainActor in
             self.aroundSafeties = safeties
@@ -578,6 +701,13 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             allowed = Self.detailedVoiceAllowed(aVoiceGuide)
         }
         guard allowed else { return false }
+        // KNNaviView에도 재생 여부를 그대로 전달한다(내비 화면의 음성 안내 표시 갱신).
+        // aNewData 포인터는 이 호출 동안만 유효하므로 메인스레드에서 바로 전달한다.
+        if Thread.isMainThread, let naviView = naviViewBox.view {
+            MainActor.assumeIsolated {
+                _ = naviView.guidance(aGuidance, shouldPlayVoiceGuide: aVoiceGuide, replaceSndData: aNewData)
+            }
+        }
         // 빈도를 .often으로 줄여도 남는 원거리(.far, 약 1.1km) 안전운행 멘트는 한 번 더 거른다.
         if aVoiceGuide.voiceCode == .safety && aVoiceGuide.voiceDist == .far { return false }
         // 재생을 허용하기 전에 볼륨을 적용한다. 경고(.alert)는 경고음 볼륨,
@@ -621,9 +751,13 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         }
     }
 
-    nonisolated func guidance(_ aGuidance: KNGuidance, willPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {}
+    nonisolated func guidance(_ aGuidance: KNGuidance, willPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {
+        forwardToNaviView { $0.guidance(aGuidance, willPlayVoiceGuide: aVoiceGuide) }
+    }
 
-    nonisolated func guidance(_ aGuidance: KNGuidance, didFinishPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {}
+    nonisolated func guidance(_ aGuidance: KNGuidance, didFinishPlayVoiceGuide aVoiceGuide: KNGuide_Voice) {
+        forwardToNaviView { $0.guidance(aGuidance, didFinishPlayVoiceGuide: aVoiceGuide) }
+    }
 
     // MARK: 변환
 

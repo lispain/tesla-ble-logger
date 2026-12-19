@@ -432,6 +432,8 @@ struct DashboardView: View {
         }
         .environment(\.colorScheme, .dark)
         .toolbar(.hidden, for: .navigationBar)
+        // 내비 모드는 KNNaviView의 하단 바가 화면 끝까지 쓰므로 탭바를 숨긴다(0.7.114).
+        .toolbar(naviMode ? Visibility.hidden : Visibility.visible, for: .tabBar)
         .onAppear {
             // 화면이 새로 뜬 직후 값이 아직 안 바뀌어도 현재 파워에서 바로 출발하도록 맞춰 둔다.
             if let power = model.lastSample?.powerKw { gaugePowerKw = Double(power) }
@@ -506,67 +508,22 @@ struct DashboardView: View {
 
     // MARK: 계기판 ↔ 내비 모드
 
-    /// 내비 모드 화면(지도 + HUD + 하단 콤팩트 바). 상단 상태줄은 계기판과 같은 것을 쓴다.
+    /// 내비 모드 화면. 상단은 드라이브로그 얇은 상태바, 나머지 전체는 카카오내비 풀 UI(KNNaviView)다.
     private var naviModeContent: some View {
         let sample = model.lastSample
-        let destination = latestDestination()
-        // 도착 래치·접힘·안내 종료 상태에서는 내비 모드도 목적지를 비운다.
-        // 예전에는 이 검사가 없어, 집 도착 뒤에도 차가 들고 있던 옛 경유지나
-        // 최신 전송 기록이 하단에 '경로 안내 대기 중'으로 계속 떴다.
-        let guidanceSuppressed = destination.map {
-            guidanceArrivedGroupId == $0.groupId.uuidString
-                || guidanceHeldGroupId == $0.groupId.uuidString
-                || guidanceEndedGroupId == $0.groupId.uuidString
-        } ?? false
-        let guide = guidanceSuppressed ? nil : routeGuide.guide
-        let naviDestinationName: String = {
-            if guidanceSuppressed { return "" }
-            if let guide { return guide.destinationName }
-            // 차가 옛 목적지(경유지 등)를 들고 있으면 그 이름을 띄우지 않고
-            // 앱 최신 전송 목적지를 보여 준다(계기판 카드와 같은 규칙).
-            if let carDestination = sample?.routeDestination,
-               !carDestination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if let destination,
-                   !destinationMatches(car: carDestination, record: destination) {
-                    return destination.placeName
-                }
-                return carDestination
-            }
-            return destination?.placeName ?? ""
-        }()
-        return VStack(spacing: 8) {
-            statusLine
-                .padding(.horizontal, 18)
-                .padding(.top, 6)
-            NaviModeView(
-                guide: guide,
-                destinationName: naviDestinationName,
-                destinationLatitude: guidanceSuppressed ? nil : destination?.latitude,
-                destinationLongitude: guidanceSuppressed ? nil : destination?.longitude,
-                currentLatitude: model.lastPhoneLocation?.coordinate.latitude ?? sample?.latitude,
-                currentLongitude: model.lastPhoneLocation?.coordinate.longitude ?? sample?.longitude,
-                currentTimestamp: model.lastPhoneLocation?.timestamp.timeIntervalSince1970,
-                currentSpeedMps: model.lastPhoneLocation?.speed,
-                currentCourse: model.lastPhoneLocation?.course,
-                camera: activeCamera,
-                limitKmh: limitSignKmh,
-                cameraAheadM: activeCamera.map {
-                    $0.isSection
-                        ? Double($0.sectionRemainM ?? Int($0.distanceM))
-                        : $0.distanceM
-                },
-                speedKmh: displayedSpeed(sample),
-                powerKw: sample?.powerKw,
-                batteryPercent: sample?.batteryPercent,
-                rangeKm: sample?.rangeKm,
-                tripDistanceText: lastTripDistance,
-                cameraWarning: cameraWarningActive,
-                onShowDashboard: {
-                    withAnimation(.easeInOut(duration: 0.22)) { naviMode = false }
-                },
-                onEndGuidance: { endGuidance() })
-        }
-        .padding(.bottom, 8)
+        let recordingDisabled = model.vin.isEmpty && !model.isLogging
+        return NaviModeView(
+            statusDotColor: statusLineDotColor,
+            statusText: statusCoreText,
+            batteryPercent: sample?.batteryPercent,
+            rangeKm: sample?.rangeKm,
+            isLogging: model.isLogging,
+            recordingDisabled: recordingDisabled,
+            onToggleRecording: { model.toggleLogging() },
+            onShowDashboard: {
+                withAnimation(.easeInOut(duration: 0.22)) { naviMode = false }
+            },
+            onEndGuidance: { endGuidance() })
     }
 
     /// 최근(10초 이내) 폰 GPS의 진행 방향(유효할 때만). BLE 샘플 기반 경로 갱신에서도
@@ -699,6 +656,14 @@ struct DashboardView: View {
     /// statusText가 "연결됨, 기록 중"이면 '기록 중'이 두 번 겹치지 않도록
     /// 기록 상태 문구는 맨 뒤에 한 번만 붙인다.
     private var statusLineText: String {
+        let core = statusCoreText
+        guard kakaoSafety.isGuiding else { return core }
+        return core.isEmpty ? "카카오 단속 안내 중" : "\(core) · 카카오 단속 안내 중"
+    }
+
+    /// 기록 상태까지 붙인 기본 상태 문구(`연결됨 · 기록 중`).
+    /// 내비 모드 상단 상태바는 뒤에 배터리%를 이어 붙이므로 카카오 안내 문구 없이 쓴다.
+    private var statusCoreText: String {
         // BLE 샘플이 12초 넘게 끊기면 서비스 상태 문구가 낡아 '연결됨'이 남을 수 있어,
         // 샘플 기준으로 '연결 대기 중'을 보여 준다.
         let source = model.isLogging && !model.isBLESampleFresh ? "연결 대기 중" : model.statusText
@@ -713,7 +678,6 @@ struct DashboardView: View {
         if model.isRecordingTrip || !parts.contains(where: { $0.contains("대기 중") }) {
             parts.append(model.isRecordingTrip ? "기록 중" : "대기 중")
         }
-        if kakaoSafety.isGuiding { parts.append("카카오 단속 안내 중") }
         return parts.joined(separator: " · ")
     }
 

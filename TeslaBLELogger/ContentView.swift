@@ -50,7 +50,6 @@ struct SettingsView: View {
     @AppStorage(DriveSettingsKey.dataGoKrKey) private var dataGoKrKey = ""
     @AppStorage(DriveSettingsKey.exDataKey) private var exDataKey = ""
     @AppStorage(DriveSettingsKey.autoConnectOnLaunch) private var autoConnectOnLaunch = true
-    @AppStorage(DriveSettingsKey.naviMapSatellite) private var naviMapSatellite = false
     // 정션뷰 · 차선 안내 오버레이 설정(0.7.112, 0.7.113 정션뷰 비율별 설정)
     @AppStorage(DriveSettingsKey.junctionGuideEnabled) private var junctionGuideEnabled = true
     @AppStorage(DriveSettingsKey.laneGuideEnabled) private var laneGuideEnabled = true
@@ -268,12 +267,6 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             DriveSectionTitle(text: "네비 · 단속 안내")
             DriveCard(spacing: 14) {
-                DriveToggleRow(title: "내비 모드 위성지도",
-                               subtitle: naviMapSatellite
-                                ? "위성지도(애플)로 보여요 · 경로·마커는 그대로예요"
-                                : "카카오 일반지도로 보여요",
-                               isOn: $naviMapSatellite)
-                DriveHairline()
                 // 과속 단속 경고 마스터 스위치. 단속 시 화면 빨간 경고와 앱 자체 경고음도 함께 제어한다.
                 DriveToggleRow(title: "과속 단속 경고",
                                subtitle: "고속도로 \(CameraAlertDistance.label(highwayCameraAlertDistance)) · 국도·시내 \(CameraAlertDistance.label(localCameraAlertDistance)) 전부터 안내",

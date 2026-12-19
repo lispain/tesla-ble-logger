@@ -48,9 +48,6 @@ enum DriveSettingsKey {
     static let autoConnectOnLaunch = "settings.autoConnectOnLaunch"
     /// 다른 앱 위에 속도·단속 아이콘을 PiP로 띄울지. 기본값 true.
     static let pipEnabled = "settings.pipEnabled"
-    /// 내비 모드 지도를 위성지도로 볼지. 기본값 false(카카오 일반지도).
-    /// KNSDK(KNMapView)는 위성사진을 제공하지 않아, 켜면 애플 위성지도(MKMapView hybrid)로 전환한다.
-    static let naviMapSatellite = "settings.naviMapSatellite"
     /// 예전 주행 화면 스타일 키(0.7.77에서 미니멀 컨셉 제거).
     /// 저장돼 있던 "minimal" 선택을 원형으로 마이그레이션할 때만 쓴다.
     static let driveUIStyle = "settings.driveUIStyle"
