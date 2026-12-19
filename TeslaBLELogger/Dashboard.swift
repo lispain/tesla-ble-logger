@@ -630,7 +630,7 @@ struct DashboardView: View {
     private var statusLine: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(model.lastSample != nil ? DriveTheme.green : Color.white.opacity(0.25))
+                .fill(statusLineDotColor)
                 .frame(width: 6, height: 6)
             Text(statusLineText)
                 .font(.system(size: 12, weight: .medium))
@@ -669,18 +669,33 @@ struct DashboardView: View {
         .fixedSize()
     }
 
+    /// 상단 상태 점: 기록 중에는 최근(12초 이내) BLE 샘플이 들어왔을 때만 초록,
+    /// 끊겨 재연결 중이거나 샘플이 끊기면 주황. 기록 중이 아니면 회색.
+    private var statusLineDotColor: Color {
+        if model.isLogging {
+            return model.isBLESampleFresh ? DriveTheme.green : DriveTheme.orange
+        }
+        return model.isBLESampleFresh ? DriveTheme.green : Color.white.opacity(0.25)
+    }
+
     /// `● 연결됨 · 기록 중 · 카카오 단속 안내 중`처럼 한 줄로 이어 붙이는 상태 문구.
     /// statusText가 "연결됨, 기록 중"이면 '기록 중'이 두 번 겹치지 않도록
     /// 기록 상태 문구는 맨 뒤에 한 번만 붙인다.
     private var statusLineText: String {
+        // BLE 샘플이 12초 넘게 끊기면 서비스 상태 문구가 낡아 '연결됨'이 남을 수 있어,
+        // 샘플 기준으로 '연결 대기 중'을 보여 준다.
+        let source = model.isLogging && !model.isBLESampleFresh ? "연결 대기 중" : model.statusText
         let tripWords = ["기록 중", "대기 중"]
         var parts: [String] = []
-        for raw in model.statusText.split(whereSeparator: { $0 == "," || $0 == "·" }) {
+        for raw in source.split(whereSeparator: { $0 == "," || $0 == "·" }) {
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty || tripWords.contains(text) { continue }
             if !parts.contains(text) { parts.append(text) }
         }
-        parts.append(model.isRecordingTrip ? "기록 중" : "대기 중")
+        // '연결 대기 중'이 이미 들어 있으면 '대기 중'을 되풀이해 붙이지 않는다.
+        if model.isRecordingTrip || !parts.contains(where: { $0.contains("대기 중") }) {
+            parts.append(model.isRecordingTrip ? "기록 중" : "대기 중")
+        }
         if kakaoSafety.isGuiding { parts.append("카카오 단속 안내 중") }
         return parts.joined(separator: " · ")
     }

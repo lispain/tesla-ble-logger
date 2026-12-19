@@ -18,6 +18,10 @@ final class AppModel: ObservableObject {
     /// 진행 중인 구간의 실시간 평균 전비(Wh/km). 거리가 짧거나 power가 없으면 nil.
     @Published var activeTripAverageWhPerKm: Double?
     @Published var lastSample: VehicleSample?
+    /// BLE 샘플이 최근(12초 이내)에 들어왔는지. 상단 '연결됨' 배지와 PiP 주행 판단에 쓴다.
+    /// 샘플 수신 때와 1초 타이머에서 갱신한다.
+    @Published private(set) var isBLESampleFresh = false
+    private static let sampleFreshSeconds: TimeInterval = 12
     /// 폰 GPS 최신 위치. BLE 샘플이 멈춰도 경로안내·지도 현위치가 이어지게 화면이 본다.
     @Published var lastPhoneLocation: CLLocation?
     @Published var legs: [TripLeg] = []
@@ -77,6 +81,37 @@ final class AppModel: ObservableObject {
     private var lastAutoSwitchDiagLogAt: Date?
     var hasActiveRoute: Bool { !routeStops.isEmpty && routeIndex < routeStops.count - 1 }
 
+    /// PiP 자동 표시 기준이 되는 '설정된 경로' — 경유 경로 진행 중, 전송 재시도 중,
+    /// 앱 길안내(경로)가 살아 있음, 또는 목적지 전송 직후 길찾기 준비 중이면 true.
+    /// 경로가 없으면 주행 중이어도 PiP를 띄우지 않는다.
+    var hasActivePiPRoute: Bool {
+        if hasActiveRoute || isSendingDestination { return true }
+        if !routeStops.isEmpty && !routeCurrentSent { return true }
+        if RouteGuideService.shared.guide != nil { return true }
+        if let latest = sendRecordsDescending.first,
+           Date().timeIntervalSince(latest.sentAt) < 60 { return true }
+        return false
+    }
+
+    /// 경로 유무를 PiPManager에 반영한다(주행 중 경로가 생기면 무장, 없어지면 즉시 내림).
+    private func syncPiPRouteActive() {
+        PiPManager.shared.updateRouteActive(hasActivePiPRoute)
+    }
+
+    /// 1초 타이머용 폰 GPS 속도(m/s). 최근 30초 안의 유효한 위치가 없으면 nil.
+    private func currentPhoneSpeedMps(now: Date = Date()) -> Double? {
+        guard let location = lastPhoneLocation,
+              now.timeIntervalSince(location.timestamp) < 30,
+              location.speed >= 0 else { return nil }
+        return location.speed
+    }
+
+    /// BLE 샘플 신선도(최근 12초 이내 수신)를 갱신한다.
+    private func refreshSampleFreshness(now: Date = Date()) {
+        let fresh = lastSampleAt.map { now.timeIntervalSince($0) < Self.sampleFreshSeconds } ?? false
+        if isBLESampleFresh != fresh { isBLESampleFresh = fresh }
+    }
+
     private struct PersistedRoute: Codable {
         var stops: [StopDraft]
         var index: Int
@@ -133,6 +168,7 @@ final class AppModel: ObservableObject {
         updateActiveRouteText()
         startLocationForDestination()
         startLiveTicker()
+        syncPiPRouteActive()
         appendLog("진단: 저장된 경유 경로 복원 · \(routeIndex + 1)/\(routeStops.count) · 자동전환=\(routeAutoSwitch) · 현재전송됨=\(routeCurrentSent)")
         if let location = locationManager.lastLocation {
             checkAutoSwitch(location: location, source: "복원")
@@ -224,6 +260,7 @@ final class AppModel: ObservableObject {
                 }
             }
             self.lastSampleAt = sample.date
+            self.refreshSampleFreshness(now: Date())
             var sample = sample
             // 위치는 폰 GPS를 우선한다. 차량 BLE locationState는 주행 중 15초에 한 번만
             // 새로 읽으므로 그대로 쓰면 위치가 최대 15초 낡아, 단속카메라 안내와 경로
@@ -277,7 +314,9 @@ final class AppModel: ObservableObject {
             DriveLiveState.shared.updateBattery(sample.batteryPercent)
             DriveLiveState.shared.updateActiveTripDistance(
                 self.isRecordingTrip ? self.activeTripDistanceKm : nil)
-            // PiP 자동 표시는 주행 중일 때만: 기어 D·R이거나 구간 기록 중.
+            // PiP 자동 표시는 주행 중이고 설정된 경로가 있을 때만: 경로 유무를 먼저 반영하고
+            // 주행 상태(기어 D·R 또는 구간 기록 중)를 갱신한다.
+            self.syncPiPRouteActive()
             PiPManager.shared.updateDriving(sample.gear.isDriving || self.recorder.isRecording)
             #if canImport(ActivityKit)
             LiveActivityManager.shared.update(sample: sample, speedLimit: nil, guide: nil, camera: nil)
@@ -411,7 +450,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 기록 중지. 바로 다시 자동 시작되지 않도록 잠깐 억제한다.
-    private func stopLogging() {
+    /// - Parameter suppressAutoStart: 차와 멀어져 자동으로 멈출 때는 false — 돌아와 앱을 열면 다시 연결되게.
+    private func stopLogging(suppressAutoStart: Bool = true) {
         liveTickerTask?.cancel()
         liveTickerTask = nil
         service.stopLogging()
@@ -425,14 +465,20 @@ final class AppModel: ObservableObject {
         DriveLiveState.shared.updateActiveTripDistance(nil)
         // 기록을 멈췄으면 자동 PiP도 내린다.
         PiPManager.shared.updateDriving(false)
+        syncPiPRouteActive()
         isLogging = false
+        if isBLESampleFresh { isBLESampleFresh = false }
         if hasActiveRoute || (!routeStops.isEmpty && !routeCurrentSent) { startLiveTicker() }
         UserDefaults.standard.set(false, forKey: "wasLogging")
-        autoStartSuppressedUntil = Date().addingTimeInterval(Self.autoStartSuppression)
+        if suppressAutoStart {
+            autoStartSuppressedUntil = Date().addingTimeInterval(Self.autoStartSuppression)
+        }
     }
 
     /// BLE 샘플 도착과 무관하게 1초마다 주행 시간·구간 거리를 다시 계산하고,
     /// 샘플이 오래 끊기면 진단 로그를 남긴다(경로안내 멈춤 원인 추적용).
+    /// 주차 60초 경과·BLE 공백 60초+정지 상태에서는 새 샘플 없이도 구간을 마감하고,
+    /// 차와 120초 이상 멀어졌으면 백그라운드 로깅·카카오 단속 안내를 자동으로 멈춘다.
     private func startLiveTicker() {
         liveTickerTask?.cancel()
         liveTickerTask = Task { [weak self] in
@@ -446,18 +492,46 @@ final class AppModel: ObservableObject {
                     self.checkAutoSwitch(location: location, source: "타이머")
                 }
                 self.retryUnsentRouteStopIfNeeded()
+                // BLE 샘플 신선도(연결 배지)와 PiP용 경로 유무를 1초마다 반영한다.
+                self.refreshSampleFreshness()
+                self.syncPiPRouteActive()
                 guard self.isLogging else { continue }
+
+                let now = Date()
+                let phoneSpeed = self.currentPhoneSpeedMps(now: now)
+                // 주차 60초 경과 또는 BLE 공백 60초 + 폰 GPS 정지/도보이면 새 샘플 없이도 구간 마감.
+                if let leg = self.recorder.finishIfParkedOrStale(now: now, phoneSpeedMps: phoneSpeed) {
+                    self.legs = self.recorder.legs
+                    self.handleFinalizedLeg(leg)
+                }
                 self.isRecordingTrip = self.recorder.isRecording
                 self.refreshActiveTrip()
                 if self.isRecordingTrip {
                     DriveLiveState.shared.updateActiveTripDistance(self.activeTripDistanceKm)
+                } else {
+                    DriveLiveState.shared.updateActiveTripDistance(nil)
                 }
+                // PiP 주행 상태도 신선한 BLE 기어·기록 여부로 다시 맞춘다(끊긴 옛 기어 D로
+                // 무한정 '주행 중'을 유지하지 않게).
+                let gearDriving = self.isBLESampleFresh
+                    && (self.lastSample?.gear.isDriving ?? false)
+                PiPManager.shared.updateDriving(gearDriving || self.recorder.isRecording)
+
                 if let last = self.lastSampleAt {
-                    let stale = Date().timeIntervalSince(last)
+                    let stale = now.timeIntervalSince(last)
                     if stale > 10,
-                       self.lastSampleStaleLogAt.map({ Date().timeIntervalSince($0) > 30 }) ?? true {
-                        self.lastSampleStaleLogAt = Date()
+                       self.lastSampleStaleLogAt.map({ now.timeIntervalSince($0) > 30 }) ?? true {
+                        self.lastSampleStaleLogAt = now
                         self.appendLog("진단: BLE 샘플 \(Int(stale))초째 없음 · 폰 GPS로 안내/구간 갱신 중 · 기록중=\(self.recorder.isRecording)")
+                    }
+                    // 차와 완전히 멀어짐: 120초 이상 BLE 샘플 없음 + 구간 기록 끝 + 경로 없음 +
+                    // 주행 속도 없음. 이때만 백그라운드 로깅과 카카오 단속 안내를 자동 종료한다.
+                    if stale >= 120, !self.recorder.isRecording,
+                       !self.hasActivePiPRoute, (phoneSpeed ?? 0) < 1.5 {
+                        self.appendLog("진단: BLE \(Int(stale))초째 없음·구간 종료·경로 없음 — 자동 기록 중지")
+                        KakaoSafetyService.shared.stop()
+                        self.stopLogging(suppressAutoStart: false)
+                        continue
                     }
                 }
             }
@@ -558,6 +632,7 @@ final class AppModel: ObservableObject {
         saveRouteState()
         startLocationForDestination()
         startLiveTicker()
+        syncPiPRouteActive()
         appendLog("진단: 경유 경로 시작 · 정차지 \(routeStops.count)개 · 자동전환=\(autoSwitch) (\(Self.kmText(routeAutoSwitchMeters)) 전)")
         sendCurrentStop()
     }
@@ -569,6 +644,7 @@ final class AppModel: ObservableObject {
         routeIndex += 1
         routeCurrentSent = false
         saveRouteState()
+        syncPiPRouteActive()
         sendCurrentStop()
     }
 
@@ -584,6 +660,7 @@ final class AppModel: ObservableObject {
         lastRouteSendAttemptAt = nil
         activeRouteText = ""
         saveRouteState()
+        syncPiPRouteActive()
         if hadRoute {
             appendLog("진단: 저장된 경유 경로 삭제 · \(reason)")
         }
@@ -597,6 +674,7 @@ final class AppModel: ObservableObject {
         routeCurrentSent = false
         saveRouteState()
         activeRouteText = ""
+        syncPiPRouteActive()
         destinationStatus = "경로를 취소했어요"
     }
 
@@ -635,6 +713,7 @@ final class AppModel: ObservableObject {
                 LiveActivityManager.shared.start(destination: stop.place.name,
                                                  sample: lastSample, reason: "목적지 전송")
                 #endif
+                self.syncPiPRouteActive()
                 PiPManager.shared.prepareIfEnabled()
                 if index < total - 1 {
                     destinationStatus = routeAutoSwitch
@@ -659,6 +738,7 @@ final class AppModel: ObservableObject {
             }
             isSendingDestination = false
             updateActiveRouteText()
+            self.syncPiPRouteActive()
         }
     }
 

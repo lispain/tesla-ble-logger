@@ -543,6 +543,9 @@ final class PiPManager: NSObject, ObservableObject,
     /// 주행 중인지(차량 기어 D·R 또는 구간 기록 중). AppModel이 샘플마다 갱신한다.
     /// 자동 PiP는 주행 중일 때만 준비·표시하고, 주차(P)로 돌아오면 자동으로 내린다.
     @Published private(set) var isDriving = false
+    /// 설정된 경로가 있는지(경유 경로·앱 길안내·목적지 전송 준비 중). AppModel이 샘플·초마다 갱신한다.
+    /// 자동 PiP는 주행 중이어도 경로가 있을 때만 준비·표시하고, 경로가 없어지면 바로 내린다.
+    @Published private(set) var hasActiveRoute = false
     /// 설정의 '지금 표시해 보기'로 직접 띄운 경우. 주차 중에도 유지한다.
     private var manualSession = false
 
@@ -565,8 +568,8 @@ final class PiPManager: NSObject, ObservableObject,
         UserDefaults.standard.set(enabled, forKey: DriveSettingsKey.pipEnabled)
         manualSession = false
         if enabled {
-            // 주차 중에는 인라인 호스트를 붙이지 않는다(자동 시작 조건이 생기지 않게).
-            if isDriving {
+            // 주차 중이거나 설정된 경로가 없으면 인라인 호스트를 붙이지 않는다(자동 시작 조건이 생기지 않게).
+            if isDriving, hasActiveRoute {
                 prepare()
             } else {
                 statusText = "켜짐 · 주행을 시작하면 표시해요"
@@ -594,10 +597,26 @@ final class PiPManager: NSObject, ObservableObject,
     }
 
     /// 앱이 앞에 올라올 때(PiP 복원)·목적지 전송 성공 때 불러 PiP를 무장 상태로 둔다.
-    /// 주행 중이 아니면 아무것도 하지 않는다 — 집·주차 중에 PiP가 뜨지 않게.
+    /// 주행 중이 아니거나 설정된 경로가 없으면 아무것도 하지 않는다 — 집·주차 중이나
+    /// 경로 없이 주행할 때 PiP가 뜨지 않게.
     func prepareIfEnabled() {
-        guard isEnabled, isDriving || manualSession else { return }
+        guard isEnabled, manualSession || (isDriving && hasActiveRoute) else { return }
         prepare()
+    }
+
+    /// 설정된 경로 유무가 바뀔 때 AppModel이 부른다.
+    /// 주행 중에 경로가 새로 설정되면 무장하고, 경로가 없어지면 자동 PiP를 즉시 내린다.
+    func updateRouteActive(_ active: Bool) {
+        guard hasActiveRoute != active else { return }
+        hasActiveRoute = active
+        if active {
+            // 앱이 앞에 있을 때만 준비한다(백그라운드에서 오디오 세션을 새로 잡지 않도록).
+            if isDriving, UIApplication.shared.applicationState == .active {
+                prepareIfEnabled()
+            }
+        } else {
+            stopForNoRoute()
+        }
     }
 
     /// 설정의 "지금 표시해 보기". 꺼져 있으면 켜고 바로 띄운다(주차 중 테스트용).
@@ -630,8 +649,8 @@ final class PiPManager: NSObject, ObservableObject,
     /// 홈·다른 앱으로 나갈 때. 자동 시작(canStart...FromInline)이 기본 경로이고,
     /// 여기서 한 번 더 직접 시작을 시도해 자동 시작이 안 걸리는 경우를 받친다.
     func appWillResignActive() {
-        // 주행 중일 때만 자동으로 띄운다.
-        guard isEnabled, isDriving || manualSession,
+        // 주행 중이고 설정된 경로가 있을 때만 자동으로 띄운다(수동 테스트 세션은 예외).
+        guard isEnabled, manualSession || (isDriving && hasActiveRoute),
               let controller, !controller.isPictureInPictureActive else { return }
         renderFrame(force: true)
         if controller.isPictureInPicturePossible {
@@ -701,6 +720,15 @@ final class PiPManager: NSObject, ObservableObject,
         guard controller != nil || hostView != nil || isActive else { return }
         teardown()
         if isEnabled { statusText = "대기 중 · 주행을 시작하면 표시해요" }
+    }
+
+    /// 설정된 경로가 사라졌을 때(도착·경로 취소) 자동 PiP를 즉시 내리고 무장을 푼다.
+    /// 설정(켜짐)은 그대로 두어 다음 경로에서 다시 준비된다.
+    private func stopForNoRoute() {
+        guard !manualSession else { return }
+        guard controller != nil || hostView != nil || isActive else { return }
+        teardown()
+        if isEnabled { statusText = "대기 중 · 경로를 설정하면 표시해요" }
     }
 
     private func configureAudioSession() {
@@ -964,7 +992,8 @@ final class PiPManager: NSObject, ObservableObject,
                     return
                 }
             }
-            if PiPManager.shared.isEnabled, PiPManager.shared.isDriving {
+            if PiPManager.shared.isEnabled, PiPManager.shared.isDriving,
+               PiPManager.shared.hasActiveRoute {
                 PiPManager.shared.statusText = "켜짐 · 홈·다른 앱으로 나가면 다시 떠요"
                 PiPManager.shared.renderFrame(force: true)
             }

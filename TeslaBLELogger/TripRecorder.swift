@@ -139,6 +139,27 @@ final class TripRecorder {
         return finishTrip(endSample: lastSample)
     }
 
+    /// 새 BLE 샘플 없이도 진행 중 구간을 마감해야 하는지 1초 타이머에서 확인한다.
+    /// - 기어 P 샘플 뒤 60초가 지났으면 새 샘플 없이도 주차 시작 시각으로 마감(기존 규칙과 동일).
+    /// - 마지막 BLE 샘플이 60초 이상 끊겼고 폰 GPS가 정지/도보 수준(< 1.5 m/s 또는 nil)이면
+    ///   마지막 샘플 시각으로 마감한다.
+    /// (기어 P 후 60초가 되기 전에 차에서 내려 BLE가 끊기면 handle이 다시 불리지 않아
+    ///  기록이 끝나지 않고 주행 시간만 계속 올라가던 문제)
+    @discardableResult
+    func finishIfParkedOrStale(now: Date = Date(), phoneSpeedMps: Double?) -> TripLeg? {
+        guard isRecording, let lastSample else { return nil }
+        if let parkedSince, now.timeIntervalSince(parkedSince) >= 60 {
+            onLog?("구간 기록: 주차 60초 경과로 구간 종료(타이머)")
+            return finishTrip(endSample: lastSample, endDate: parkedSince)
+        }
+        let gap = now.timeIntervalSince(lastSample.date)
+        guard gap >= 60 else { return nil }
+        // 폰 GPS 속도가 살아 있고 움직이는 중(≥ 1.5 m/s ≈ 5.4 km/h)이면 운전 중으로 보고 계속 기록한다.
+        if let speed = phoneSpeedMps, speed.isFinite, speed >= 1.5 { return nil }
+        onLog?("구간 기록: BLE \(Int(gap))초 공백·폰 정지 상태로 구간 종료(타이머)")
+        return finishTrip(endSample: lastSample, endDate: lastSample.date)
+    }
+
     // MARK: - 진행 중 구간 실시간 값
 
     /// 진행 중인 구간의 지금까지 거리(km).

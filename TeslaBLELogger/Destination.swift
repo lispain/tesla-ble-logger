@@ -353,19 +353,6 @@ struct DestinationView: View {
             && hasSearchKey && !searching
     }
 
-    private var homeSubtitle: String {
-        model.homePlace == nil ? "주소 설정 필요" : "저장된 주소"
-    }
-
-    private var companySubtitle: String {
-        var address = model.companyAddress.trimmingCharacters(in: .whitespaces)
-        guard !address.isEmpty else { return "주소 설정 필요" }
-        if address.hasPrefix("서울시 ") {
-            address.removeFirst("서울시 ".count)
-        }
-        return address
-    }
-
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
@@ -562,46 +549,30 @@ struct DestinationView: View {
 
     private var homeCompanyRow: some View {
         HStack(spacing: 10) {
-            homeCompanyCard(title: "집", subtitle: homeSubtitle, systemImage: "house.fill",
-                            tint: DriveTheme.green, kind: .home, enabled: model.homePlace != nil)
-            homeCompanyCard(title: "회사", subtitle: companySubtitle, systemImage: "building.2.fill",
-                            tint: DriveTheme.blue, kind: .company, enabled: model.companyPlace != nil)
+            homeCompanyCard(title: "집", icon: .home, kind: .home, enabled: model.homePlace != nil)
+            homeCompanyCard(title: "회사", icon: .company, kind: .company,
+                            enabled: model.companyPlace != nil)
         }
     }
 
-    private func homeCompanyCard(title: String, subtitle: String, systemImage: String,
-                                 tint: Color, kind: StopKind, enabled: Bool) -> some View {
+    /// 글씨 없이 아이콘만 카드 중앙에 놓는다(높이 72pt · 아이콘 50pt).
+    /// 미설정이면 비활성·투명도 유지, 접근성 라벨은 "집"/"회사".
+    private func homeCompanyCard(title: String, icon: DestinationIcon,
+                                 kind: StopKind, enabled: Bool) -> some View {
         Button {
             selectHomeCompany(kind: kind)
         } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(tint.opacity(0.16))
-                    Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(tint)
-                }
-                .frame(width: 40, height: 40)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(DriveTheme.textPrimary)
-                    Text(subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(DriveTheme.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DriveTheme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            DestinationIconView(icon: icon, size: 50)
+                .frame(maxWidth: .infinity)
+                .frame(height: 72)
+                .background(DriveTheme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
-        .opacity(enabled ? 1 : 0.5)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(title)
     }
 
     // MARK: - 선택한 목적지 · 업무/거래처

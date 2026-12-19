@@ -470,7 +470,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 if showPipHelp {
-                    Text("켜 둔 상태에서 주행 중(D·R) 홈·다른 앱으로 나가면 자동으로 떠요. P단으로 주차하거나 기록을 멈추면 자동으로 내려가요. '지금 표시해 보기'는 주차 중에도 테스트할 수 있어요. 재생 중인 음악은 줄지 않고 그대로 나와요. PiP 창의 X로 닫을 수 있고, 앱을 강제 종료하면 사라져요. 안 뜨면 아이폰 설정 > 일반 > 화면 속 화면에서 자동 시작이 켜져 있는지 확인해 주세요.")
+                    Text("켜 둔 상태에서 설정된 경로로 주행 중(D·R) 홈·다른 앱으로 나가면 자동으로 떠요. 경로가 없거나 P단으로 주차하거나 기록을 멈추면 자동으로 내려가요. '지금 표시해 보기'는 주차 중에도 테스트할 수 있어요. 재생 중인 음악은 줄지 않고 그대로 나와요. PiP 창의 X로 닫을 수 있고, 앱을 강제 종료하면 사라져요. 안 뜨면 아이폰 설정 > 일반 > 화면 속 화면에서 자동 시작이 켜져 있는지 확인해 주세요.")
                         .font(.system(size: 12))
                         .foregroundStyle(DriveTheme.textTertiary)
                 }
@@ -558,9 +558,16 @@ struct SettingsView: View {
     }
 
     private var bluetoothState: (text: String, color: Color) {
-        if model.isLogging { return ("연결됨", DriveTheme.green) }
-        if model.vin.isEmpty { return ("미등록", DriveTheme.textTertiary) }
-        return ("대기", DriveTheme.textSecondary)
+        guard model.isLogging else {
+            if model.vin.isEmpty { return ("미등록", DriveTheme.textTertiary) }
+            return ("대기", DriveTheme.textSecondary)
+        }
+        // 실제 연결 상태 기준: 서비스가 연결됨이고 최근(12초 이내) BLE 샘플이 들어왔을 때만 초록 '연결됨'.
+        // BLE가 끊겨 재연결 중이거나 샘플이 12초 이상 끊기면 주황 '연결 대기 중'.
+        if model.service.status == .connected, model.isBLESampleFresh {
+            return ("연결됨", DriveTheme.green)
+        }
+        return ("연결 대기 중", DriveTheme.orange)
     }
 
     private var kakaoState: (text: String, color: Color) {
