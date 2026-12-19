@@ -25,6 +25,9 @@ final class ActiveRouteSafetyFilter {
         var roadIsHighway: Bool
         var roadLimitKmh: Int?
         var hasActiveAlert: Bool
+        /// 지금 경로상 안내 목록(guideSafeties)에 들어 있는 카메라 키.
+        /// 음성 필터가 화면처럼 '주변 목록에만 있는 카메라(!inGuide)'를 구분할 수 있게 한다.
+        var guideSafetyKeys: Set<String>
     }
 
     /// 경로선에서 이 거리(m)를 넘으면 실제 경로가 아닌 빠지는 길·옆길 카메라로 본다.
@@ -39,6 +42,7 @@ final class ActiveRouteSafetyFilter {
     private var roadIsHighway = false
     private var roadLimitKmh: Int?
     private var hasActiveAlert = false
+    private var guideSafetyKeys: Set<String> = []
 
     private init() {}
 
@@ -70,11 +74,17 @@ final class ActiveRouteSafetyFilter {
         hasActiveAlert = has
     }
 
+    /// 경로상 안내 목록(guideSafeties)에 들어 있는 카메라 키를 맞춘다.
+    func updateGuideSafetyKeys(_ keys: Set<String>) {
+        lock.lock(); defer { lock.unlock() }
+        guideSafetyKeys = keys
+    }
+
     func snapshot() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
         return Snapshot(route: route, lastKatec: lastKatec, currentLatLon: currentLatLon,
                         roadIsHighway: roadIsHighway, roadLimitKmh: roadLimitKmh,
-                        hasActiveAlert: hasActiveAlert)
+                        hasActiveAlert: hasActiveAlert, guideSafetyKeys: guideSafetyKeys)
     }
 
     /// KATEC 좌표(x, y)의 단속 카메라가 지금 안내 중인 경로선에서 75m 넘게 벗어났는지.
@@ -203,6 +213,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         lastSectionLimitKmh = nil
         guideSafeties = []
         aroundSafeties = []
+        ActiveRouteSafetyFilter.shared.updateGuideSafetyKeys([])
         tripGeneration += 1
         tripKeyActive = nil
         tripMakingKey = nil
@@ -380,6 +391,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
     nonisolated func guidance(_ aGuidance: KNGuidance, didUpdateSafetyGuide aSafetyGuide: KNGuide_Safety) {
         let safeties = aSafetyGuide.safetiesOnGuide
+        // 배경 스레드 음성 필터가 같은 목록을 보도록 즉시 스냅샷 키를 맞춘다.
+        let keys = Set(safeties.map { Self.safetyKey($0) })
+        ActiveRouteSafetyFilter.shared.updateGuideSafetyKeys(keys)
         Task { @MainActor in
             self.guideSafeties = safeties
             self.updateAlert()
@@ -434,13 +448,32 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                 guard Self.isSpeedEnforcementCode(safety.code) else { return false }
                 // 실제 주행 경로선에서 75m 넘게 벗어난 카메라(진출 램프·옆길)는 멘트를 내지 않는다.
                 if Self.isOffRouteSafety(safety) { return false }
-                // 고속도로 본선 주행 중 저속(60km/h 이하) 카메라·어린이보호구역 멘트 차단:
-                // 목적지 없는 안전운행 모드는 진출 램프·하부도로 카메라까지 안내한다.
-                if roadSnapshot.roadIsHighway, let camera = safety as? KNSafety_Camera {
-                    let cameraLimit = Int(camera.speedLimit)
-                    if (cameraLimit > 0 && cameraLimit <= 60) || safety.code == .childrenProtectionZone {
-                        return false
-                    }
+                // 아래 기준은 화면 단속 배지(updateAlert)의 makeCandidate와 1:1로 맞춘다.
+                let roadIsHighway = roadSnapshot.roadIsHighway
+                let mainRoad = roadIsHighway || (roadSnapshot.roadLimitKmh ?? 0) >= 70
+                let inGuide = roadSnapshot.guideSafetyKeys.contains(Self.safetyKey(safety))
+                let camera = safety as? KNSafety_Camera
+                let rawLimit = Int(camera?.speedLimit ?? 0)
+                let cameraLimit = rawLimit > 0 ? rawLimit : nil
+                // 옆 도로 저속 카메라 멘트 차단:
+                // 고속도로·자동차전용도로 또는 국도(제한 70km/h 이상) 본선 주행 중
+                // 경로상 목록에 없는 주변 카메라(!inGuide)이거나 고속도로 주행일 때
+                // 60km/h 이하·어린이보호구역 카메라는 본선 카메라가 아니라고 보고 멘트를 내지 않는다.
+                if camera != nil, mainRoad {
+                    let slowSide = (cameraLimit.map { $0 <= 60 } ?? false)
+                        || safety.code == .childrenProtectionZone
+                    if slowSide && (!inGuide || roadIsHighway) { return false }
+                }
+                // 화면 배지와 같은 최대 표시 거리: 일반 단속 카메라는 현위치에서 직선거리가
+                // CameraAlertDistance.maxDistance를 넘으면 아직 배지가 안 뜬 상태라 멘트를 내지 않는다.
+                let isSection = Self.isSectionCode(safety.code) || safety is KNSafety_Section
+                if !isSection, let lastKatec = roadSnapshot.lastKatec {
+                    let isHighway = CameraAlertDistance.isHighway(limitKmh: cameraLimit,
+                                                                   roadIsHighway: roadIsHighway)
+                    let dx = safety.location.pos.x - lastKatec.x
+                    let dy = safety.location.pos.y - lastKatec.y
+                    let toCamera = (dx * dx + dy * dy).squareRoot()
+                    if toCamera > CameraAlertDistance.maxDistance(isHighway: isHighway) { return false }
                 }
                 if safety is KNSafety_Camera || safety is KNSafety_Section {
                     allowed = DriveSettings.cameraAlerts
@@ -448,7 +481,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
                     allowed = false
                 }
             } else {
-                allowed = DriveSettings.cameraAlerts
+                // 지점 정보(guideObj)가 없는 알람은 화면 단속 배지가 떠 있을 때만 허용한다.
+                // 화면에 단속 배지가 없는 상태에서 멘트만 나오는 것을 막는 안전장치.
+                allowed = DriveSettings.cameraAlerts && roadSnapshot.hasActiveAlert
             }
         } else {
             allowed = Self.detailedVoiceAllowed(aVoiceGuide)
@@ -522,11 +557,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 두 목록을 합치고 같은 카메라(코드+좌표)는 한 번만 센다. 경로상 목록에 있으면 그쪽 표시를 남긴다.
         var byKey: [String: SafetyEntry] = [:]
         var keyOrder: [String] = []
-        func safetyKey(_ safety: KNSafety) -> String {
-            "\(safety.code)|\(Int(safety.location.pos.x))|\(Int(safety.location.pos.y))"
-        }
         for safety in guideSafeties {
-            let k = safetyKey(safety)
+            let k = Self.safetyKey(safety)
             if var entry = byKey[k] {
                 entry.inGuide = true
                 byKey[k] = entry
@@ -536,7 +568,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             }
         }
         for safety in aroundSafeties {
-            let k = safetyKey(safety)
+            let k = Self.safetyKey(safety)
             if var entry = byKey[k] {
                 entry.inAround = true
                 byKey[k] = entry
@@ -675,6 +707,11 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         let roadIsHighway = (currentRoadType?.rawValue ?? -1) == 0
             || (roadLimit ?? 0) >= CameraAlertDistance.highwaySpeedLimitKmh
         ActiveRouteSafetyFilter.shared.updateRoad(isHighway: roadIsHighway, limitKmh: roadLimit)
+    }
+
+    /// 화면 단속 목록과 음성 필터가 같은 카메라를 같은 키로 맞추기 위한 키(코드+좌표).
+    nonisolated static func safetyKey(_ safety: KNSafety) -> String {
+        "\(safety.code)|\(Int(safety.location.pos.x))|\(Int(safety.location.pos.y))"
     }
 
     /// 실제 주행 경로선(routePoints)에서 75m 넘게 벗어난 단속 카메라인지.
