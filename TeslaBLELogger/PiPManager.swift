@@ -93,6 +93,23 @@ final class DriveLiveState: ObservableObject {
         return smoothedSpeedKmh
     }
 
+    /// 0.2초(5Hz) 일정 거리 보간에 쓰는 최신 주행 속도(0.7.109).
+    /// 테슬라 BLE 연결로 실시간 속도가 들어오고 있으면 그 값을 우선하고(주행 폴링 0.2초),
+    /// 연결이 없거나 끊겼으면 폰 GPS 속도를 쓴다. 둘 다 오래됐으면 nil.
+    var interpolationSpeedKmh: Double? {
+        let now = Date()
+        if let vehicle = vehicleSpeedKmh, now.timeIntervalSince(vehicleUpdatedAt) < 3 {
+            return vehicle
+        }
+        if let gps = gpsSpeedKmh, now.timeIntervalSince(gpsUpdatedAt) < 10 {
+            return gps
+        }
+        if let vehicle = vehicleSpeedKmh, now.timeIntervalSince(vehicleUpdatedAt) < 10 {
+            return vehicle
+        }
+        return nil
+    }
+
     /// GPS 신뢰 가중치(0~1). 정확도·신선도가 나빠질수록 0에 가까워져
     /// BLE 속도로 자연스럽게 넘어간다. 경계에서 갑자기 바뀌지 않도록
     /// 구간을 두고 선형으로 줄인다(히스테리시스 역할).

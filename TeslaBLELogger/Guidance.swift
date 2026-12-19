@@ -416,8 +416,17 @@ final class RouteGuideService: ObservableObject {
         // 목적지 없는 안전운행 모드의 단속 안내(KakaoSafetyService)가 실제 경로선 밖의
         // 진출 램프·옆길 카메라를 거를 수 있게, 안내 경로가 설정·갱신·해제(nil)될 때마다
         // 같은 경로선(routePoints)을 스레드 안전 스냅샷에 동기화한다.
+        // 5Hz 거리 보간으로 거리 숫자만 바뀔 때는 무거운 경로선 재구성(setRoute)을 건너뛴다.
         didSet {
-            ActiveRouteSafetyFilter.shared.setRoute(guide?.routePoints ?? [])
+            let oldPoints = oldValue?.routePoints ?? []
+            let newPoints = guide?.routePoints ?? []
+            if oldPoints.count != newPoints.count
+                || oldPoints.first?.lat != newPoints.first?.lat
+                || oldPoints.first?.lon != newPoints.first?.lon
+                || oldPoints.last?.lat != newPoints.last?.lat
+                || oldPoints.last?.lon != newPoints.last?.lon {
+                ActiveRouteSafetyFilter.shared.setRoute(newPoints)
+            }
         }
     }
     var onLog: ((String) -> Void)? {
@@ -449,6 +458,11 @@ final class RouteGuideService: ObservableObject {
     private var publishedKey = ""
     /// 휴게소·충전기 정보가 갱신될 때마다 올라가는 번호.
     private var restVersion = 0
+    /// TBT 거리 0.2초(5Hz) 표시 보간 상태(0.7.109).
+    private var guideTicker: Timer?
+    private var guideTickAt = Date()
+    /// 마지막으로 실제 위치 기준으로 안내 거리를 맞춘 좌표. 같은 좌표가 반복될 때는 재동기화하지 않는다.
+    private var lastResyncPosition: (lat: Double, lon: Double)?
 
     init() {
         restService.onUpdate = { [weak self] seeds, note in
@@ -473,6 +487,11 @@ final class RouteGuideService: ObservableObject {
         lastPosition = (lat, lon)
         let key = "\(destLat),\(destLon)"
         let moved = GeoMath.distanceM(lat1: fetchLat, lon1: fetchLon, lat2: lat, lon2: lon)
+        // 실제 위치(폰 GPS·차량 위치)가 새로 들어왔는지. 0.2초 BLE 샘플이 같은 폰 GPS 좌표를
+        // 다시 넘길 때는 보간 기준을 되돌리지 않고, 위치가 바뀐 경우에만 실제 경로 거리로 재동기화한다.
+        var positionResync = lastResyncPosition.map {
+            GeoMath.distanceM(lat1: $0.lat, lon1: $0.lon, lat2: lat, lon2: lon) >= 1.0
+        } ?? true
         // 목적지가 바뀌면 옛 안내(경유지 등)를 즉시 지운다. 새 길찾기 응답이
         // 오기 전까지 publish가 옛 polyline으로 옛 목적지를 다시 띄우던 문제 방지.
         if key != destinationKey {
@@ -485,6 +504,11 @@ final class RouteGuideService: ObservableObject {
             restNote = ""
             self.destinationName = destinationName
             restService.clear()
+            // 새 목적지의 첫 안내는 현재 위치에서 기준을 새로 잡는다.
+            lastResyncPosition = (lat, lon)
+            positionResync = true
+        } else if positionResync {
+            lastResyncPosition = (lat, lon)
         }
         // 네트워크 호출만 제한하고, 남은 거리 계산은 매 표본마다 새로 한다.
         if key != destinationKey || moved > 300 || Date().timeIntervalSince(lastFetch) > 30 {
@@ -496,7 +520,7 @@ final class RouteGuideService: ObservableObject {
                        destLon: destLon, apiKey: apiKey, dataGoKrKey: dataGoKrKey,
                        exDataKey: exDataKey)
         }
-        publish(lat: lat, lon: lon)
+        publish(lat: lat, lon: lon, resync: positionResync)
     }
 
     /// 경로 상세를 펼칠 때 휴게소 충전 상태를 새로 받아 온다 (1분에 한 번).
@@ -507,6 +531,8 @@ final class RouteGuideService: ObservableObject {
     func clear() {
         fetchGeneration += 1
         guide = nil
+        stopGuideTicker()
+        lastResyncPosition = nil
         publishedKey = ""
         restVersion += 1
         destinationKey = ""
@@ -638,7 +664,7 @@ final class RouteGuideService: ObservableObject {
 
     // MARK: 화면용 값 만들기
 
-    private func publish(lat: Double, lon: Double) {
+    private func publish(lat: Double, lon: Double, resync: Bool = true) {
         guard !polyline.isEmpty else { return }
         let alongM = polyline.project(lat: lat, lon: lon).alongM
 
@@ -683,7 +709,8 @@ final class RouteGuideService: ObservableObject {
             "\(restVersion)",
             restNote
         ].joined(separator: "#")
-        guard key != publishedKey || guide == nil else { return }
+        // 실제 위치가 새로 갱신되면 10m/100m 칸이 그대로라도 실제 경로 거리로 기준을 맞춘다.
+        guard key != publishedKey || guide == nil || resync else { return }
         publishedKey = key
 
         guide = RouteGuide(
@@ -701,6 +728,46 @@ final class RouteGuideService: ObservableObject {
             restAreas: Array(areas.prefix(30)),
             restInfoNote: restNote,
             routePoints: polyline.points)
+        // 새 기준 거리로 다시 맞췄으니 5Hz 보간 시각도 지금부터 센다.
+        guideTickAt = Date()
+        startGuideTickerIfNeeded()
+    }
+
+    // MARK: TBT 거리 0.2초(5Hz) 표시 보간
+
+    /// 경로 안내가 떠 있는 동안 0.2초마다 TBT 거리를 줄이는 타이머를 시작한다.
+    private func startGuideTickerIfNeeded() {
+        guard guideTicker == nil else { return }
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tickGuideDisplay() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        guideTicker = timer
+    }
+
+    private func stopGuideTicker() {
+        guideTicker?.invalidate()
+        guideTicker = nil
+    }
+
+    /// 최신 속도(테슬라 BLE 연결 시 차량 실시간 속도 우선, 미연결 시 폰 GPS 속도)로
+    /// 0.2초 동안 이동한 거리만큼 다음 안내 거리·총 남은 거리를 줄인다.
+    /// 주행 중(1km/h 초과)일 때만 줄이고 정차 중에는 그대로 둔다.
+    private func tickGuideDisplay() {
+        let now = Date()
+        let dt = min(max(now.timeIntervalSince(guideTickAt), 0), 0.5)
+        guideTickAt = now
+        guard var current = guide else {
+            stopGuideTicker()
+            return
+        }
+        let speed = DriveLiveState.shared.interpolationSpeedKmh ?? 0
+        guard speed > 1 else { return }
+        let delta = dt * speed / 3.6
+        guard delta > 0 else { return }
+        current.nextDistanceM = max(0, current.nextDistanceM - delta)
+        current.remainingM = max(0, current.remainingM - delta)
+        guide = current
     }
 
     private static func text(of step: RouteStep?, fallback: String) -> String {

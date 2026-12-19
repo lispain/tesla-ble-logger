@@ -180,6 +180,26 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         /// 화면에 쓸 현재 남은 거리(m).
         var remainM: Double { max(0, anchorRemainM - traveledM) }
     }
+    /// 단속 거리 0.2초(5Hz) 표시 보간 상태(0.7.109).
+    private var alertTicker: Timer?
+    private var alertTickAt = Date()
+    /// 마지막 기준점(위치·SDK 갱신) 이후 속도로 차감한 누적 거리(m).
+    private var alertDecrementM: Double = 0
+    /// 보간 기준점이 된 단속 후보의 키.
+    private var alertCandidateKey = ""
+    /// 기준점 후보의 차감 전 거리(m)·구간 남은 거리(m).
+    private var alertBaseDistanceM: Double = 0
+    private var alertBaseSectionRemainM: Int?
+
+    /// updateAlert를 부른 계기. 위치·SDK 값이 새로 온 경우에만 표시 보간의 기준을 다시 잡는다.
+    private enum AlertResync {
+        /// 주변 목록 갱신 등 — 지금 표시 보간을 유지한다.
+        case none
+        /// didUpdate aLocationGuide — 실제 위치 기준으로 다시 잡는다.
+        case position
+        /// didUpdateSafetyGuide — SDK 값(구간 remainDist)이 새로 바뀐 경우에만 다시 잡는다.
+        case sdk
+    }
     /// KNTrip 경로 주행 모드로 안내할 목적지. nil이면 안전운행 모드다.
     private var tripDestination: KakaoTripDestination?
     /// 지금 KNSDK가 경로 주행(KNTrip) 모드로 안내 중인 목적지 키.
@@ -235,6 +255,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         sectionActive = false
         lastSectionLimitKmh = nil
         sectionProgress = nil
+        stopAlertTicker()
+        alertCandidateKey = ""
+        alertBaseSectionRemainM = nil
         guideSafeties = []
         aroundSafeties = []
         ActiveRouteSafetyFilter.shared.updateGuideSafetyKeys([])
@@ -406,8 +429,9 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             }
             if let roadType { self.currentRoadType = roadType }
             self.refreshRoadSnapshot()
-            // 위치가 갱신될 때마다 단속 배지·남은 거리를 바로 다시 계산한다.
-            self.updateAlert()
+            // 위치가 갱신될 때마다 단속 배지·남은 거리를 바로 다시 계산하고
+            // 5Hz 보간 기준을 실제 위치 기준으로 다시 맞춘다.
+            self.updateAlert(resync: .position)
         }
     }
 
@@ -427,7 +451,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         ActiveRouteSafetyFilter.shared.updateGuideSafetyKeys(keys)
         Task { @MainActor in
             self.guideSafeties = safeties
-            self.updateAlert()
+            // SDK 값이 새로 들어오면 5Hz 보간 기준을 다시 맞춘다.
+            self.updateAlert(resync: .sdk)
         }
     }
 
@@ -435,7 +460,8 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         let safeties = aSafeties ?? []
         Task { @MainActor in
             self.aroundSafeties = safeties
-            self.updateAlert()
+            // 주변 목록 갱신은 지금 보간 중인 거리를 되돌리지 않는다.
+            self.updateAlert(resync: .none)
         }
     }
 
@@ -569,7 +595,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
 
     // MARK: 변환
 
-    private func updateAlert() {
+    private func updateAlert(resync: AlertResync = .none) {
         struct SafetyEntry {
             let safety: KNSafety
             var inGuide: Bool
@@ -718,6 +744,10 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             }
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
+            alertCandidateKey = ""
+            alertDecrementM = 0
+            alertBaseSectionRemainM = nil
+            stopAlertTicker()
             ActiveRouteSafetyFilter.shared.setHasActiveAlert(false)
             logDiag("카카오 단속 없음: 경로상 \(guideSafeties.count)개·주변 \(aroundSafeties.count)개, 후보 경로 \(guideCandidates.count)·주변 \(aroundCandidates.count)개, 현위치 \(lastKatec == nil ? "없음" : "있음")")
             return
@@ -733,16 +763,42 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 후면 단속: 뒤에서 찍는 카메라. 구간 단속으로 인식된 카메라(isSection)는
         // 구간 아이콘이 우선이라 후면 표시를 켜지 않는다.
         let isBackward = !picked.isSection && Self.isBackwardCode(picked.safety.code)
+        // 5Hz 속도 기반 보간 기준 맞춤(0.7.109).
+        let pickedKey = "\(Self.safetyKey(picked.safety))|\(picked.isSection ? "section" : "camera")"
+        if pickedKey != alertCandidateKey {
+            // 다른 카메라·구간으로 바뀌면 차감을 새로 시작한다.
+            alertCandidateKey = pickedKey
+            alertDecrementM = 0
+        } else {
+            switch resync {
+            case .position:
+                alertDecrementM = 0
+            case .sdk:
+                // 구간단속은 SDK가 새 remainDist를 줘서 기준 거리가 실제로 바뀐 경우에만 다시 잡는다.
+                if picked.safety is KNSafety_Section, picked.distance != alertBaseDistanceM {
+                    alertDecrementM = 0
+                }
+            case .none:
+                break
+            }
+        }
+        alertBaseDistanceM = picked.distance
+        alertBaseSectionRemainM = picked.sectionRemain
+        let displayDistance = max(0, picked.distance - alertDecrementM)
+        let displaySectionRemain = picked.sectionRemain.map {
+            max(0, Int((Double($0) - alertDecrementM).rounded()))
+        }
         alert = CameraAlert(
-            distanceM: picked.distance,
+            distanceM: displayDistance,
             limitKmh: picked.limitKmh,
             name: Self.name(for: picked.safety.code, isSection: picked.isSection),
             isOverSpeed: picked.onViolation,
             isSection: picked.isSection,
             sectionAvgSpeedKmh: picked.sectionAvg,
-            sectionRemainM: picked.sectionRemain,
+            sectionRemainM: displaySectionRemain,
             isBackward: isBackward
         )
+        startAlertTickerIfNeeded()
         ActiveRouteSafetyFilter.shared.setHasActiveAlert(true)
         // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.
         // (카카오 키가 없어 OSM으로 대체될 때만 AlertSound가 동작한다)
@@ -782,6 +838,48 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         guard moved > 0 else { return }
         progress.traveledM = min(progress.anchorRemainM, progress.traveledM + moved)
         sectionProgress = progress
+    }
+
+    // MARK: 단속 거리 0.2초(5Hz) 표시 보간
+
+    /// alert가 떠 있는 동안 0.2초마다 표시 거리를 줄이는 타이머를 시작한다.
+    private func startAlertTickerIfNeeded() {
+        guard alertTicker == nil else { return }
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tickAlertDisplay() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        alertTicker = timer
+        alertTickAt = Date()
+    }
+
+    private func stopAlertTicker() {
+        alertTicker?.invalidate()
+        alertTicker = nil
+        alertDecrementM = 0
+    }
+
+    /// 최신 속도(테슬라 BLE 연결 시 차량 실시간 속도 우선, 미연결 시 폰 GPS 속도)로
+    /// 0.2초 동안 이동한 거리만큼 화면 표시용 단속 거리·구간단속 남은 거리를 줄인다.
+    /// 1km/h 이하 정차 중에는 줄이지 않는다.
+    private func tickAlertDisplay() {
+        let now = Date()
+        let dt = min(max(now.timeIntervalSince(alertTickAt), 0), 0.5)
+        alertTickAt = now
+        guard var next = alert else {
+            stopAlertTicker()
+            return
+        }
+        let speed = DriveLiveState.shared.interpolationSpeedKmh ?? 0
+        guard speed > 1 else { return }
+        let delta = dt * speed / 3.6
+        guard delta > 0 else { return }
+        alertDecrementM += delta
+        next.distanceM = max(0, alertBaseDistanceM - alertDecrementM)
+        if let baseRemain = alertBaseSectionRemainM {
+            next.sectionRemainM = max(0, Int((Double(baseRemain) - alertDecrementM).rounded()))
+        }
+        alert = next
     }
 
     /// 현재 도로 종별·제한속도를 단속 필터 스냅샷에 반영한다.
