@@ -6,7 +6,8 @@ private func distText(_ m: Int) -> String {
     m >= 1000 ? String(format: "%.1f km", Double(m) / 1000) : "\(m) m"
 }
 private func guideIcon(_ g: String) -> String {
-    if g.contains("유턴") { return "arrow.uturn.left" }
+    // 유턴은 SF Symbol 대신 한국식 세로 유턴(TurnIcon)으로 그린다.
+    if g.contains("유턴") { return TurnSymbol.uturn }
     if g.contains("좌회전") || g.contains("왼쪽") { return "arrow.turn.up.left" }
     if g.contains("우회전") || g.contains("오른쪽") { return "arrow.turn.up.right" }
     if g.contains("목적지") { return "mappin.and.ellipse" }
@@ -42,8 +43,7 @@ struct DriveLogWidget: Widget {
                 }
                 if !s.nextGuidance.isEmpty {
                     HStack(spacing: 12) {
-                        Image(systemName: guideIcon(s.nextGuidance))
-                            .font(.system(size: 34, weight: .bold))
+                        TurnIcon(symbol: guideIcon(s.nextGuidance), size: 34, weight: .bold)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(distText(s.nextDistanceM))
                                 .font(.system(size: 34, weight: .bold, design: .rounded))
@@ -76,7 +76,7 @@ struct DriveLogWidget: Widget {
                 DynamicIslandExpandedRegion(.leading) {
                     VStack(spacing: 2) {
                         if !s.nextGuidance.isEmpty {
-                            Image(systemName: guideIcon(s.nextGuidance)).font(.title.bold())
+                            TurnIcon(symbol: guideIcon(s.nextGuidance), size: 28, weight: .bold)
                             Text(distText(s.nextDistanceM)).font(.caption.bold())
                         } else {
                             Text("\(s.speedKmh)").font(.title.bold())
@@ -122,7 +122,7 @@ struct DriveLogWidget: Widget {
                                     isBackward: s.cameraIsBackward, diameter: 22,
                                     showsSectionHeader: false)
                 } else if !s.nextGuidance.isEmpty {
-                    Image(systemName: guideIcon(s.nextGuidance))
+                    TurnIcon(symbol: guideIcon(s.nextGuidance), size: 16, weight: .bold)
                 } else {
                     Text(s.gear)
                 }

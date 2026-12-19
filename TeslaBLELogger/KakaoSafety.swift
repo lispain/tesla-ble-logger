@@ -157,6 +157,29 @@ final class KakaoSafetyService: NSObject, ObservableObject,
     private var lastSectionLimitKmh: Int?
     /// 구간단속 진행 중 여부. 구간 안내 객체(KNSafety_Section)가 들어오면 켜고 구간이 끝나면 끈다.
     private var sectionActive = false
+    /// 구간단속 남은 거리 실시간 보간 상태(0.7.108).
+    /// didUpdateSafetyGuide가 준 (remainDist, 현위치 KATEC)를 기준점으로 저장하고,
+    /// 위치 안내(didUpdate aLocationGuide)가 올 때마다 이동 거리만큼 차감해
+    /// KNSafety_Section.remainDist가 고정돼 있는 사이에도 거리가 매초 부드럽게 줄어들게 한다.
+    private var sectionProgress: SectionProgress?
+    /// 같은 구간 안에서 원본 remainDist가 이만큼 넘게 바뀌면 재측정으로 보고 기준점을 다시 잡는다.
+    private static let sectionProgressRebaseM: Double = 120
+
+    /// 구간단속 남은 거리 보간 상태.
+    private struct SectionProgress {
+        /// 추적 중인 구간 안내 객체의 키(코드+좌표).
+        var key: String
+        /// 마지막으로 받은 원본 remainDist(m).
+        var rawRemainM: Double
+        /// 기준점의 남은 거리(m).
+        var anchorRemainM: Double
+        /// 기준점이 된 현위치 KATEC 좌표.
+        var anchorKatec: (x: Double, y: Double)?
+        /// 기준점 이후 누적 이동 거리(m).
+        var traveledM: Double
+        /// 화면에 쓸 현재 남은 거리(m).
+        var remainM: Double { max(0, anchorRemainM - traveledM) }
+    }
     /// KNTrip 경로 주행 모드로 안내할 목적지. nil이면 안전운행 모드다.
     private var tripDestination: KakaoTripDestination?
     /// 지금 KNSDK가 경로 주행(KNTrip) 모드로 안내 중인 목적지 키.
@@ -211,6 +234,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         statusText = ""
         sectionActive = false
         lastSectionLimitKmh = nil
+        sectionProgress = nil
         guideSafeties = []
         aroundSafeties = []
         ActiveRouteSafetyFilter.shared.updateGuideSafetyKeys([])
@@ -374,9 +398,16 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 배경 스레드 음성 필터가 쓰는 현위치 KATEC 기준점을 받는 즉시 맞춘다.
         ActiveRouteSafetyFilter.shared.updateLastKatec(x: pos.x, y: pos.y)
         Task { @MainActor in
+            let previous = self.lastKatec
             self.lastKatec = (pos.x, pos.y)
+            // 구간단속 중이면 이동 거리만큼 남은 거리를 바로 줄인다.
+            if let previous {
+                self.advanceSectionProgress(from: previous, to: (pos.x, pos.y))
+            }
             if let roadType { self.currentRoadType = roadType }
             self.refreshRoadSnapshot()
+            // 위치가 갱신될 때마다 단속 배지·남은 거리를 바로 다시 계산한다.
+            self.updateAlert()
         }
     }
 
@@ -579,6 +610,11 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         }
         let entries = keyOrder.compactMap { byKey[$0] }
 
+        // KNSafety_Section이 목록에서 사라졌다면 구간 보간 캐시도 버린다.
+        if !entries.contains(where: { $0.safety is KNSafety_Section }) {
+            sectionProgress = nil
+        }
+
         // 현재 도로가 고속도로·자동차전용도로인지. 경로상 도로 종별(KNRoadType_Highway == 0,
         // 도시고속도로 포함)이거나, 지금 도로의 제한속도가 90km/h 이상이면 고속도로로 본다.
         let roadLimit = SpeedLimitService.shared.limitKmh
@@ -615,7 +651,12 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             var sectionRemain: Int?
             if let section = safety as? KNSafety_Section {
                 sectionAvg = section.sectionAvrSpeed > 0 ? Int(section.sectionAvrSpeed) : nil
-                sectionRemain = section.remainDist > 0 ? Int(section.remainDist) : nil
+                let rawRemain = Double(section.remainDist)
+                if rawRemain > 0 {
+                    // 원본 remainDist에 지금 위치 기준점을 잡고, 위치 갱신으로 보간한 값을 쓴다.
+                    let remain = syncSectionProgress(key: Self.safetyKey(safety), rawRemainM: rawRemain)
+                    sectionRemain = max(0, Int(remain.rounded()))
+                }
             }
             let rawLimit = Int(camera?.speedLimit ?? 0)
             let cameraLimit = rawLimit > 0 ? rawLimit : nil
@@ -661,7 +702,11 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         // 주변 목록(aroundSafeties)이 본선 안내를 덮어쓰지 않게 한다.
         let candidates = guideCandidates.isEmpty ? aroundCandidates : guideCandidates
         // 목록 순서가 거리순이라는 보장이 없어 가장 가까운 카메라를 고른다.
-        let picked = candidates.min { $0.distance < $1.distance }
+        // 다만 구간단속 진행 객체(KNSafety_Section)가 있으면 구간 안의 다른 카메라보다 그 후보의
+        // 남은 거리를 우선 유지해, 짧은 거리의 카메라 쪽으로 배지가 튀지 않게 한다.
+        let sectionCandidates = candidates.filter { $0.safety is KNSafety_Section }
+        let picked = sectionCandidates.min { $0.distance < $1.distance }
+            ?? candidates.min { $0.distance < $1.distance }
 
         guard let picked else {
             // 구간 진행 중이었다면 구간이 끝난 것이므로 제한속도 캐시를 비운다.
@@ -669,6 +714,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
             if sectionActive {
                 sectionActive = false
                 lastSectionLimitKmh = nil
+                sectionProgress = nil
             }
             if alert != nil { AlertSound.shared.cameraCleared() }
             alert = nil
@@ -681,6 +727,7 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         } else {
             sectionActive = false
             lastSectionLimitKmh = nil
+            sectionProgress = nil
         }
         logDiag("카카오 단속 선택: \(Self.name(for: picked.safety.code, isSection: picked.isSection)) \(Int(picked.distance))m, 후보 경로 \(guideCandidates.count)·주변 \(aroundCandidates.count)개")
         // 후면 단속: 뒤에서 찍는 카메라. 구간 단속으로 인식된 카메라(isSection)는
@@ -699,6 +746,42 @@ final class KakaoSafetyService: NSObject, ObservableObject,
         ActiveRouteSafetyFilter.shared.setHasActiveAlert(true)
         // 멘트/경고음은 카카오 SDK 음성 안내가 담당하므로 앱 비프/TTS는 울리지 않는다.
         // (카카오 키가 없어 OSM으로 대체될 때만 AlertSound가 동작한다)
+    }
+
+    /// 구간단속 원본 남은 거리(didUpdateSafetyGuide)를 보간 상태와 맞춘다.
+    /// - 새 구간(키 변경)이면 현재 위치를 기준점으로 남은 거리를 새로 잡는다.
+    /// - 같은 구간이면 원본이 크게 바뀐 경우에만 기준점을 다시 잡고,
+    ///   그 밖에는 남은 거리가 늘어나지(역주행) 않도록 내려가는 쪽만 반영한다.
+    private func syncSectionProgress(key: String, rawRemainM: Double) -> Double {
+        if var progress = sectionProgress, progress.key == key {
+            if abs(rawRemainM - progress.rawRemainM) >= Self.sectionProgressRebaseM {
+                progress.rawRemainM = rawRemainM
+                progress.anchorRemainM = rawRemainM
+                progress.anchorKatec = lastKatec
+                progress.traveledM = 0
+            } else {
+                progress.rawRemainM = rawRemainM
+                if progress.anchorKatec == nil { progress.anchorKatec = lastKatec }
+                // 지금 표시값(anchorRemainM - traveledM)이 새 원본보다 커지지 않게만 맞춘다.
+                progress.anchorRemainM = min(progress.anchorRemainM, rawRemainM + progress.traveledM)
+            }
+            sectionProgress = progress
+            return progress.remainM
+        }
+        sectionProgress = SectionProgress(key: key, rawRemainM: rawRemainM,
+                                          anchorRemainM: rawRemainM,
+                                          anchorKatec: lastKatec, traveledM: 0)
+        return rawRemainM
+    }
+
+    /// 위치 안내(didUpdate aLocationGuide)가 올 때마다 이동 거리를 구간단속 남은 거리에서 차감한다.
+    private func advanceSectionProgress(from previous: (x: Double, y: Double),
+                                        to current: (x: Double, y: Double)) {
+        guard var progress = sectionProgress else { return }
+        let moved = hypot(current.x - previous.x, current.y - previous.y)
+        guard moved > 0 else { return }
+        progress.traveledM = min(progress.anchorRemainM, progress.traveledM + moved)
+        sectionProgress = progress
     }
 
     /// 현재 도로 종별·제한속도를 단속 필터 스냅샷에 반영한다.

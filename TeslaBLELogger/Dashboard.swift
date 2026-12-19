@@ -752,8 +752,8 @@ struct DashboardView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(Color.white.opacity(0.18))
-                        Image(systemName: RouteGuide.symbolName(type: guide.nextGuideType, guidance: guide.nextGuidance))
-                            .font(.system(size: 38, weight: .bold))
+                        TurnIcon(symbol: RouteGuide.symbolName(type: guide.nextGuideType, guidance: guide.nextGuidance),
+                                 size: 38, weight: .bold)
                             .foregroundStyle(Color.white)
                     }
                     .frame(width: 72, height: 72)
@@ -819,8 +819,8 @@ struct DashboardView: View {
     /// 파란 박스 오른쪽에 한 단계 작게 붙는 그다음 안내. 폭이 모자라면 안내문구만 말줄임한다.
     private func secondTurnBlock(_ guide: RouteGuide) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: RouteGuide.symbolName(type: guide.secondGuideType, guidance: guide.secondGuidance))
-                .font(.system(size: 22, weight: .bold))
+            TurnIcon(symbol: RouteGuide.symbolName(type: guide.secondGuideType, guidance: guide.secondGuidance),
+                     size: 22, weight: .bold)
                 .foregroundStyle(Color.white)
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 1) {
@@ -1020,8 +1020,8 @@ struct DashboardView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                             .fill(Color.white.opacity(0.07))
-                        Image(systemName: RouteGuide.symbolName(type: item.guideType, guidance: item.subtitle.isEmpty ? item.title : item.subtitle))
-                            .font(.system(size: 26, weight: .bold))
+                        TurnIcon(symbol: RouteGuide.symbolName(type: item.guideType, guidance: item.subtitle.isEmpty ? item.title : item.subtitle),
+                                 size: 26, weight: .bold)
                             .foregroundStyle(DriveTheme.textSecondary)
                     }
                     .frame(width: 54, height: 54)

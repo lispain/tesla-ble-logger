@@ -344,13 +344,14 @@ struct RoutePlannedStep {
 }
 
 extension RouteGuide {
-    /// 카카오 길찾기 guides[].type(없으면 안내 문구)에 맞는 TBT 화살표 SF Symbol.
-    /// 대시보드·내비 모드·PiP가 모두 이 함수 하나를 쓴다.
+    /// 카카오 길찾기 guides[].type(없으면 안내 문구)에 맞는 TBT 화살표.
+    /// 대시보드·내비 모드·PiP·위젯이 모두 이 함수 하나를 쓰고, 표시할 때는 `TurnIcon`을 거친다.
+    /// 유턴(3 또는 "유턴")만 SF Symbol이 아니라 세로 유턴 토큰(`TurnSymbol.uturn`)을 돌려준다.
     static func symbolName(type: Int?, guidance: String) -> String {
         if let type {
             switch type {
             case 101: return "mappin.and.ellipse"
-            case 3: return "arrow.uturn.left"
+            case 3: return TurnSymbol.uturn
             case 1: return "arrow.turn.up.left"
             case 2: return "arrow.turn.up.right"
             case 20, 21, 22: return "arrow.turn.down.right"
@@ -365,7 +366,7 @@ extension RouteGuide {
         }
         // type이 없거나 목록에 없는 값이면 안내 문구로 폴백해 세분화한다.
         if guidance.contains("목적지") || guidance.contains("도착") { return "mappin.and.ellipse" }
-        if guidance.contains("유턴") { return "arrow.uturn.left" }
+        if guidance.contains("유턴") { return TurnSymbol.uturn }
         if guidance.contains("로터리") || guidance.contains("회전교차로") { return "arrow.triangle.2.circlepath" }
         if guidance.contains("합류") { return "arrow.merge" }
         // "11시"가 "1시"를 포함하므로 10·11시를 먼저 본다.

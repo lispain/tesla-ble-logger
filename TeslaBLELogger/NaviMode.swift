@@ -1060,8 +1060,8 @@ struct NaviModeView: View {
     private var tbtBlock: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 10) {
-                Image(systemName: RouteGuide.symbolName(type: guide?.nextGuideType, guidance: guide?.nextGuidance ?? ""))
-                    .font(.system(size: 34, weight: .bold))
+                TurnIcon(symbol: RouteGuide.symbolName(type: guide?.nextGuideType, guidance: guide?.nextGuidance ?? ""),
+                         size: 34, weight: .bold)
                     .foregroundStyle(Color.white)
                     .frame(width: 40)
                 VStack(alignment: .leading, spacing: 0) {

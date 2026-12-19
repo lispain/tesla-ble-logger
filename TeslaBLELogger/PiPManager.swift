@@ -330,8 +330,8 @@ struct PiPMinimalView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let guidance = state.nextGuidance {
                 HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: RouteGuide.symbolName(type: state.nextGuideType, guidance: guidance))
-                        .font(.system(size: 27, weight: .heavy))
+                    TurnIcon(symbol: RouteGuide.symbolName(type: state.nextGuideType, guidance: guidance),
+                             size: 27, weight: .heavy)
                         .foregroundStyle(Color.white)
                         .frame(width: 30)
                     Text(Self.bigDistanceText(state.nextDistanceM ?? 0))
@@ -452,8 +452,8 @@ struct PiPMinimalView: View {
     private var compactTBTCard: some View {
         HStack(spacing: 8) {
             if let guidance = state.nextGuidance {
-                Image(systemName: RouteGuide.symbolName(type: state.nextGuideType, guidance: guidance))
-                    .font(.system(size: 21, weight: .heavy))
+                TurnIcon(symbol: RouteGuide.symbolName(type: state.nextGuideType, guidance: guidance),
+                         size: 21, weight: .heavy)
                     .foregroundStyle(Color.white)
                 Text("\(Self.compactDistanceText(state.nextDistanceM ?? 0)) \(guidance)")
                     .font(.system(size: 21, weight: .bold))
